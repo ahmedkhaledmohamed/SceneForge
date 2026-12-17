@@ -151,6 +151,9 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  jobHistory: (prof: string, slug: string, offset: number) =>
+    request<{ items: (Job & { archived_at: number })[]; more: boolean }>(
+      `${p(prof, slug)}/job-history?offset=${offset}`),
   restoreSubmission: (prof: string, slug: string, job: string, index: number) =>
     request<{ clip_id: string }>(`${p(prof, slug)}/job/${job}/submissions/${index}/restore`, json({})),
   downloadSubmission: (prof: string, slug: string, job: string, index: number) =>
