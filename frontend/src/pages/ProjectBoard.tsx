@@ -1,3 +1,4 @@
+import { DirectionField, inherited } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -30,9 +31,21 @@ function CharacterPicker({ characters, value, onChange }: {
   );
 }
 
+function useStudioDialog() {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  return ref;
+}
+
 function SettingsDialog({ prof, slug, project, onClose, refresh }: {
   prof: string; slug: string; project: Project; onClose: () => void; refresh: () => void;
 }) {
+  const dialog = useStudioDialog();
+  const [common, setCommon] = useState(project.direction ?? inherited);
   const [imageModel, setImageModel] = useState(project.settings.image_model);
   const [videoModel, setVideoModel] = useState(project.settings.video_model);
   const [options, setOptions] = useState(project.settings.image_options);
@@ -43,6 +56,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
   const save = useMutation({
     mutationFn: () =>
       api.patchProject(prof, slug, {
+        direction: common,
         image_model: imageModel,
         video_model: videoModel,
         image_options: options,
@@ -55,8 +69,11 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
   });
 
   return (
-    <dialog open>
+    <dialog ref={dialog} onCancel={onClose}>
       <h2 style={{ marginTop: 0 }}>Project settings</h2>
+      {project.profile_direction?.text && <p>Profile · {project.profile_direction.text}</p>}
+      <DirectionField label="Project direction" value={common} onChange={setCommon}
+        placeholder="Shared instructions for every scene" />
       <label>Style anchor</label>
       <input value={anchor} onChange={(e) => setAnchor(e.target.value)} style={{ width: "100%" }} />
       <label>Default image model</label>
@@ -97,18 +114,27 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const { data: models } = useModels();
   const price = (models?.[model]?.price ?? 0) * options;
 
+  const dialog = useStudioDialog();
+  const [direction, setDirection] = useState(scene.direction ?? inherited);
+  const [shots, setShots] = useState(scene.shots ?? []);
+  const [active, setActive] = useState(scene.active_shot ?? null);
+  const shot = shots.find(item => item.id === active);
+  const changes = {
+    description, pose: pose || null, style_override: styleOverride || null,
+    direction, shots, active_shot: active,
+  };
   const dirty =
+    direction.text !== (scene.direction?.text ?? "") ||
+    direction.mode !== (scene.direction?.mode ?? "extend") ||
+    JSON.stringify(shots) !== JSON.stringify(scene.shots ?? []) ||
+    active !== (scene.active_shot ?? null) ||
     description !== scene.description ||
     pose !== (scene.pose ?? "") ||
     styleOverride !== (scene.style_override ?? "");
 
   const save = useMutation({
     mutationFn: () =>
-      api.patchScene(prof, slug, scene.id, {
-        description,
-        pose: pose || null,
-        style_override: styleOverride || null,
-      }),
+      api.patchScene(prof, slug, scene.id, changes),
     onSuccess: () => { toastOk("scene updated"); refresh(); },
     onError: (e) => toastError(String(e)),
   });
@@ -116,11 +142,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const enhance = useMutation({
     mutationFn: async () => {
       if (dirty) {
-        await api.patchScene(prof, slug, scene.id, {
-          description,
-          pose: pose || null,
-          style_override: styleOverride || null,
-        });
+        await api.patchScene(prof, slug, scene.id, changes);
       }
       return api.enhancePrompt(prof, slug, scene.id);
     },
@@ -134,11 +156,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const regen = useMutation({
     mutationFn: async () => {
       if (dirty) {
-        await api.patchScene(prof, slug, scene.id, {
-          description,
-          pose: pose || null,
-          style_override: styleOverride || null,
-        });
+        await api.patchScene(prof, slug, scene.id, changes);
       }
       return api.regenerateImage(prof, slug, scene.id, { model, options });
     },
@@ -147,8 +165,37 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   });
 
   return (
-    <dialog open className="side-panel">
+    <dialog ref={dialog} onCancel={onClose} className="side-panel">
       <h2 style={{ marginTop: 0 }}>Refine {scene.id}</h2>
+      {project.profile_direction?.text && <p>Profile · {project.profile_direction.text}</p>}
+      {project.direction?.text && <p>Project ({project.direction.mode}) · {project.direction.text}</p>}
+      <DirectionField label="Scene direction" value={direction} onChange={setDirection}
+        placeholder="Location, time of day, continuity" />
+      <div className="shot-controls">
+        <div className="row">
+          <select aria-label="Active shot" value={active ?? ""} onChange={e => setActive(e.target.value || null)}>
+            <option value="">Scene only</option>
+            {shots.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          <button className="ghost" disabled={shots.length >= 100} onClick={() => {
+            const id = crypto.randomUUID();
+            setShots([...shots, { id, name: "Shot " + (shots.length + 1), direction: inherited }]);
+            setActive(id);
+          }}>+ Shot</button>
+        </div>
+        {shot && <>
+          <input aria-label="Shot name" value={shot.name} maxLength={100}
+            onChange={e => setShots(shots.map(item => item === shot ? { ...item, name: e.target.value } : item))} />
+          <DirectionField label="Shot direction" value={shot.direction}
+            placeholder="Framing, camera movement, action"
+            onChange={value => setShots(shots.map(item => item === shot ? { ...item, direction: value } : item))} />
+          <button className="ghost" onClick={() => {
+            setShots(shots.filter(item => item !== shot));
+            setActive(null);
+          }}>Remove shot · keep images</button>
+        </>}
+      </div>
+      <p className="muted">Only the active shot is generated. Layer settings affect shared instructions. Scene description and style still apply.</p>
       <label>Scene description</label>
       <textarea
         value={description}
@@ -186,7 +233,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
       />
       {scene.prompt_preview && (
         <>
-          <label>Current full prompt</label>
+          <label>{dirty ? "Saved prompt · save to refresh" : "Prompt before optional enhancement"}</label>
           <div className="prompt-preview">{scene.prompt_preview}</div>
         </>
       )}
@@ -371,7 +418,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           {scene.pose && <div className="mono muted" style={{ fontSize: "0.72rem" }}>{scene.pose}</div>}
         </div>
         <div className="row">
-          <button className="ghost" onClick={() => setRefineOpen(true)}>refine</button>
+          <button className="ghost" onClick={() => setRefineOpen(true)}>Shots &amp; direction</button>
           {!isFirst && <button className="ghost" onClick={() => onMove(-1)} title="move up">↑</button>}
           {!isLast && <button className="ghost" onClick={() => onMove(1)} title="move down">↓</button>}
           <button
@@ -504,7 +551,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
       ) : (() => {
         const lanes = new Map<string, { images: typeof scene.images; indices: number[] }>();
         scene.images.forEach((img, i) => {
-          const gid = img.generation_id || "initial";
+          const gid = JSON.stringify([img.generation_id, img.meta.context?.shot_id]);
           if (!lanes.has(gid)) lanes.set(gid, { images: [], indices: [] });
           lanes.get(gid)!.images.push(img);
           lanes.get(gid)!.indices.push(i);
@@ -512,10 +559,21 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
         const laneEntries = [...lanes.entries()].reverse();
         return laneEntries.map(([gid, lane]) => (
           <div key={gid} style={{ marginBottom: 8 }}>
+            {lane.images[0].meta.context?.shot_name && <strong>{lane.images[0].meta.context.shot_name}</strong>}
             {laneEntries.length > 1 && (
               <div className="mono muted" style={{ fontSize: "0.65rem", marginBottom: 4 }}>
-                {gid === "initial" ? "initial generation" : gid} · {lane.images[0].model}
+                {lane.images[0].generation_id || "initial generation"} · {lane.images[0].model}
               </div>
+            )}
+            {lane.images[0].meta.context && (
+              <details className="generation-context">
+                <summary>Generation context</summary>
+                {Object.entries(lane.images[0].meta.context.layers).map(([scope, text]) => (
+                  <div key={scope}><strong>{scope}</strong> · {text}</div>
+                ))}
+                <label>Submitted prompt</label>
+                <div className="prompt-preview">{lane.images[0].prompt}</div>
+              </details>
             )}
             <div className="gallery">
               {lane.images.map((img, j) => {

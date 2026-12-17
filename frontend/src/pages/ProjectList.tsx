@@ -18,6 +18,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
   const refresh = () => client.invalidateQueries({ queryKey: ["profile", prof] });
   const { data: models } = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: Infinity });
   const [editingStyle, setEditingStyle] = useState(false);
+  const [common, setCommon] = useState(profile.direction?.text ?? "");
   const [anchor, setAnchor] = useState(profile.style.anchor);
 
   const addChar = useMutation({
@@ -37,8 +38,8 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
     onError: (e) => toastError(String(e)),
   });
   const patchStyle = useMutation({
-    mutationFn: () => api.patchProfile(prof, { anchor }),
-    onSuccess: () => { toastOk("style updated"); setEditingStyle(false); refresh(); },
+    mutationFn: () => api.patchProfile(prof, { anchor, direction: { text: common } }),
+    onSuccess: () => { client.invalidateQueries({ queryKey: ["project", prof] }); toastOk("profile direction saved"); setEditingStyle(false); refresh(); },
     onError: (e) => toastError(String(e)),
   });
 
@@ -47,6 +48,9 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
       <div className="row" style={{ justifyContent: "space-between" }}>
         {editingStyle ? (
           <div className="row" style={{ flex: 1 }}>
+            <textarea style={{ width: "100%" }} rows={2} maxLength={4000}
+              placeholder="Shared instructions for all projects in this profile"
+              aria-label="Profile direction" value={common} onChange={e => setCommon(e.target.value)} />
             <input value={anchor} onChange={(e) => setAnchor(e.target.value)}
                    style={{ flex: 1 }} placeholder="style anchor" />
             <button onClick={() => patchStyle.mutate()} disabled={patchStyle.isPending}>save</button>
@@ -55,12 +59,13 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
         ) : (
           <>
             <div>
+              {profile.direction?.text && <div>{profile.direction.text}</div>}
               <span className="mono muted">style: </span>
               {profile.style.anchor || <em className="muted">none set</em>}
             </div>
             <div className="row">
-              <button className="ghost" onClick={() => { setAnchor(profile.style.anchor); setEditingStyle(true); }}>
-                edit style
+              <button className="ghost" onClick={() => { setCommon(profile.direction?.text ?? ""); setAnchor(profile.style.anchor); setEditingStyle(true); }}>
+                edit profile direction
               </button>
               <select className="mono" style={{ fontSize: "0.72rem" }}
                 value={profile.defaults.image_model}

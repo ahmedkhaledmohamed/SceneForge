@@ -10,6 +10,7 @@ garment-fidelity clauses that refer to the reference images in the
 order ops.py sends them: character refs first, then item photos.
 """
 
+from .context import resolve, with_direction
 from .project import Project, Scene
 
 ENHANCE_SYSTEM = (
@@ -148,7 +149,7 @@ def compose_prompt(project: Project, scene: Scene, profile=None,
     cleaned = [p.strip().rstrip(".") for p in parts if p and p.strip()]
     if not cleaned:
         raise ValueError(f"Nothing to compose for {scene.id}: empty description and style")
-    return ". ".join(cleaned) + "."
+    return with_direction(resolve(profile, project, scene), ". ".join(cleaned) + ".")
 
 
 # --------------------------------------------------------------- captions

@@ -25,6 +25,8 @@ import secrets
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .context import Direction
+
 from .project import Character, Project, now_iso
 
 PROFILE_SCHEMA_VERSION = 2
@@ -117,6 +119,7 @@ class Profile:
     password_salt: str = ""
     schema_version: int = PROFILE_SCHEMA_VERSION
     root: Path = field(default=Path("."), compare=False)
+    direction: Direction = field(default_factory=Direction)
 
     @property
     def has_password(self) -> bool:
@@ -233,6 +236,7 @@ class Profile:
             )
         return cls(
             name=data["name"],
+            direction=Direction(**data.get("direction", {})),
             style=ProfileStyle(**data.get("style", {})),
             defaults=ProfileDefaults(**data.get("defaults", {})),
             characters=[Character(**c) for c in data.get("characters", [])],

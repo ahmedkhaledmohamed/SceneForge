@@ -18,6 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from .. import config, ops
+from ..context import Direction, Shot, resolve, with_direction
 from ..profile import PROFILE_FILE, Profile, create_profile
 from ..project import PROJECT_FILE, Project, Scene, SceneRef
 from .jobs import JobManager
@@ -66,6 +67,31 @@ BUILTIN_TEMPLATES: dict[str, dict] = {
         ],
     },
 }
+
+
+def _apply_direction(target, payload):
+    try:
+        if "direction" in payload:
+            target.direction = Direction(**payload["direction"])
+        if isinstance(target, Scene):
+            if "shots" in payload:
+                items = payload["shots"]
+                if not isinstance(items, list) or len(items) > 100:
+                    raise ValueError("Use up to 100 shots per scene.")
+                target.shots = [Shot.parse(item) for item in items]
+            ids = {shot.id for shot in target.shots}
+            if len(ids) != len(target.shots):
+                raise ValueError("Shot IDs must be unique within a scene.")
+            active = payload.get("active_shot", target.active_shot)
+            if active is not None and active not in ids:
+                raise ValueError("Select a shot in this scene.")
+            if target.active_shot != active:
+                target.switch_shot(active)
+            target.shot_selections = {k: v for k, v in target.shot_selections.items()
+                                      if not k or k in ids}
+    except (TypeError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "Invalid creative direction."
+        raise _err(400, "invalid", message) from exc
 
 
 def _err(status: int, code: str, message: str) -> HTTPException:
@@ -136,6 +162,7 @@ def make_router(home: Path) -> APIRouter:
         doc.pop("root")
         doc["slug"] = slug
         doc["profile"] = prof
+        doc["profile_direction"] = asdict(profile.direction) if profile else None
         for scene_doc, scene in zip(doc["scenes"], project.scenes):
             try:
                 scene_doc["prompt_preview"] = compose_prompt(
@@ -580,6 +607,7 @@ def make_router(home: Path) -> APIRouter:
     @router.patch("/profiles/{prof}")
     def patch_profile(prof: str, payload: dict):
         profile = load_profile(prof)
+        _apply_direction(profile, payload)
         for field_name in ("anchor", "suffix", "mood", "palette", "lighting"):
             if field_name in payload:
                 setattr(profile.style, field_name, payload[field_name])
@@ -894,6 +922,7 @@ def make_router(home: Path) -> APIRouter:
     def patch_project(prof: str, slug: str, payload: dict):
         profile = load_profile(prof)
         project = load_project(prof, slug)
+        _apply_direction(project, payload)
         if "concept" in payload:
             project.concept = payload["concept"]
         if "notes" in payload:
@@ -934,6 +963,7 @@ def make_router(home: Path) -> APIRouter:
                 image_model=source.settings.image_model,
                 video_model=source.settings.video_model,
             )
+            copy.direction = source.direction
             copy.settings.image_options = source.settings.image_options
             for scene in source.scenes:
                 s = copy.add_scene(
@@ -941,6 +971,8 @@ def make_router(home: Path) -> APIRouter:
                     character_id=scene.character_id,
                     pose=scene.pose,
                 )
+                s.direction, s.shots, s.active_shot = scene.direction, scene.shots, scene.active_shot
+                s.style_override = scene.style_override
                 s.refs = [SceneRef(file=r.file, role=r.role, label=r.label, url=r.url)
                           for r in scene.refs]
             copy.save()
@@ -1150,7 +1182,8 @@ def make_router(home: Path) -> APIRouter:
                 character_desc = f"{char.name} ({char.description})" if char.description else char.name
             except (KeyError, Exception):
                 pass
-        shots = generate_shot_list(concept, style_anchor=style_anchor,
+        shots = generate_shot_list(with_direction(resolve(profile, project), concept),
+                                   style_anchor=style_anchor,
                                    character_desc=character_desc,
                                    num_scenes=num_scenes)
         return {"shots": shots}
@@ -1212,6 +1245,7 @@ def make_router(home: Path) -> APIRouter:
     def patch_scene(prof: str, slug: str, sid: str, payload: dict):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
+        _apply_direction(scene, payload)
         for field_name in ("description", "pose", "style_override",
                            "character_id"):
             if field_name in payload:
@@ -1241,8 +1275,7 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         count = 0
         for sc in project.scenes:
-            if sc.selected_image is None and sc.images:
-                sc.selected_image = 0
+            if sc.select_first():
                 count += 1
         project.save()
         return {"selected": count}
@@ -1440,7 +1473,7 @@ def make_router(home: Path) -> APIRouter:
             image = (project.root / new_clip.source_images[0]) if new_clip.source_images else None
             out = project.clips_dir / f"{new_clip.id}.mp4"
             out.parent.mkdir(parents=True, exist_ok=True)
-            prompt = new_clip.prompt or "gentle motion"
+            prompt = with_direction(new_clip.context, new_clip.prompt or "gentle motion")
             log(f"{new_clip.id}: upgrading from {clip.model} → {upgrade_model}...")
             try:
                 result = backend.generate_clip(
@@ -1751,7 +1784,7 @@ def make_router(home: Path) -> APIRouter:
             image = (project.root / clip.source_images[0]) if clip.source_images else None
             out = project.clips_dir / f"{clip.id}.mp4"
             out.parent.mkdir(parents=True, exist_ok=True)
-            prompt = clip.prompt or "gentle motion"
+            prompt = with_direction(clip.context, clip.prompt or "gentle motion")
             log(f"{clip.id}: generating...")
             try:
                 result = backend.generate_clip(
@@ -1843,7 +1876,7 @@ def make_router(home: Path) -> APIRouter:
                 image = (project.root / clip.source_images[0]) if clip.source_images else None
                 out = project.clips_dir / f"{clip.id}.mp4"
                 out.parent.mkdir(parents=True, exist_ok=True)
-                prompt = clip.prompt or "gentle motion"
+                prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                 log(f"{clip.id}: generating ({clip_model})...")
                 try:
                     result = backend.generate_clip(
@@ -1904,7 +1937,7 @@ def make_router(home: Path) -> APIRouter:
                 image = (project.root / clip.source_images[0]) if clip.source_images else None
                 out = project.clips_dir / f"{clip.id}.mp4"
                 out.parent.mkdir(parents=True, exist_ok=True)
-                prompt = clip.prompt or "gentle motion"
+                prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                 log(f"{clip.id}: generating ({clip_model})...")
                 try:
                     result = backend.generate_clip(
@@ -2067,12 +2100,7 @@ def make_router(home: Path) -> APIRouter:
 
         # Budget estimate
         options = project.settings.image_options
-        scenes_needing_images = [
-            sc for sc in project.scenes if len(sc.images) < options
-        ]
-        images_needed = sum(
-            max(0, options - len(sc.images)) for sc in scenes_needing_images
-        )
+        images_needed = sum(n for _, n in ops.plan_images(project.scenes, options, force=False))
         img_price = config.MODELS.get(image_model, {}).get("price", 0)
         vid_price = config.MODELS.get(video_model, {}).get("price", 0) if video_model != "auto" else 0
         # Scenes that will eventually need clips: those without a completed
@@ -2088,9 +2116,9 @@ def make_router(home: Path) -> APIRouter:
                 img_file = sc.images[sc.selected_image].file
                 if img_file not in completed_sources:
                     clip_eligible += 1
-            elif sc.images:
+            elif indices := sc.active_indices():
                 # Will be auto-selected, then needs clip
-                img_file = sc.images[0].file
+                img_file = sc.images[indices[0]].file
                 if img_file not in completed_sources:
                     clip_eligible += 1
             elif images_needed > 0:
@@ -2127,8 +2155,7 @@ def make_router(home: Path) -> APIRouter:
             bg_job.progress("select", completed=1, total=3)
             selected_count = 0
             for sc in project.scenes:
-                if sc.selected_image is None and sc.images:
-                    sc.selected_image = 0
+                if sc.select_first():
                     selected_count += 1
             if selected_count:
                 project.save()
@@ -2193,7 +2220,7 @@ def make_router(home: Path) -> APIRouter:
                     image = (project.root / clip.source_images[0]) if clip.source_images else None
                     out = project.clips_dir / f"{clip.id}.mp4"
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    prompt = clip.prompt or "gentle motion"
+                    prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                     log(f"  {clip.id}: generating ({clip_model})...")
                     try:
                         result = backend.generate_clip(
@@ -2298,7 +2325,7 @@ def make_router(home: Path) -> APIRouter:
                 except (KeyError, Exception):
                     pass
             shots = generate_shot_list(
-                project.concept,
+                with_direction(resolve(profile, project), project.concept),
                 style_anchor=style_anchor,
                 character_desc=character_desc,
                 num_scenes=num_scenes,
@@ -2332,8 +2359,7 @@ def make_router(home: Path) -> APIRouter:
             bg_job.progress("select", completed=3, total=5)
             selected_count = 0
             for sc in project.scenes:
-                if sc.selected_image is None and sc.images:
-                    sc.selected_image = 0
+                if sc.select_first():
                     selected_count += 1
             if selected_count:
                 project.save()
@@ -2404,7 +2430,7 @@ def make_router(home: Path) -> APIRouter:
                     )
                     out = project.clips_dir / f"{clip.id}.mp4"
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    prompt = clip.prompt or "gentle motion"
+                    prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                     log(f"  {clip.id}: generating ({clip_model})...")
                     try:
                         result = backend.generate_clip(

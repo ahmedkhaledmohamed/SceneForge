@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .context import Direction, Shot
+
 SCHEMA_VERSION = 6  # v6: created_at + updated_at timestamps
 
 PROJECT_FILE = "project.json"
@@ -127,6 +129,7 @@ class Clip:
     kept: bool = False
     shot_type: str = ""
     upgraded_from: str = ""
+    context: dict = field(default_factory=dict)
     audio_file: str = ""
     audio_type: str = ""  # ambient | music | voiceover | none
 
@@ -142,6 +145,33 @@ class Scene:
     images: list[ImageArtifact] = field(default_factory=list)
     selected_image: int | None = None
     clips: list[ClipArtifact] = field(default_factory=list)
+
+    direction: Direction = field(default_factory=Direction)
+    shots: list[Shot] = field(default_factory=list)
+    active_shot: str | None = None
+    shot_selections: dict[str, int] = field(default_factory=dict)
+
+    def switch_shot(self, key: str | None) -> None:
+        previous = self.active_shot or ""
+        if self.selected_image is None:
+            self.shot_selections.pop(previous, None)
+        else:
+            self.shot_selections[previous] = self.selected_image
+        self.active_shot = key
+        self.selected_image = self.shot_selections.get(key or "")
+
+    def active_indices(self) -> list[int]:
+        return [i for i, image in enumerate(self.images)
+                if image.meta.get("context", {}).get("shot_id") == self.active_shot]
+
+    def select_first(self) -> bool:
+        if self.selected_image is not None:
+            return False
+        indices = self.active_indices()
+        if not indices:
+            return False
+        self.selected_image = indices[0]
+        return True
 
     @property
     def selected_image_file(self) -> str | None:
@@ -175,6 +205,7 @@ class Project:
     updated_at: str = field(default_factory=now_iso)
     schema_version: int = SCHEMA_VERSION
     root: Path = field(default=Path("."), compare=False)
+    direction: Direction = field(default_factory=Direction)
 
     # --- paths ---
 
@@ -235,6 +266,10 @@ class Project:
                  model: str = "") -> Clip:
         clip = Clip(id=f"clip-{len(self.clips) + 1:02d}",
                     source_images=source_images, prompt=prompt, model=model)
+        # Animate the chosen image using the instructions it was created with.
+        if source_images:
+            clip.context = next((img.meta.get("context", {}) for scene in self.scenes
+                                 for img in scene.images if img.file == source_images[0]), {})
         self.clips.append(clip)
         return clip
 
@@ -289,6 +324,10 @@ class Project:
             scenes.append(Scene(
                 id=s["id"],
                 description=s["description"],
+                direction=Direction(**s.get("direction", {})),
+                shots=[Shot.parse(item) for item in s.get("shots", [])],
+                active_shot=s.get("active_shot"),
+                shot_selections=s.get("shot_selections", {}),
                 style_override=s.get("style_override"),
                 character_id=s.get("character_id"),
                 pose=s.get("pose"),
@@ -323,6 +362,7 @@ class Project:
 
         return cls(
             name=data["name"],
+            direction=Direction(**data.get("direction", {})),
             concept=data.get("concept", ""),
             style=Style(**data.get("style", {})),
             settings=Settings(**data.get("settings", {})),

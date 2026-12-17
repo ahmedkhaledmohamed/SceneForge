@@ -12,6 +12,7 @@ from typing import Callable
 from . import config
 from .backends import get_image_backend, get_video_backend
 from .project import ClipArtifact, ImageArtifact, Project, Scene, SceneRef
+from .context import resolve
 from .prompts import compose_prompt, enhance_prompt
 from .stitch import stitch as stitch_clips
 
@@ -55,7 +56,7 @@ def plan_images(scenes: list[Scene], options: int, force: bool) -> list[tuple[Sc
     """Scenes that still need image options, with how many each needs."""
     todo = []
     for sc in scenes:
-        needed = options if force else max(0, options - len(sc.images))
+        needed = options if force else max(0, options - len(sc.active_indices()))
         if needed:
             todo.append((sc, needed))
     return todo
@@ -134,7 +135,9 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                         raise
             if result is None:
                 continue
-            meta = result.meta
+            meta = dict(result.meta)
+            meta["context"] = resolve(profile, project, sc)
+            meta["references"] = [p.name for p in refs]
             if "cost_usd" not in meta:
                 meta["cost_usd"] = config.MODELS.get(model_key, {}).get("price", 0)
             sc.images.append(ImageArtifact(

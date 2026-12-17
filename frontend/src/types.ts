@@ -1,3 +1,13 @@
+export interface Direction {
+  text: string;
+  mode: "extend" | "replace" | "exclude";
+}
+export interface Shot {
+  id: string;
+  name: string;
+  direction: Direction;
+}
+
 export interface SceneRef {
   file: string;
   role: string;
@@ -10,7 +20,7 @@ export interface ImageArtifact {
   prompt: string;
   model: string;
   created_at: string;
-  meta: Record<string, unknown>;
+  meta: Record<string, unknown> & { context?: { shot_id?: string; shot_name?: string; layers: Record<string,string> } };
   generation_id?: string;
   enhanced_prompt?: string;
   upgraded_from?: string;
@@ -33,6 +43,9 @@ export interface ClipArtifact {
 }
 
 export interface Scene {
+  shots?: Shot[];
+  active_shot?: string | null;
+  direction?: Direction;
   id: string;
   description: string;
   pose: string | null;
@@ -130,6 +143,8 @@ export interface CaptionResult {
 }
 
 export interface Project {
+  profile_direction?: Direction;
+  direction?: Direction;
   slug: string;
   profile: string;
   name: string;
@@ -180,6 +195,7 @@ export interface ProfileSummary {
 }
 
 export interface ProfileDoc {
+  direction?: Direction;
   slug: string;
   name: string;
   style: { anchor: string; suffix: string; mood: string; palette: string; lighting: string };

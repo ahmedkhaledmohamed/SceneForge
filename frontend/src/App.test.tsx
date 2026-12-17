@@ -4,9 +4,15 @@ import { MemoryRouter } from "react-router-dom";
 import { expect, test, vi } from "vitest";
 import App from "./App";
 
+vi.mock("./AuthProvider", () => ({
+  useAuth: () => ({ user: { name: "Creator" }, loading: false, preferences: {} }),
+}));
+
 test("renders the profile list shell", async () => {
-  vi.stubGlobal("fetch", vi.fn(async () =>
-    new Response(JSON.stringify([]), {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+    new Response(JSON.stringify(url.endsWith("/dashboard")
+      ? { profiles: 0, projects: 0, total_spend_usd: 0, recent_projects: [] }
+      : []), {
       headers: { "content-type": "application/json" },
     }),
   ));
@@ -17,5 +23,5 @@ test("renders the profile list shell", async () => {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  expect(await screen.findByText("Profiles")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Profiles" })).toBeTruthy();
 });
