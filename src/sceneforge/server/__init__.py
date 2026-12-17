@@ -72,6 +72,7 @@ def create_app(home: Path) -> FastAPI:
         allow_origins=["*"],
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     db_path = home.resolve() / "sceneforge_auth.db"

@@ -151,6 +151,8 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  downloadSubmission: (prof: string, slug: string, job: string, index: number) =>
+    downloadFile(`${p(prof, slug)}/job/${job}/submissions/${index}/result`, "GET"),
   submissionStatus: (prof: string, slug: string, job: string, index: number) =>
     request<{ status: "completed" | "failed" | "pending" | "unknown" }>(
       `${p(prof, slug)}/job/${job}/submissions/${index}`),
@@ -309,7 +311,7 @@ export const api = {
     request<HistoryRow[]>(`${p(prof, slug)}/history${params}`),
 };
 
-async function downloadFile(path: string, method: string, filename: string): Promise<void> {
+async function downloadFile(path: string, method: string, filename?: string): Promise<void> {
   const headers: Record<string, string> = {};
   if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
   const response = await fetch(`${API_BASE}${path}`, { method, headers });
@@ -320,6 +322,11 @@ async function downloadFile(path: string, method: string, filename: string): Pro
       message = body?.error?.message ?? body?.detail?.message ?? message;
     } catch { /* not json */ }
     throw new Error(message);
+  }
+  if (!filename) {
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    filename = disposition.match(/filename="(recovered-[a-f0-9]+-\d+\.(?:mp4|png|jpg|webp))"/)?.[1];
+    if (!filename) throw new Error("Missing result filename.");
   }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
