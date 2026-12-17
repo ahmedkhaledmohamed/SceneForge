@@ -188,6 +188,19 @@ class Scene:
 
 
 @dataclass
+class GenerationCost:
+    model: str
+    created_at: str
+    usd: float
+
+    @classmethod
+    def for_asset(cls, asset: ImageArtifact | Clip):
+        return cls(asset.meta.get("cost_model") or asset.model,
+                   asset.meta.get("cost_at") or asset.created_at,
+                   asset.meta.get("cost_usd") or 0.0)
+
+
+@dataclass
 class Project:
     name: str
     concept: str = ""
@@ -206,6 +219,28 @@ class Project:
     schema_version: int = SCHEMA_VERSION
     root: Path = field(default=Path("."), compare=False)
     direction: Direction = field(default_factory=Direction)
+
+    prior_costs: list[GenerationCost] = field(default_factory=list)
+
+    def retain_cost(self, asset: ImageArtifact | Clip):
+        """Move the estimate off an asset before deletion or replacement."""
+        cost = GenerationCost.for_asset(asset)
+        if cost.usd:
+            self.prior_costs.append(cost)
+        for key in ("cost_usd", "cost_model", "cost_at"):
+            asset.meta.pop(key, None)
+
+    def generation_costs(self):
+        yield from self.prior_costs
+        for scene in self.scenes:
+            for image in scene.images:
+                yield GenerationCost.for_asset(image)
+        for clip in self.clips:
+            yield GenerationCost.for_asset(clip)
+
+    @property
+    def spent_usd(self) -> float:
+        return round(sum(cost.usd for cost in self.generation_costs()), 8)
 
     # --- paths ---
 
@@ -373,6 +408,7 @@ class Project:
             sequence=data.get("sequence", []),
             captions=data.get("captions", {}),
             notes=data.get("notes", ""),
+            prior_costs=[GenerationCost(**row) for row in data.get("prior_costs", [])],
             budget_usd=data.get("budget_usd", 0.0),
             created_at=data.get("created_at", now_iso()),
             updated_at=data.get("updated_at", now_iso()),

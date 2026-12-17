@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from ..backends.base import on_submission
+from ..project import now_iso
 
 
 @dataclass
@@ -27,29 +28,38 @@ class Job:
     submissions: list[dict] = field(default_factory=list)
     _clip_failed: bool = False
 
-    def submitted(self, provider: str, job_id: str):
+    def submitted(self, provider: str, job_id: str, model: dict | None = None):
         self.submissions.append({"provider": provider, "job_id": job_id, "step": self.current})
         self.save()
 
     def generate_clip(self, project, clip, backend, *args, **kwargs):
         """Persist the attempt before submission so a restart can identify its clip."""
         attempt = uuid4().hex
+        project.retain_cost(clip)
+        cost_at = now_iso()
+        model = backend.model
         clip.meta["attempt"] = attempt
         project.save()
 
-        def capture(provider, job_id):
+        def capture(provider, job_id, submitted_model):
+            nonlocal model
+            model = submitted_model or model
             self.submissions.append({
                 "provider": provider, "job_id": job_id, "step": self.current,
                 "attempt": attempt, "clip_id": clip.id,
                 "shot_id": clip.context.get("shot_id"),
                 "shot_name": clip.context.get("shot_name"),
-                "model": backend.model["key"],
+                "model": model["key"], "estimate_usd": model.get("price", 0),
+                "cost_at": cost_at,
             })
             self.save()
 
         token = on_submission.set(capture)
         try:
-            return backend.generate_clip(*args, **kwargs)
+            result = backend.generate_clip(*args, **kwargs)
+            result.meta.setdefault("cost_usd", model.get("price", 0))
+            result.meta.update(cost_model=result.model, cost_at=cost_at)
+            return result
         except Exception:
             # Batch callers save the clip error and continue processing other items.
             self._clip_failed = True

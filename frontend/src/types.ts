@@ -165,6 +165,7 @@ export interface Project {
   captions: Record<string, CaptionResult>;
   job: Job | null;
   spent_usd: number;
+  prior_cost_usd?: number;
   notes: string;
   budget_usd: number;
   profile_characters: Character[];

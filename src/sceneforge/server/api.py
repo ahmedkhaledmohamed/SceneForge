@@ -168,10 +168,9 @@ def make_router(home: Path) -> APIRouter:
                 scene_doc["prompt_preview"] = None
         job = jobs.get(project.root)
         doc["job"] = job.summary(project) if job else None
-        doc["spent_usd"] = round(
-            sum(img.meta.get("cost_usd", 0.0) for sc in project.scenes for img in sc.images)
-            + sum(c.meta.get("cost_usd", 0.0) for c in project.clips),
-        4)
+        doc.pop("prior_costs")
+        doc["prior_cost_usd"] = round(sum(cost.usd for cost in project.prior_costs), 4)
+        doc["spent_usd"] = round(project.spent_usd, 4)
         doc["profile_characters"] = [asdict(c) for c in profile.characters] if profile else []
         return doc
 
@@ -285,8 +284,6 @@ def make_router(home: Path) -> APIRouter:
                     clip.status = "completed"
                     clip.duration_s = result.duration_s
                     clip.meta = result.meta
-                    if "cost_usd" not in clip.meta:
-                        clip.meta["cost_usd"] = config.MODELS.get(model, {}).get("price", 0)
                 except Exception as exc:
                     clip.status = "failed"
                     clip.error = str(exc)
@@ -385,9 +382,7 @@ def make_router(home: Path) -> APIRouter:
             for pj in profile.projects_dir.glob(f"*/{PROJECT_FILE}"):
                 p = Project.load(pj.parent)
                 total_projects += 1
-                spent = sum(img.meta.get("cost_usd", 0.0) or 0.0
-                            for sc in p.scenes for img in sc.images) \
-                      + sum(c.meta.get("cost_usd", 0.0) or 0.0 for c in p.clips)
+                spent = p.spent_usd
                 total_spend += spent
 
                 thumbnail = None
@@ -429,11 +424,7 @@ def make_router(home: Path) -> APIRouter:
             latest_mtime = ""
             for pj in profile.projects_dir.glob(f"*/{PROJECT_FILE}"):
                 p = Project.load(pj.parent)
-                for sc in p.scenes:
-                    for img in sc.images:
-                        spent += img.meta.get("cost_usd", 0.0) or 0.0
-                for c in p.clips:
-                    spent += c.meta.get("cost_usd", 0.0) or 0.0
+                spent += p.spent_usd
                 if p.updated_at and p.updated_at > latest_mtime:
                     latest_mtime = p.updated_at
 
@@ -811,9 +802,7 @@ def make_router(home: Path) -> APIRouter:
                         thumbnail = sc.images[0].file
                         break
 
-            spent = sum(img.meta.get("cost_usd", 0.0) or 0.0
-                        for sc in p.scenes for img in sc.images) \
-                  + sum(c.meta.get("cost_usd", 0.0) or 0.0 for c in p.clips)
+            spent = p.spent_usd
 
             out.append({
                 "slug": slug,
@@ -843,18 +832,17 @@ def make_router(home: Path) -> APIRouter:
         for pj in profile.projects_dir.glob(f"*/{PROJECT_FILE}"):
             p = Project.load(pj.parent)
             projects += 1
+            spent += p.spent_usd
             scenes += len(p.scenes)
             for sc in p.scenes:
                 images += len(sc.images)
                 for img in sc.images:
-                    spent += img.meta.get("cost_usd", 0.0)
                     models_used[img.model] = models_used.get(img.model, 0) + 1
             for c in p.clips:
                 if c.status == "completed":
                     clips_completed += 1
                 if c.kept:
                     clips_kept += 1
-                spent += c.meta.get("cost_usd", 0.0)
                 if c.model:
                     models_used[c.model] = models_used.get(c.model, 0) + 1
         return {
@@ -1225,6 +1213,8 @@ def make_router(home: Path) -> APIRouter:
     def delete_scene(prof: str, slug: str, sid: str):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
+        for image in scene.images:
+            project.retain_cost(image)
         project.scenes.remove(scene)
         project.save()
         return {"deleted": sid}
@@ -1487,8 +1477,6 @@ def make_router(home: Path) -> APIRouter:
                 new_clip.duration_s = result.duration_s
                 new_clip.job_id = result.job_id
                 new_clip.meta = result.meta
-                if "cost_usd" not in new_clip.meta:
-                    new_clip.meta["cost_usd"] = config.MODELS.get(upgrade_model, {}).get("price", 0)
                 log(f"{new_clip.id}: done ({result.duration_s:.1f}s)")
             except Exception as exc:
                 new_clip.status = "failed"
@@ -1562,8 +1550,7 @@ def make_router(home: Path) -> APIRouter:
         if not todo:
             return {"started": None, "note": "nothing to generate"}
         estimated = sum(n for _, n in todo) * config.MODELS.get(model_key, {}).get("price", 0)
-        current_spend = sum(img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images) \
-                      + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+        current_spend = project.spent_usd
         if project.budget_usd > 0 and current_spend + estimated > project.budget_usd:
             raise _err(400, "budget",
                        f"This would exceed the project budget "
@@ -1593,9 +1580,7 @@ def make_router(home: Path) -> APIRouter:
         total_images = sum(n for _, n in todo)
         price = config.MODELS.get(model_key, {}).get("price", 0)
         estimated = total_images * price
-        current_spend = sum(
-            img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images
-        ) + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+        current_spend = project.spent_usd
         if project.budget_usd > 0 and current_spend + estimated > project.budget_usd:
             raise _err(400, "budget",
                        f"Batch would exceed budget "
@@ -1826,7 +1811,10 @@ def make_router(home: Path) -> APIRouter:
                 clip.job_id = submission["job_id"]
                 clip.meta.pop("attempt")
                 clip.meta["recovered"] = True
-                clip.meta["cost_usd"] = config.MODELS.get(submission["model"], {}).get("price", 0)
+                clip.meta["cost_model"] = submission["model"]
+                clip.meta["cost_at"] = submission.get("cost_at", clip.created_at)
+                clip.meta["cost_usd"] = submission.get(
+                    "estimate_usd", config.MODELS.get(submission["model"], {}).get("price", 0))
                 try:
                     project.save()
                 except Exception:
@@ -1871,8 +1859,7 @@ def make_router(home: Path) -> APIRouter:
             raise _err(400, "invalid", "Clip already generated")
         model_key = clip.model or project.settings.video_model
         if model_key == "auto":
-            spent = sum(img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images) \
-                  + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+            spent = project.spent_usd
             budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
             model_key = config.recommend_model(
                 shot_type=clip.shot_type, budget_remaining=budget_left)
@@ -1905,8 +1892,6 @@ def make_router(home: Path) -> APIRouter:
                 clip.duration_s = result.duration_s
                 clip.job_id = result.job_id
                 clip.meta = result.meta
-                if "cost_usd" not in clip.meta:
-                    clip.meta["cost_usd"] = config.MODELS.get(model_key, {}).get("price", 0)
                 log(f"{clip.id}: done ({result.duration_s:.1f}s)")
             except Exception as exc:
                 clip.status = "failed"
@@ -1966,10 +1951,7 @@ def make_router(home: Path) -> APIRouter:
             for i, clip in enumerate(created_clips):
                 clip_model = clip.model
                 if clip_model == "auto":
-                    spent = (
-                        sum(img.meta.get("cost_usd", 0) for s in project.scenes for img in s.images)
-                        + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-                    )
+                    spent = project.spent_usd
                     budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
                     clip_model = config.recommend_model(
                         shot_type=clip.shot_type, budget_remaining=budget_left,
@@ -1996,8 +1978,6 @@ def make_router(home: Path) -> APIRouter:
                     clip.status = "completed"
                     clip.duration_s = result.duration_s
                     clip.meta = result.meta
-                    if "cost_usd" not in clip.meta:
-                        clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
                     bg_job.record({
                         "clip_id": clip.id, "status": "ok",
                     })
@@ -2031,8 +2011,7 @@ def make_router(home: Path) -> APIRouter:
             for clip in pending:
                 clip_model = clip.model or default_model
                 if clip_model == "auto":
-                    spent = sum(img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images) \
-                          + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+                    spent = project.spent_usd
                     budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
                     clip_model = config.recommend_model(
                         shot_type=clip.shot_type, budget_remaining=budget_left)
@@ -2057,8 +2036,6 @@ def make_router(home: Path) -> APIRouter:
                     clip.status = "completed"
                     clip.duration_s = result.duration_s
                     clip.meta = result.meta
-                    if "cost_usd" not in clip.meta:
-                        clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
                     log(f"{clip.id}: done ({result.duration_s:.1f}s)")
                 except Exception as exc:
                     clip.status = "failed"
@@ -2073,6 +2050,7 @@ def make_router(home: Path) -> APIRouter:
     def delete_clip(prof: str, slug: str, cid: str):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
+        project.retain_cost(clip)
         project.clips.remove(clip)
         project.save()
         return {"deleted": cid}
@@ -2103,7 +2081,9 @@ def make_router(home: Path) -> APIRouter:
     def reset_clip(prof: str, slug: str, cid: str):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
+        project.retain_cost(clip)
         clip.meta.pop("attempt", None)
+        clip.meta.pop("recovered", None)
         clip.status = "pending"
         clip.file = ""
         clip.error = None
@@ -2235,10 +2215,7 @@ def make_router(home: Path) -> APIRouter:
                 clip_eligible += 1
 
         estimated_cost = images_needed * img_price + clip_eligible * vid_price
-        current_spend = sum(
-            img.meta.get("cost_usd", 0)
-            for sc in project.scenes for img in sc.images
-        ) + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+        current_spend = project.spent_usd
 
         if project.budget_usd > 0 and current_spend + estimated_cost > project.budget_usd:
             raise _err(400, "budget",
@@ -2312,11 +2289,7 @@ def make_router(home: Path) -> APIRouter:
                 for i, clip in enumerate(created_clips):
                     clip_model = clip.model
                     if clip_model == "auto":
-                        spent = (
-                            sum(img.meta.get("cost_usd", 0)
-                                for s in project.scenes for img in s.images)
-                            + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-                        )
+                        spent = project.spent_usd
                         budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
                         clip_model = config.recommend_model(
                             shot_type=clip.shot_type,
@@ -2343,8 +2316,6 @@ def make_router(home: Path) -> APIRouter:
                         clip.status = "completed"
                         clip.duration_s = result.duration_s
                         clip.meta = result.meta
-                        if "cost_usd" not in clip.meta:
-                            clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
                         bg_job.record({
                             "clip_id": clip.id, "status": "ok",
                         })
@@ -2406,10 +2377,7 @@ def make_router(home: Path) -> APIRouter:
         vid_price = config.MODELS.get(video_model, {}).get("price", 0) if video_model != "auto" else 0
         images_needed = num_scenes * options
         estimated_cost = images_needed * img_price + num_scenes * vid_price
-        current_spend = sum(
-            img.meta.get("cost_usd", 0)
-            for sc in project.scenes for img in sc.images
-        ) + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+        current_spend = project.spent_usd
 
         if project.budget_usd > 0 and current_spend + estimated_cost > project.budget_usd:
             raise _err(400, "budget",
@@ -2515,12 +2483,7 @@ def make_router(home: Path) -> APIRouter:
                 for i, clip in enumerate(created_clips):
                     clip_model = clip.model
                     if clip_model == "auto":
-                        spent = (
-                            sum(img.meta.get("cost_usd", 0)
-                                for s in project.scenes for img in s.images)
-                            + sum(c.meta.get("cost_usd", 0)
-                                  for c in project.clips)
-                        )
+                        spent = project.spent_usd
                         budget_left = (
                             (project.budget_usd - spent)
                             if project.budget_usd > 0 else None
@@ -2554,9 +2517,6 @@ def make_router(home: Path) -> APIRouter:
                         clip.status = "completed"
                         clip.duration_s = result.duration_s
                         clip.meta = result.meta
-                        if "cost_usd" not in clip.meta:
-                            clip.meta["cost_usd"] = config.MODELS.get(
-                                clip_model, {}).get("price", 0)
                         bg_job.record({
                             "clip_id": clip.id, "status": "ok",
                         })

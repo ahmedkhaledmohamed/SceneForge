@@ -252,7 +252,7 @@ export default function ProjectList() {
           <span className="mono muted">{stats.projects} projects</span>
           <span className="mono muted">{stats.images} images</span>
           <span className="mono muted">{stats.clips_completed} clips ({stats.clips_kept} kept)</span>
-          {stats.spent_usd > 0 && <span className="mono" style={{ color: "var(--gold)" }}>${stats.spent_usd.toFixed(2)} GPU spend</span>}
+          {stats.spent_usd > 0 && <span className="mono" style={{ color: "var(--gold)" }}>${stats.spent_usd.toFixed(2)} estimated cost</span>}
           {Object.keys(stats.models_used).length > 0 && (
             <span className="mono muted">
               models: {Object.entries(stats.models_used)

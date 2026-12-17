@@ -131,11 +131,11 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             meta["context"] = resolve(profile, project, sc)
             meta["references"] = [p.name for p in refs]
             if "cost_usd" not in meta:
-                meta["cost_usd"] = config.MODELS.get(model_key, {}).get("price", 0)
+                meta["cost_usd"] = config.MODELS.get(result.model, {}).get("price", 0)
             sc.images.append(ImageArtifact(
                 file=str(out.relative_to(project.root)),
                 prompt=prompt,
-                model=model_key,
+                model=result.model,
                 meta=meta,
                 generation_id=gen_id,
                 enhanced_prompt=enhanced,

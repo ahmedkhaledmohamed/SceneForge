@@ -71,7 +71,7 @@ class OpenRouterVideoBackend(VideoBackend):
         job_id = resp.get("id") or resp.get("job_id")
         if not job_id:
             raise RuntimeError(f"No job ID in response: {resp}")
-        submitted("OpenRouter", job_id)
+        submitted("OpenRouter", job_id, self.model)
 
         deadline = time.monotonic() + timeout_s
         while True:
