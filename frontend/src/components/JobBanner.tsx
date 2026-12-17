@@ -1,10 +1,42 @@
+import { useMutation } from "@tanstack/react-query";
+import { useParams } from "react-router-dom";
+import { api } from "../api";
 import type { Job } from "../types";
+
+const outcomes = {
+  pending: "Still processing. Wait before generating again.",
+  completed: "Completed at the provider. Check for a saved result before regenerating.",
+  failed: "The provider reported failure or cancellation. Check billing before retrying.",
+  unknown: "Status unavailable. Check the provider before retrying.",
+};
+
+function CheckSubmission({ jobId, index }: { jobId: string; index: number }) {
+  const { prof = "", slug = "_quick" } = useParams();
+  const check = useMutation({
+    mutationFn: () => api.submissionStatus(prof, slug, jobId, index),
+    retry: false,
+  });
+
+  return (
+    <div className="row">
+      <button className="ghost" disabled={check.isPending} onClick={() => check.mutate()}>
+        {check.isPending ? "Checking…" : "Check provider status"}
+      </button>
+      <span aria-live="polite">
+        {check.error?.message ?? (check.data && outcomes[check.data.status])}
+      </span>
+    </div>
+  );
+}
 
 export default function JobBanner({ job }: { job: Job | null }) {
   if (!job || job.status === "idle") return null;
   if (job.status === "done") return null;
-  const receipts = job.submissions?.map(({ provider, job_id, step }) => (
-    <div key={provider + job_id}>{step} {provider} · <code>{job_id}</code></div>
+  const receipts = job.submissions?.map(({ provider, job_id, step }, index) => (
+    <div key={[job.id, index, provider, job_id].join("/")}>
+      {step} {provider} · <code>{job_id}</code>
+      {job.id && <CheckSubmission jobId={job.id} index={index} />}
+    </div>
   ));
   if (job.status === "interrupted") {
     return (

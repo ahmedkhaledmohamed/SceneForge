@@ -26,6 +26,17 @@ def _download_with_auth(url: str, out_path: Path, api_key: str) -> None:
         raise RuntimeError(f"Download failed for {url}: {result.stderr.strip()}")
 
 
+def video_status(job_id: str, api_key: str) -> dict:
+    poll_req = urllib.request.Request(
+        f"https://openrouter.ai/api/v1/videos/{job_id}",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "SceneForge/1.0",
+        },
+    )
+    return json.loads(urllib.request.urlopen(poll_req, timeout=30).read())
+
+
 class OpenRouterVideoBackend(VideoBackend):
     def generate_clip(self, prompt, out_path, *, image=None, width=720, height=1280,
                       seconds=None, timeout_s=600):
@@ -64,14 +75,7 @@ class OpenRouterVideoBackend(VideoBackend):
 
         deadline = time.monotonic() + timeout_s
         while True:
-            poll_req = urllib.request.Request(
-                f"https://openrouter.ai/api/v1/videos/{job_id}",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "User-Agent": "SceneForge/1.0",
-                },
-            )
-            status_resp = json.loads(urllib.request.urlopen(poll_req, timeout=30).read())
+            status_resp = video_status(job_id, api_key)
             status = status_resp.get("status", "")
             if status in ("completed", "succeeded", "success"):
                 break
