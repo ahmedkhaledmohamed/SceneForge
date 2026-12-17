@@ -15,6 +15,25 @@ import { ModelPills, CostBadge } from "../components/ModelPills";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
 import type { Character, Project, SavedPrompt, Scene, ShotListItem } from "../types";
 
+type ImageTarget = [scene: string, shot: string | null, count: number];
+
+function missingImages(project: Project, named: boolean): ImageTarget[] {
+  const targets: ImageTarget[] = [];
+  for (const scene of project.scenes) {
+    const counts = new Map<string | null, number>();
+    for (const image of scene.images) {
+      const id = image.meta.context?.shot_id ?? null;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const ids = named ? (scene.shots ?? []).map(shot => shot.id) : [scene.active_shot ?? null];
+    for (const id of ids) {
+      const needed = project.settings.image_options - (counts.get(id) ?? 0);
+      if (needed > 0) targets.push([scene.id, id, needed]);
+    }
+  }
+  return targets;
+}
+
 function CharacterPicker({ characters, value, onChange }: {
   characters: Character[]; value: string; onChange: (v: string) => void;
 }) {
@@ -195,7 +214,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
           }}>Remove shot · keep images</button>
         </>}
       </div>
-      <p className="muted">Only the active shot is generated. Layer settings affect shared instructions. Scene description and style still apply.</p>
+      <p className="muted">Generate here for the active shot. Use “Fill missing shot images” on the project board to include other named shots. Scene description and style still apply.</p>
       <label>Scene description</label>
       <textarea
         value={description}
@@ -786,33 +805,14 @@ export default function ProjectBoard() {
   const { data: models } = useModels();
   const { data: shotTypes } = useQuery({ queryKey: ["shot-types"], queryFn: api.shotTypes, staleTime: Infinity });
 
-  const generateAll = useMutation({
-    mutationFn: () =>
-      api.generateImages(prof, slug, {
-        model: imageModel ?? project?.settings.image_model,
-        options: project?.settings.image_options,
-      }),
-    onSuccess: refresh,
-    onError: (e) => toastError(String(e)),
-  });
   const batchScenes = useMutation({
-    mutationFn: () => {
-      const model = imageModel ?? project?.settings.image_model ?? "";
-      const price = models?.[model]?.price ?? 0;
-      const needed = (project?.scenes ?? []).reduce((sum, s) =>
-        sum + Math.max(0, (project?.settings.image_options ?? 1) - s.images.length), 0);
-      const est = needed * price;
-      if (!window.confirm(
-        `Generate images for ${needed > 0 ? `${(project?.scenes ?? []).filter(s => s.images.length < (project?.settings.image_options ?? 1)).length} scenes` : "0 scenes"}. ` +
-        `Estimated cost: $${est.toFixed(2)}. Continue?`
-      )) throw new Error("cancelled");
-      return api.generateAllScenes(prof, slug, {
-        model,
-        options: project?.settings.image_options,
-      });
-    },
-    onSuccess: () => { toastOk("batch generation started"); refresh(); },
-    onError: (e) => { if (String(e) !== "Error: cancelled") toastError(String(e)); },
+    mutationFn: ({ named, targets }: { named: boolean; targets: ImageTarget[] }) =>
+      api.generateAllScenes(prof, slug, {
+        model: imgModelKey, options: proj.settings.image_options,
+        named_shots: named, targets, unit_price: imgPrice,
+      }),
+    onSuccess: (data) => { toastOk(data.note ?? "Batch generation started"); refresh(); },
+    onError: (e) => { toastError(String(e)); refresh(); },
   });
   const addRef = useMutation({
     mutationFn: (form: FormData) => api.addProjectRef(prof, slug, form),
@@ -997,9 +997,27 @@ export default function ProjectBoard() {
   const unselectedWithImages = proj.scenes.filter((s) => s.selected_image === null && s.images.length > 0).length;
   const imgModelKey = imageModel ?? proj.settings.image_model;
   const imgPrice = models?.[imgModelKey]?.price ?? 0;
-  const imagesNeeded = proj.scenes.reduce((sum, s) =>
-    sum + Math.max(0, proj.settings.image_options - s.images.length), 0);
-  const imgCost = imagesNeeded * imgPrice;
+  const activeTargets = missingImages(proj, false);
+  const shotTargets = missingImages(proj, true);
+  const hasShots = proj.scenes.some(s => s.shots?.length);
+  function batchButton(named: boolean, targets: ImageTarget[]) {
+    if (!targets.length) return null;
+    const count = targets.reduce((sum, target) => sum + target[2], 0);
+    const estimate = (count * imgPrice).toFixed(2);
+    const unit = named ? "named shot" : "scene";
+    const scope = unit + (targets.length === 1 ? "" : "s");
+    const label = named ? "Fill missing shot images" : hasShots ? "Fill active shots" : "Generate all scenes";
+    return (
+      <button disabled={busy || batchScenes.isPending || !models?.[imgModelKey]}
+        onClick={() => {
+          const message = `Generate ${count} missing image${count === 1 ? "" : "s"} across ${targets.length} ${scope} with ${imgModelKey}?\n` +
+            `Estimated image cost $${estimate}. Existing images and selections stay in place.`;
+          if (window.confirm(message)) batchScenes.mutate({ named, targets });
+        }}>
+        {label} · {count} (~${estimate})
+      </button>
+    );
+  }
   const vidPrice = models?.[proj.settings.video_model]?.price ?? 0;
   const takesCost = selectedCount * clipCount * vidPrice;
 
@@ -1126,8 +1144,7 @@ export default function ProjectBoard() {
       )}
 
       {proj.scenes.length > 0 && (() => {
-        const imgNeeded = proj.scenes.reduce((sum, s) =>
-          sum + Math.max(0, proj.settings.image_options - s.images.length), 0);
+        const imgNeeded = activeTargets.reduce((sum, target) => sum + target[2], 0);
         const completedSources = new Set(
           proj.clips.filter((c) => c.status === "completed").flatMap((c) => c.source_images)
         );
@@ -1238,14 +1255,8 @@ export default function ProjectBoard() {
             {shotList.isPending ? "generating…" : "shot list"}
           </button>
         )}
-        {imagesNeeded > 0 && (
-          <button
-            onClick={() => batchScenes.mutate()}
-            disabled={busy || batchScenes.isPending}
-          >
-            Generate all scenes (~${imgCost.toFixed(2)})
-          </button>
-        )}
+        {batchButton(false, activeTargets)}
+        {batchButton(true, shotTargets)}
         <button className="ghost" onClick={() => setPromptLibOpen(!promptLibOpen)}>
           {promptLibOpen ? "close prompts" : "prompt library"}
         </button>

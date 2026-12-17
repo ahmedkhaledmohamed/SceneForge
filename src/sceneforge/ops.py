@@ -5,6 +5,7 @@ report progress through a log callback, so typer commands and background
 web jobs drive identical code paths.
 """
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -60,6 +61,15 @@ def plan_images(scenes: list[Scene], options: int, force: bool) -> list[tuple[Sc
         if needed:
             todo.append((sc, needed))
     return todo
+
+
+def plan_shot_images(scenes: list[Scene], options: int) -> list[tuple[Scene, int]]:
+    # Share the image list so each result is saved on the original scene.
+    # Only the temporary view switches shots, including for prompt composition.
+    views = [replace(scene, active_shot=shot.id,
+                     selected_image=scene.shot_selections.get(shot.id))
+             for scene in scenes for shot in scene.shots]
+    return plan_images(views, options, force=False)
 
 
 def unselected_scenes(scenes: list[Scene]) -> list[str]:

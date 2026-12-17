@@ -1574,11 +1574,18 @@ def make_router(home: Path) -> APIRouter:
         except ValueError as exc:
             raise _err(400, "invalid", str(exc))
         options = payload.get("options") or project.settings.image_options
-        todo = ops.plan_images(project.scenes, options, force=False)
+        named = payload.get("named_shots") is True
+        unit = "shots" if named else "scenes"
+        todo = (ops.plan_shot_images(project.scenes, options) if named
+                else ops.plan_images(project.scenes, options, force=False))
         if not todo:
-            return {"started": None, "note": "all scenes already have images"}
+            return {"started": None, "note": f"all {unit} already have images"}
         total_images = sum(n for _, n in todo)
         price = config.MODELS.get(model_key, {}).get("price", 0)
+        if named or "targets" in payload:
+            targets = [[scene.id, scene.active_shot, n] for scene, n in todo]
+            if payload.get("targets") != targets or payload.get("unit_price") != price:
+                raise _err(409, "changed", "Batch or price changed. Refresh and review the estimate.")
         estimated = total_images * price
         current_spend = project.spent_usd
         if project.budget_usd > 0 and current_spend + estimated > project.budget_usd:
@@ -1591,34 +1598,41 @@ def make_router(home: Path) -> APIRouter:
         def job(log, bg_job):
             bg_job.progress("starting", completed=0, total=len(todo))
             succeeded = 0
-            failed_scenes = []
+            failed = []
             for i, (sc, needed) in enumerate(todo):
-                bg_job.progress(sc.id, completed=i, total=len(todo))
-                log(f"--- {sc.id} ({i + 1}/{len(todo)}) ---")
+                label = sc.id
+                target = {"scene_id": sc.id}
+                if sc.active_shot:
+                    target["shot_id"] = sc.active_shot
+                    label += " · " + next(s.name for s in sc.shots if s.id == sc.active_shot)
+                bg_job.progress(label, completed=i, total=len(todo))
+                log(f"--- {label} ({i + 1}/{len(todo)}) ---")
                 try:
-                    ops.run_images(project, [(sc, needed)], model_key,
-                                   log=log, profile=profile)
+                    count = ops.run_images(project, [(sc, needed)], model_key,
+                                           log=log, profile=profile)
+                    if count != needed:
+                        raise RuntimeError(f"Received {count} of {needed} images")
                     bg_job.record({
-                        "scene_id": sc.id, "status": "ok", "images": needed,
+                        **target, "status": "ok", "images": needed,
                     })
                     succeeded += 1
                 except Exception as exc:
                     bg_job.record({
-                        "scene_id": sc.id, "status": "failed",
+                        **target, "status": "failed",
                         "error": str(exc),
                     })
-                    failed_scenes.append(sc.id)
-                    log(f"{sc.id}: FAILED — {exc}")
+                    failed.append(label)
+                    log(f"{label}: FAILED — {exc}")
             bg_job.progress("done", completed=len(todo))
-            if failed_scenes:
-                log(f"{succeeded}/{len(todo)} scenes OK, "
-                    f"{len(failed_scenes)} failed: {', '.join(failed_scenes)}")
-                if succeeded == 0:
-                    raise RuntimeError(f"All {len(todo)} scenes failed")
+            if failed:
+                log(f"{succeeded}/{len(todo)} {unit} OK, "
+                    f"{len(failed)} failed: {', '.join(failed)}")
+                if named or succeeded == 0:
+                    raise RuntimeError(f"{len(failed)} of {len(todo)} {unit} failed")
 
         return start_job_or_409(
             prof, slug,
-            f"batch images: {len(todo)} scenes ({model_key})", job)
+            f"batch images: {len(todo)} {unit} ({model_key})", job)
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/regenerate-image",
                  status_code=202)
