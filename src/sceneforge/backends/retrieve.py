@@ -1,6 +1,8 @@
 """Retrieve a confirmed output without invoking a generation endpoint."""
 
 import base64
+import json
+import math
 import subprocess
 from pathlib import Path
 
@@ -34,7 +36,7 @@ def _download(provider, job_id, result, profile, target):
             target.write(block)
 
 
-def retrieve(profile, submission: dict, path: Path) -> str:
+def retrieve(profile, submission: dict, path: Path) -> tuple[str, float | None]:
     status, result = inspect_submission(profile, submission)
     if status != "completed":
         raise ValueError("Output unavailable")
@@ -52,15 +54,17 @@ def retrieve(profile, submission: dict, path: Path) -> str:
     if provider == "RunPod" and not output.get("video_b64"):
         with Image.open(path, formats=["PNG", "JPEG", "WEBP"]) as image:
             image.verify()
-            return {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[image.format]
+            return {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[image.format], None
 
     # Restrict the probe to a local movie, excluding playlists and remote references.
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-         "-select_streams", "V:0", "-show_entries", "stream=codec_type",
-         "-of", "csv=p=0", str(path)],
+         "-select_streams", "V:0", "-show_entries", "stream=codec_type:format=duration",
+         "-of", "json", str(path)],
         capture_output=True, timeout=15, check=True,
     )
-    if probe.stdout.strip() != b"video":
+    info = json.loads(probe.stdout)
+    if not any(stream.get("codec_type") == "video" for stream in info["streams"]):
         raise ValueError("No video stream")
-    return "mp4"
+    duration = float(info.get("format", {}).get("duration") or 0)
+    return "mp4", duration if math.isfinite(duration) and duration > 0 else None

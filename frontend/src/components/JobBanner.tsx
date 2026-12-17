@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import type { Job } from "../types";
@@ -10,7 +10,10 @@ const outcomes = {
   unknown: "Status unavailable. Check the provider before retrying.",
 };
 
-function CheckSubmission({ jobId, index }: { jobId: string; index: number }) {
+function CheckSubmission({ jobId, index, restorable }: {
+  jobId: string; index: number; restorable?: boolean;
+}) {
+  const client = useQueryClient();
   const { prof = "", slug = "_quick" } = useParams();
   const check = useMutation({
     mutationFn: () => api.submissionStatus(prof, slug, jobId, index),
@@ -22,19 +25,35 @@ function CheckSubmission({ jobId, index }: { jobId: string; index: number }) {
     retry: false,
   });
 
+  const restore = useMutation({
+    mutationFn: () => api.restoreSubmission(prof, slug, jobId, index),
+    retry: false,
+    onSuccess: () => client.invalidateQueries({
+      queryKey: slug === "_quick" ? ["quick-results", prof] : ["project", prof, slug],
+    }),
+  });
+  const busy = check.isPending || download.isPending || restore.isPending;
+
   return (
     <div className="row">
-      <button className="ghost" disabled={check.isPending || download.isPending}
-        onClick={() => { download.reset(); check.mutate(); }}>
+      <button className="ghost" disabled={busy}
+        onClick={() => { restore.reset(); download.reset(); check.mutate(); }}>
         {check.isPending ? "Checking…" : "Check provider status"}
       </button>
       {check.data?.status === "completed" && (
-        <button disabled={download.isPending} onClick={() => download.mutate()}>
+        <button disabled={busy} onClick={() => download.mutate()}>
           {download.isPending ? "Retrieving…" : "Download result"}
         </button>
       )}
+      {check.data?.status === "completed" && restorable && !restore.isSuccess && (
+        <button disabled={busy} onClick={() => restore.mutate()}>
+          {restore.isPending ? "Restoring…" : "Restore original clip"}
+        </button>
+      )}
       <span aria-live="polite">
-        {download.error?.message ?? check.error?.message ?? (check.data && outcomes[check.data.status])}
+        {restore.isSuccess ? "Restored " + restore.data.clip_id + " without regenerating."
+          : restore.error?.message ?? download.error?.message ?? check.error?.message
+            ?? (check.data && outcomes[check.data.status])}
       </span>
     </div>
   );
@@ -43,10 +62,10 @@ function CheckSubmission({ jobId, index }: { jobId: string; index: number }) {
 export default function JobBanner({ job }: { job: Job | null }) {
   if (!job || job.status === "idle") return null;
   if (job.status === "done") return null;
-  const receipts = job.submissions?.map(({ provider, job_id, step }, index) => (
+  const receipts = job.submissions?.map(({ provider, job_id, step, clip_id, shot_name, restorable }, index) => (
     <div key={[job.id, index, provider, job_id].join("/")}>
-      {step} {provider} · <code>{job_id}</code>
-      {job.id && <CheckSubmission jobId={job.id} index={index} />}
+      {[shot_name, clip_id || step, provider].filter(Boolean).join(" · ")} · <code>{job_id}</code>
+      {job.id && <CheckSubmission jobId={job.id} index={index} restorable={restorable} />}
     </div>
   ));
   if (job.status === "interrupted") {
