@@ -118,21 +118,13 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
         for _ in range(needed):
             opt_num = len(sc.images) + 1
             out = project.images_dir(sc) / f"opt-{opt_num}.png"
-            result = None
-            for attempt in range(2):
-                try:
-                    result = backend.generate_image(
-                        prompt, out,
-                        width=project.settings.width, height=project.settings.height,
-                        reference_images=refs or None,
-                    )
-                    break
-                except Exception as exc:
-                    if attempt == 0:
-                        log(f"{sc.id} opt-{opt_num}: failed, retrying ({exc})")
-                    else:
-                        log(f"{sc.id} opt-{opt_num}: FAILED after retry ({exc})")
-                        raise
+            # A transport failure can happen after a billable submission.
+            # Only retry when a provider can prove the request was not accepted.
+            result = backend.generate_image(
+                prompt, out,
+                width=project.settings.width, height=project.settings.height,
+                reference_images=refs or None,
+            )
             if result is None:
                 continue
             meta = dict(result.meta)

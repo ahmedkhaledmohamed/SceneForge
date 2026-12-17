@@ -66,7 +66,7 @@ export const api = {
   quickGenerate: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
   quickResults: (prof: string) =>
-    request<{ images: QuickImage[]; clips: QuickClip[] }>(`/profiles/${prof}/quick-generate/results`),
+    request<{ images: QuickImage[]; clips: QuickClip[]; job?: Job | null }>(`/profiles/${prof}/quick-generate/results`),
   saveQuickToProject: (prof: string, file: string, targetSlug: string) =>
     request(`/profiles/${prof}/quick-generate/save-to-project`,
       json({ file, target_slug: targetSlug })),

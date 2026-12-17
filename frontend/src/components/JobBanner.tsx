@@ -1,8 +1,23 @@
 import type { Job } from "../types";
 
-export default function JobBanner({ job, onRetry }: { job: Job | null; onRetry?: () => void }) {
+export default function JobBanner({ job }: { job: Job | null }) {
   if (!job || job.status === "idle") return null;
   if (job.status === "done") return null;
+  const receipts = job.submissions?.map(({ provider, job_id, step }) => (
+    <div key={provider + job_id}>{step} {provider} · <code>{job_id}</code></div>
+  ));
+  if (job.status === "interrupted") {
+    return (
+      <div className="job-banner failed" role="alert">
+        <strong>Interrupted · {job.name}</strong>
+        {job.current && <div>Last step · {job.current}</div>}
+        {!!job.results?.length && <div>{job.results.length} results recorded</div>}
+        {receipts}
+        <p>SceneForge stopped before confirming the outcome. Check saved assets and provider
+          activity before generating again. The provider may have accepted the request.</p>
+      </div>
+    );
+  }
   const failed = job.status === "failed";
   const pct = job.total > 0 ? Math.round((job.completed / job.total) * 100) : 0;
 
@@ -15,11 +30,6 @@ export default function JobBanner({ job, onRetry }: { job: Job | null; onRetry?:
             <span className="muted"> — {job.completed}/{job.total}{job.current ? ` (${job.current})` : ""}</span>
           )}
         </span>
-        {failed && onRetry && (
-          <button className="ghost" style={{ padding: "4px 10px" }} onClick={onRetry}>
-            retry
-          </button>
-        )}
       </div>
       {job.total > 0 && !failed && (
         <div style={{
@@ -33,6 +43,7 @@ export default function JobBanner({ job, onRetry }: { job: Job | null; onRetry?:
           }} />
         </div>
       )}
+      {failed && receipts}
       {job.log.length > 0 && <pre>{job.log.slice(-4).join("\n")}</pre>}
     </div>
   );

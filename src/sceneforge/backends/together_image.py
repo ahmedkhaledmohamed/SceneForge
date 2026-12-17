@@ -6,11 +6,12 @@ Ported from the proven MiseEnPlace pattern: POST to
 
 import base64
 import json
+import urllib.error
 import urllib.request
 
 from ..config import TOGETHER_BASE_URL, together_api_key
 from ..util import download, image_data_uri
-from .base import ImageBackend, ImageResult
+from .base import ImageBackend, ImageResult, SubmissionRejected
 
 
 class TogetherImageBackend(ImageBackend):
@@ -42,8 +43,14 @@ class TogetherImageBackend(ImageBackend):
                 "User-Agent": "SceneForge/1.0",
             },
         )
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            result = json.loads(resp.read())
+        try:
+            response = urllib.request.urlopen(req, timeout=120)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403, 404):
+                raise SubmissionRejected(f"Together API rejected submission ({exc.code})") from exc
+            raise
+        with response:
+            result = json.loads(response.read())
 
         entry = result["data"][0]
         out_path.parent.mkdir(parents=True, exist_ok=True)

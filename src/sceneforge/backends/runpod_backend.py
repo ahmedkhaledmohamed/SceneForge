@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import config
 from ..util import ffprobe_duration, image_b64
-from .base import ClipResult, ImageBackend, ImageResult, VideoBackend
+from .base import submitted, ClipResult, ImageBackend, ImageResult, VideoBackend
 from .runpod_client import RunPodClient
 
 TERMINAL_FAILED = {"FAILED", "CANCELLED", "TIMED_OUT"}
@@ -77,6 +77,7 @@ class RunPodImageBackend(_RunPodMixin, ImageBackend):
         if seed is not None:
             payload["seed"] = seed
         job_id = self.client.run(payload)
+        submitted("RunPod", job_id)
         data = _await_job(
             self.client, job_id,
             poll_interval=self._poll_interval(),
@@ -100,6 +101,7 @@ class RunPodVideoBackend(_RunPodMixin, VideoBackend):
         if image is not None:
             payload["image_b64"] = image_b64(image)
         job_id = self.client.run(payload)
+        submitted("RunPod", job_id)
         data = _await_job(
             self.client, job_id,
             poll_interval=self._poll_interval(),

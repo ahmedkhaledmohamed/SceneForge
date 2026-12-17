@@ -151,9 +151,6 @@ def make_router(home: Path) -> APIRouter:
         except KeyError as exc:
             raise _err(404, "not_found", str(exc).strip("'\""))
 
-    def job_key(prof: str, slug: str) -> str:
-        return f"{prof}/{slug}"
-
     def project_doc(project: Project, prof: str, slug: str,
                     profile: Profile | None = None) -> dict:
         from ..prompts import compose_prompt
@@ -169,7 +166,7 @@ def make_router(home: Path) -> APIRouter:
                     project, scene, profile=profile)
             except Exception:
                 scene_doc["prompt_preview"] = None
-        job = jobs.get(job_key(prof, slug))
+        job = jobs.get(project.root)
         doc["job"] = job.as_dict() if job else None
         doc["spent_usd"] = round(
             sum(img.meta.get("cost_usd", 0.0) for sc in project.scenes for img in sc.images)
@@ -188,7 +185,7 @@ def make_router(home: Path) -> APIRouter:
             finally:
                 config.set_active_profile(None)
 
-        if not jobs.start(job_key(prof, slug), name, wrapped):
+        if not jobs.start(project_root(prof, slug), name, wrapped):
             raise _err(409, "conflict", "A job is already running for this project")
         return {"started": name}
 
@@ -227,6 +224,9 @@ def make_router(home: Path) -> APIRouter:
                              file: UploadFile | None = File(None)):
         profile = load_profile(prof)
         project = _quick_project(prof)
+        active = jobs.get(project.root)
+        if active and active.status == "running":
+            raise _err(409, "conflict", "Quick generation is already running")
 
         if mode == "image":
             scene_id = f"qg-{len(project.scenes) + 1:04d}"
@@ -304,14 +304,12 @@ def make_router(home: Path) -> APIRouter:
             return {"images": [], "clips": []}
         project = Project.load(root)
 
-        # Auto-prune scenes older than 24h
+        job = jobs.get(root)
+        # Filter expired entries without overwriting worker progress during polling.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        original_count = len(project.scenes)
         project.scenes = [s for s in project.scenes
                           if any(img.created_at > cutoff for img in s.images) or not s.images]
         project.clips = [c for c in project.clips if c.created_at > cutoff]
-        if len(project.scenes) < original_count:
-            project.save()
 
         images = []
         for scene in project.scenes:
@@ -339,7 +337,7 @@ def make_router(home: Path) -> APIRouter:
                 })
         images.sort(key=lambda x: x["created_at"], reverse=True)
         clips.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"images": images[:20], "clips": clips[:20]}
+        return {"images": images[:20], "clips": clips[:20], "job": job.as_dict() if job else None}
 
     @router.post("/profiles/{prof}/quick-generate/save-to-project")
     def save_quick_to_project(prof: str, payload: dict):
@@ -787,7 +785,8 @@ def make_router(home: Path) -> APIRouter:
     def profile_media(prof: str, relpath: str):
         root = profile_root(prof)
         target = (root / relpath).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
+        if (not target.is_relative_to(root) or not target.is_file()
+                or target.name.startswith(".job.") or target.name in (PROFILE_FILE, PROJECT_FILE)):
             raise _err(404, "not_found", "Not found")
         return FileResponse(target)
 
@@ -1367,7 +1366,7 @@ def make_router(home: Path) -> APIRouter:
         except ValueError as exc:
             raise _err(400, "invalid", str(exc))
 
-        def job(log):
+        def job(log, _job):
             todo = ops.plan_images([scene], 1, force=True)
             count = ops.run_images(project, todo, upgrade_model, log=log, profile=profile)
             if count > 0:
@@ -1466,7 +1465,7 @@ def make_router(home: Path) -> APIRouter:
         new_clip.upgraded_from = clip.id
         project.save()
 
-        def job(log):
+        def job(log, _job):
             from ..backends import get_video_backend
             resolved = config.resolve_model(upgrade_model, "video")
             backend = get_video_backend(upgrade_model, log)
@@ -1614,12 +1613,12 @@ def make_router(home: Path) -> APIRouter:
                 try:
                     ops.run_images(project, [(sc, needed)], model_key,
                                    log=log, profile=profile)
-                    bg_job.results.append({
+                    bg_job.record({
                         "scene_id": sc.id, "status": "ok", "images": needed,
                     })
                     succeeded += 1
                 except Exception as exc:
-                    bg_job.results.append({
+                    bg_job.record({
                         "scene_id": sc.id, "status": "failed",
                         "error": str(exc),
                     })
@@ -1724,8 +1723,7 @@ def make_router(home: Path) -> APIRouter:
 
     @router.get("/profiles/{prof}/projects/{slug}/job")
     def job_status(prof: str, slug: str):
-        project_root(prof, slug)
-        job = jobs.get(job_key(prof, slug))
+        job = jobs.get(project_root(prof, slug))
         return job.as_dict() if job else {"name": None, "status": "idle", "log": []}
 
     # ----------------------------------------------------------- clips
@@ -1892,14 +1890,14 @@ def make_router(home: Path) -> APIRouter:
                     clip.meta = result.meta
                     if "cost_usd" not in clip.meta:
                         clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
-                    bg_job.results.append({
+                    bg_job.record({
                         "clip_id": clip.id, "status": "ok",
                     })
                     log(f"{clip.id}: done ({result.duration_s:.1f}s)")
                 except Exception as exc:
                     clip.status = "failed"
                     clip.error = str(exc)
-                    bg_job.results.append({
+                    bg_job.record({
                         "clip_id": clip.id, "status": "failed", "error": str(exc),
                     })
                     log(f"{clip.id}: FAILED -- {exc}")
@@ -2236,14 +2234,14 @@ def make_router(home: Path) -> APIRouter:
                         clip.meta = result.meta
                         if "cost_usd" not in clip.meta:
                             clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
-                        bg_job.results.append({
+                        bg_job.record({
                             "clip_id": clip.id, "status": "ok",
                         })
                         log(f"  {clip.id}: done ({result.duration_s:.1f}s)")
                     except Exception as exc:
                         clip.status = "failed"
                         clip.error = str(exc)
-                        bg_job.results.append({
+                        bg_job.record({
                             "clip_id": clip.id, "status": "failed",
                             "error": str(exc),
                         })
@@ -2448,14 +2446,14 @@ def make_router(home: Path) -> APIRouter:
                         if "cost_usd" not in clip.meta:
                             clip.meta["cost_usd"] = config.MODELS.get(
                                 clip_model, {}).get("price", 0)
-                        bg_job.results.append({
+                        bg_job.record({
                             "clip_id": clip.id, "status": "ok",
                         })
                         log(f"  {clip.id}: done ({result.duration_s:.1f}s)")
                     except Exception as exc:
                         clip.status = "failed"
                         clip.error = str(exc)
-                        bg_job.results.append({
+                        bg_job.record({
                             "clip_id": clip.id, "status": "failed",
                             "error": str(exc),
                         })
@@ -2859,7 +2857,8 @@ def make_router(home: Path) -> APIRouter:
     def media(prof: str, slug: str, relpath: str):
         root = project_root(prof, slug)
         target = (root / relpath).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
+        if (not target.is_relative_to(root) or not target.is_file()
+                or target.name.startswith(".job.") or target.name in (PROFILE_FILE, PROJECT_FILE)):
             raise _err(404, "not_found", "Not found")
         return FileResponse(target)
 

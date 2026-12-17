@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 from ..util import image_data_uri
-from .base import ClipResult, VideoBackend
+from .base import submitted, ClipResult, VideoBackend
 
 
 def _download_with_auth(url: str, out_path: Path, api_key: str) -> None:
@@ -60,6 +60,7 @@ class OpenRouterVideoBackend(VideoBackend):
         job_id = resp.get("id") or resp.get("job_id")
         if not job_id:
             raise RuntimeError(f"No job ID in response: {resp}")
+        submitted("OpenRouter", job_id)
 
         deadline = time.monotonic() + timeout_s
         while True:

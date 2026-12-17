@@ -221,8 +221,11 @@ export interface Seed {
 }
 
 export interface Job {
+  id?: string;
+  submissions?: { provider: string; job_id: string; step: string }[];
+  results?: { status: string; scene_id?: string; clip_id?: string }[];
   name: string | null;
-  status: "running" | "done" | "failed" | "idle";
+  status: "running" | "done" | "failed" | "idle" | "interrupted";
   log: string[];
   total: number;
   completed: number;
