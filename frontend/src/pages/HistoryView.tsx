@@ -1,3 +1,4 @@
+import type { HistoryRow } from "../types";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -16,7 +17,7 @@ export default function HistoryView() {
     enabled: !isDemo,
   });
 
-  const effectiveRows = rows ?? (isDemo ? DEMO_HISTORY : []);
+  const effectiveRows: HistoryRow[] = rows ?? (isDemo ? DEMO_HISTORY : []);
   const filtered = type ? effectiveRows.filter((r) => r.type === type) : effectiveRows;
   const spend = filtered.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
 
@@ -51,7 +52,34 @@ export default function HistoryView() {
               </td>
               <td className="mono">{row.scene_id}{row.take ? ` t${row.take}` : ""}</td>
               <td className="mono">{row.model}</td>
-              <td className="muted" style={{ maxWidth: 420 }}>{row.prompt}</td>
+              <td className="muted" style={{ maxWidth: 420 }}>
+                {row.shot_name && <strong>{row.shot_name}<br /></strong>}
+                {row.prompt}
+                {row.type === "image" && (
+                  <details>
+                    <summary>
+                      {row.reference_changes == null ? "Reference comparison unavailable"
+                        : row.reference_changes.length ? `References changed (${row.reference_changes.length})`
+                        : row.references?.length ? "References unchanged" : "No reference images"}
+                    </summary>
+                    {row.reference_changes?.map(({ position, current }) => {
+                      const previous = row.references?.[position - 1];
+                      return (
+                        <p key={position}>
+                          #{position} · {previous === current ? `${current} · content changed`
+                            : `${previous ?? "Empty"} → ${current ?? "Removed"}`}
+                        </p>
+                      );
+                    })}
+                    {row.references?.length ? (
+                      <>
+                        <strong>Generation order</strong>
+                        <ol>{row.references.map((name, index) => <li key={index}>{name}</li>)}</ol>
+                      </>
+                    ) : <p>No reference filenames recorded.</p>}
+                  </details>
+                )}
+              </td>
               <td className="mono">{row.cost_usd ? `$${row.cost_usd.toFixed(3)}` : "–"}</td>
               <td className="mono muted">{row.created_at.slice(0, 16).replace("T", " ")}</td>
             </tr>

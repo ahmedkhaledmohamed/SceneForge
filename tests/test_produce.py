@@ -35,6 +35,14 @@ def create_project(client, prof, name="Looks", **kwargs):
     return r.json()["slug"]
 
 
+def produce(client, prof, slug, payload):
+    url = f"/api/profiles/{prof}/projects/{slug}/produce"
+    review = client.post(url + "/estimate", json=payload)
+    if review.is_success:
+        payload = {**payload, "confirmation": review.json()["confirmation"]}
+    return client.post(url, json=payload)
+
+
 def wait_job(client, prof, slug, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -61,8 +69,7 @@ def test_produce_full_pipeline(tmp_path):
     slug = create_project(client, prof)
     add_scenes(client, prof, slug, count=2)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"image_model": "fake-image", "video_model": "fake-video",
+    r = produce(client, prof, slug, {"image_model": "fake-image", "video_model": "fake-video",
                           "seconds": 5})
     assert r.status_code == 202
     body = r.json()
@@ -103,8 +110,7 @@ def test_produce_auto_selects(tmp_path):
     assert all(sc["selected_image"] is None for sc in doc["scenes"])
 
     # Run produce -- should auto-select and make clips
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"video_model": "fake-video"})
+    r = produce(client, prof, slug, {"video_model": "fake-video"})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -127,8 +133,7 @@ def test_produce_skips_existing_images(tmp_path):
     wait_job(client, prof, slug)
 
     # Produce should note "all scenes already have images" and still continue
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"video_model": "fake-video"})
+    r = produce(client, prof, slug, {"video_model": "fake-video"})
     assert r.status_code == 202
     body = r.json()
     assert body["estimate"]["images"] == 0
@@ -146,16 +151,14 @@ def test_produce_skips_existing_clips(tmp_path):
     add_scenes(client, prof, slug, count=2)
 
     # Full produce first
-    client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                json={"image_model": "fake-image", "video_model": "fake-video"})
+    produce(client, prof, slug, {"image_model": "fake-image", "video_model": "fake-video"})
     wait_job(client, prof, slug)
 
     doc = client.get(f"/api/profiles/{prof}/projects/{slug}").json()
     assert len(doc["clips"]) == 2
 
     # Produce again -- should skip everything
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"video_model": "fake-video"})
+    r = produce(client, prof, slug, {"video_model": "fake-video"})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -177,8 +180,7 @@ def test_produce_budget_check(tmp_path):
     client.patch(f"/api/profiles/{prof}/projects/{slug}",
                  json={"budget_usd": 0.001})
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"image_model": "fake-image", "video_model": "fake-video"})
+    r = produce(client, prof, slug, {"image_model": "fake-image", "video_model": "fake-video"})
     # fake models have price 0.0, so budget won't block for them
     # Use a real model to trigger budget
     # Actually fake models are free -- this should pass
@@ -191,8 +193,7 @@ def test_produce_no_scenes(tmp_path):
     prof = create_profile(client)
     slug = create_project(client, prof)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={})
+    r = produce(client, prof, slug, {})
     assert r.status_code == 400
     body = r.json()
     msg = (body.get("error", {}).get("message") or
@@ -207,8 +208,7 @@ def test_produce_invalid_model(tmp_path):
     slug = create_project(client, prof)
     add_scenes(client, prof, slug, count=1)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"image_model": "nonexistent-model"})
+    r = produce(client, prof, slug, {"image_model": "nonexistent-model"})
     assert r.status_code == 400
 
 
@@ -219,8 +219,7 @@ def test_produce_estimate_returned(tmp_path):
     slug = create_project(client, prof)
     add_scenes(client, prof, slug, count=2)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"image_model": "fake-image", "video_model": "fake-video"})
+    r = produce(client, prof, slug, {"image_model": "fake-image", "video_model": "fake-video"})
     assert r.status_code == 202
     body = r.json()
     assert "estimate" in body
@@ -236,8 +235,7 @@ def test_produce_with_auto_video_model(tmp_path):
     slug = create_project(client, prof)
     add_scenes(client, prof, slug, count=1)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"image_model": "fake-image", "video_model": "auto"})
+    r = produce(client, prof, slug, {"image_model": "fake-image", "video_model": "auto"})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -255,8 +253,7 @@ def test_produce_progress_tracking(tmp_path):
     slug = create_project(client, prof)
     add_scenes(client, prof, slug, count=1)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/produce",
-                    json={"image_model": "fake-image", "video_model": "fake-video"})
+    r = produce(client, prof, slug, {"image_model": "fake-image", "video_model": "fake-video"})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
 

@@ -8,19 +8,27 @@ GET .../job. Errors: {"error": {"code": ..., "message": ...}}.
 """
 
 import io
+import itertools
 import json
+import mimetypes
 import os
+import re
 import zipfile
-from dataclasses import asdict
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
+from starlette.background import BackgroundTask
 
+from ..backends.base import check_generation
 from .. import config, ops
+from ..context import Direction, Shot, resolve, with_direction
 from ..profile import PROFILE_FILE, Profile, create_profile
-from ..project import PROJECT_FILE, Project, Scene, SceneRef
-from .jobs import JobManager
+from ..project import PROJECT_FILE, BudgetExceeded, Project, Scene, SceneRef
+from .jobs import Job, JobManager, claim_project
 from .uploads import save_upload
 
 
@@ -68,12 +76,172 @@ BUILTIN_TEMPLATES: dict[str, dict] = {
 }
 
 
+def _apply_direction(target, payload, *, profile=None, project=None):
+    try:
+        if "direction" in payload:
+            target.direction = Direction(**payload["direction"])
+        if isinstance(target, Scene):
+            if "shots" in payload:
+                items = payload["shots"]
+                if not isinstance(items, list) or len(items) > 100:
+                    raise ValueError("Use up to 100 shots per scene.")
+                previous = {shot.id: shot.locked_layers for shot in target.shots}
+                target.shots = [Shot.parse(item) for item in items]
+                for shot, item in zip(target.shots, items):
+                    # Only an explicit toggle can change a lock. Never trust a client snapshot.
+                    shot.locked_layers = previous.get(shot.id)
+                    if "lock_direction" not in item:
+                        continue
+                    if not isinstance(item["lock_direction"], bool):
+                        raise ValueError("Choose whether to lock shared direction.")
+                    if not item["lock_direction"]:
+                        shot.locked_layers = None
+                    elif shot.locked_layers is None:
+                        shot.locked_layers = resolve(
+                            profile, project, target, shared_only=True)["layers"]
+            ids = {shot.id for shot in target.shots}
+            if len(ids) != len(target.shots):
+                raise ValueError("Shot IDs must be unique within a scene.")
+            active = payload.get("active_shot", target.active_shot)
+            if active is not None and active not in ids:
+                raise ValueError("Select a shot in this scene.")
+            if target.active_shot != active:
+                target.switch_shot(active)
+            target.pending_images = {
+                key: snapshot for key, snapshot in target.pending_images.items()
+                if snapshot["meta"]["context"].get("shot_id") in ids | {None}
+            }
+            target.shot_selections = {k: v for k, v in target.shot_selections.items()
+                                      if not k or k in ids}
+    except (TypeError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "Invalid creative direction."
+        raise _err(400, "invalid", message) from exc
+
+
 def _err(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
+def _sequence_inputs(project: Project):
+    clips = {clip.id: clip for clip in project.clips}
+    inputs = []
+    for index, cid in enumerate(project.sequence):
+        clip = clips.get(cid)
+        if not clip or clip.status != "completed" or not clip.file:
+            return None
+        path = (project.root / clip.file).resolve()
+        if not path.is_relative_to(project.root.resolve()) or not path.is_file():
+            return None
+        stat = path.stat()
+        item = [cid, clip.file, stat.st_size, stat.st_mtime_ns]
+        if project.sequence_trims:
+            item.append(project.sequence_trims[index])
+        if project.sequence_volumes:
+            item.append({"volume": project.sequence_volumes[index]})
+        inputs.append(item)
+    settings = project.settings
+    return [settings.width, settings.height, settings.clip_speed, settings.crossfade, inputs]
+
+
+def _sequence_editor(project, profile):
+    import hashlib
+
+    if not project.sequence:
+        return None
+    try:
+        settings = config.text_settings(profile)
+        inputs = _sequence_inputs(project)
+    except (OSError, ValueError, config.TextGenerationError):
+        return None
+    if not inputs:
+        return None
+    lengths = {c.id: c.duration_s for c in project.clips}
+    durations = [lengths[cid] for cid in project.sequence]
+    if not all(durations) or project.settings.clip_speed <= 0:
+        return None
+    state = [profile.root.name, project.root.name, settings, inputs, durations]
+    return {**settings, "revision": hashlib.sha256(json.dumps(state).encode()).hexdigest()}
+
+
+def _edited_items(project, original, edits):
+    """Resolve model positions against the input cut, preserving omitted attributes."""
+    if not isinstance(edits, list) or not edits or len(edits) > max(200, len(original)):
+        raise ValueError("Request a non-empty cut with fewer changes.")
+    items = []
+    for edit in edits:
+        if not isinstance(edit, dict) or edit.keys() - {"position", "trim", "volume"}:
+            raise ValueError("The suggested edit contains unsupported settings.")
+        pos = edit.get("position")
+        if type(pos) is not int or not 1 <= pos <= len(original):
+            raise ValueError("The suggested edit references an unavailable position.")
+        base = original[pos - 1]
+        items.append({**base, "trim": edit.get("trim", base["trim"]),
+                      "volume": edit.get("volume", base["volume"])})
+    candidate = replace(project, sequence=[item["id"] for item in items],
+                        sequence_trims=[item["trim"] for item in items],
+                        sequence_volumes=[item["volume"] for item in items])
+    candidate.validate_sequence_edits()
+    for i, item in enumerate(items):
+        trim = item["trim"]
+        seconds = (trim[1] - trim[0] if trim else item["duration"]) / project.settings.clip_speed
+        fade = project.settings.crossfade
+        if len(items) > 1 and (seconds <= fade or (0 < i < len(items) - 1 and seconds < 2 * fade)):
+            raise ValueError("The proposed trim is too short for the current crossfade.")
+    return items
+
+
+def _current_render(project: Project):
+    if not project.sequence:
+        return None
+    try:
+        record = json.loads((project.root / ".job.render.json").read_text())
+        output = (project.output_dir / "sequence.mp4").stat()
+        if (record["output"] == [output.st_size, output.st_mtime_ns]
+                and record["inputs"] == _sequence_inputs(project)):
+            return {"revision": str(output.st_mtime_ns), "duration": record["duration"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _kept_inputs(project: Project):
+    import hashlib
+
+    kept = [c for c in project.clips if c.status == "completed" and c.kept and c.file]
+    if not kept:
+        return [], None
+    settings = project.settings
+    inputs = [settings.width, settings.height, settings.clip_speed, settings.crossfade]
+    paths = []
+    for clip in kept:
+        path = project.root / clip.file
+        if path.resolve() != path or not path.is_relative_to(project.clips_dir) or not path.is_file():
+            return [], None
+        stat = path.stat()
+        inputs.append([clip.id, clip.file, stat.st_size, stat.st_mtime_ns])
+        paths.append(path)
+    return paths, hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+
+
+def _snapshot_render(project: Project, revision: str | None, dest: Path):
+    import shutil
+
+    source = project.output_dir / "sequence.mp4"
+    render = _current_render(project)
+    if (not render or source.resolve() != source
+            or (revision is not None and render["revision"] != revision)):
+        raise _err(409, "stale", "Refresh the project and render the current sequence before exporting.")
+    # Renders are replaced atomically. Keep the reviewed bytes through the last range read.
+    try:
+        dest.hardlink_to(source)
+    except OSError:
+        shutil.copy2(source, dest)
+    if str(dest.stat().st_mtime_ns) != render["revision"]:
+        raise _err(409, "stale", "The render changed. Refresh the project.")
+    return render
+
+
 def make_router(home: Path) -> APIRouter:
-    router = APIRouter()
     jobs = JobManager()
 
     # ---------------------------------------------------------- helpers
@@ -93,21 +261,39 @@ def make_router(home: Path) -> APIRouter:
             raise _err(401, "unauthorized", "Login required")
         return user
 
+    # Profile slugs created by users cannot start with an underscore.
+    def personal_slug(user_id: str) -> str:
+        import hashlib
+        return "_personal-" + hashlib.sha256(user_id.encode()).hexdigest()[:24]
+
     def _can_access(profile, user_id: str) -> bool:
+        if profile.root.name.startswith("_personal-"):
+            return profile.owner_id == user_id and profile.root.name == personal_slug(user_id)
         if not profile.owner_id:
-            return True
+            return False
         if profile.owner_id == user_id:
             return True
         if user_id in profile.shared_with:
             return True
         return False
 
-    def require_owner(request: Request, prof: str) -> dict:
+    def require_access(request: Request, prof: str) -> dict:
         user = get_user(request)
         profile = load_profile(prof)
         if not _can_access(profile, user["id"]):
             raise _err(403, "forbidden", "You don't have access to this profile")
         return user
+
+    def check_profile_access(request: Request):
+        prof = request.path_params.get("prof")
+        if prof is not None:
+            require_access(request, prof)
+            if prof.startswith("_personal-") and request.method not in ("GET", "HEAD"):
+                route = request.scope["route"].path
+                if route.endswith(("/profiles/{prof}", "/profiles/{prof}/share")):
+                    raise _err(403, "private", "Personal projects cannot be shared or edited as a profile.")
+
+    router = APIRouter(dependencies=[Depends(check_profile_access)])
 
     def project_root(prof: str, slug: str) -> Path:
         base = profile_root(prof) / "projects"
@@ -125,8 +311,11 @@ def make_router(home: Path) -> APIRouter:
         except KeyError as exc:
             raise _err(404, "not_found", str(exc).strip("'\""))
 
-    def job_key(prof: str, slug: str) -> str:
-        return f"{prof}/{slug}"
+    def public_scene(scene):
+        data = asdict(scene)
+        data.pop("pending_images")
+        data["unresolved_images"] = scene.unresolved_images()
+        return data
 
     def project_doc(project: Project, prof: str, slug: str,
                     profile: Profile | None = None) -> dict:
@@ -136,40 +325,164 @@ def make_router(home: Path) -> APIRouter:
         doc.pop("root")
         doc["slug"] = slug
         doc["profile"] = prof
+        shared = project.saved_profile_direction or (profile.direction if profile else None)
+        doc["profile_direction"] = asdict(shared) if shared else None
+        # Compare saved instructions with the original shot, independent of selection.
+        def direction_changes(scene, snapshot):
+            if not snapshot or "layers" not in snapshot:
+                return []
+            shot_id = snapshot.get("shot_id")
+            if shot_id and not any(shot.id == shot_id for shot in scene.shots):
+                return ["removed shot"]
+            current = resolve(profile, project, replace(scene, active_shot=shot_id))["layers"]
+            saved = snapshot["layers"]
+            return [scope for scope in ("profile", "project", "scene", "shot")
+                    if current.get(scope) != saved.get(scope)]
+
+        source_scenes = {}
         for scene_doc, scene in zip(doc["scenes"], project.scenes):
+            scene_doc.pop("pending_images")
+            scene_doc["unresolved_images"] = scene.unresolved_images()
+            for image in scene_doc["images"]:
+                source_scenes[image["file"]] = scene
+                image["direction_changes"] = direction_changes(scene, image["meta"].get("context"))
             try:
                 scene_doc["prompt_preview"] = compose_prompt(
                     project, scene, profile=profile)
             except Exception:
                 scene_doc["prompt_preview"] = None
-        job = jobs.get(job_key(prof, slug))
-        doc["job"] = job.as_dict() if job else None
-        doc["spent_usd"] = round(
-            sum(img.meta.get("cost_usd", 0.0) for sc in project.scenes for img in sc.images)
-            + sum(c.meta.get("cost_usd", 0.0) for c in project.clips),
-        4)
+        for clip in doc["clips"]:
+            sources = clip["source_images"]
+            source_scene = source_scenes.get(sources[0]) if sources else None
+            if source_scene:
+                clip["direction_changes"] = direction_changes(source_scene, clip["context"])
+        job = jobs.get(project.root)
+        doc["job"] = job.summary(project) if job else None
+        doc["selected_shots"] = project.selected_sources(named=True)
+        doc["sequence_history"] = {
+            "revision": project.sequence_revision(),
+            "undo": len(doc.pop("sequence_undo")), "redo": len(doc.pop("sequence_redo")),
+        }
+        doc["sequence_render"] = _current_render(project)
+        doc["sequence_editor"] = _sequence_editor(project, profile) if profile else None
+        doc["kept_revision"] = None if project.sequence else _kept_inputs(project)[1]
+        doc["clip_targets"] = project.clip_targets(named=False)
+        doc["shot_clip_targets"] = project.clip_targets(named=True)
+        doc.pop("prior_costs")
+        doc["prior_cost_usd"] = round(sum(cost.usd for cost in project.prior_costs if not cost.attempt), 4)
+        doc["unresolved_usd"] = round(sum(cost.usd for cost in project.prior_costs
+                                          if cost.attempt and not cost.confirmed), 4)
+        doc["spent_usd"] = round(project.spent_usd, 4)
         doc["profile_characters"] = [asdict(c) for c in profile.characters] if profile else []
         return doc
 
-    def start_job_or_409(prof: str, slug: str, name: str, fn) -> dict:
+    def reserve_project(prof: str, request: Request):
+        # Reserve before reading project.json. A worker may otherwise write an old
+        # snapshot over edits that completed between validation and worker startup.
+        slug = request.path_params.get("slug")
+        if slug is None:  # Quick generation creates the scratch project on first use.
+            root = profile_root(prof) / "projects" / "_quick"
+            root.mkdir(parents=True, exist_ok=True)
+        else:
+            root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "conflict", "This project is busy. Wait for the current operation to finish.")
+
+        def start_job(name, fn, *, before_start=None, stoppable=False):
+            nonlocal lock
+            profile = load_profile(prof)
+
+            actor = getattr(request.state, "provider_actor", None)
+
+            def wrapped(log, job):
+                from ..backends.base import check_generation, stop_requested
+
+                stop = stop_requested.get()
+                token = None
+                if actor:
+                    token = stop_requested.set(lambda: (stop and stop()) or not can_generate(load_profile(prof), actor))
+                config.set_active_profile(profile)
+                try:
+                    check_generation()
+                    return fn(log, job)
+                finally:
+                    if token is not None:
+                        stop_requested.reset(token)
+                    config.set_active_profile(None)
+
+            # Transfer ownership without releasing the lock between threads.
+            worker_lock, lock = lock, None
+            jobs.start(root, name, wrapped, before_start=before_start,
+                       stoppable=stoppable, lock=worker_lock)
+            return {"started": name}
+
+        try:
+            yield start_job
+        finally:
+            if lock is not None:
+                lock.close()
+
+    def reserve_profile(prof: str, request: Request):
+        # A stale profile write must never reinstate a revoked grant or an old key.
+        lock = claim_project(profile_root(prof))
+        if lock is None:
+            raise _err(409, "busy", "Another profile change is in progress. Try again.")
+        with lock:
+            require_access(request, prof)
+            yield
+
+    def can_generate(profile, user_id):
+        return profile.owner_id == user_id or (
+            user_id in profile.shared_with and user_id in profile.provider_users
+        )
+
+    def require_provider(prof: str, request: Request):
+        actor = get_user(request)["id"]
         profile = load_profile(prof)
+        if not can_generate(profile, actor):
+            raise _err(403, "provider_access", "The profile owner must allow provider use in Settings.")
+        if actor != profile.owner_id:
+            request.state.provider_actor = actor
 
-        def wrapped(log, job):
-            config.set_active_profile(profile)
-            try:
-                return fn(log, job)
-            finally:
-                config.set_active_profile(None)
-
-        if not jobs.start(job_key(prof, slug), name, wrapped):
-            raise _err(409, "conflict", "A job is already running for this project")
-        return {"started": name}
+    profile_write = [Depends(reserve_profile)]
+    provider_access = [Depends(require_provider)]
+    project_write = [Depends(reserve_project)]
 
     # ----------------------------------------------------------- models
 
     @router.get("/models")
     def models():
-        return dict(config.MODELS)
+        result = {}
+        for key, model in config.MODELS.items():
+            prices = {}
+            for seconds in model.get("durations", [5]):
+                try:
+                    prices[seconds] = config.media_quote(key, model["kind"], seconds)["unit_usd"]
+                except ValueError:
+                    continue
+            result[key] = {**model, "estimates": prices}
+        return result
+
+    def unit_price(key, kind, seconds=5):
+        try:
+            return config.media_quote(key, kind, seconds)["unit_usd"]
+        except (ValueError, TypeError, KeyError) as exc:
+            raise _err(400, "invalid", str(exc)) from exc
+
+    def check_budget(project, estimate):
+        try:
+            project.check_budget(estimate)
+        except ValueError as exc:
+            raise _err(400, "budget", str(exc)) from exc
+
+    def video_route(project, model, shot_type="", reserved=0):
+        if model != "auto":
+            return model
+        remaining = project.budget_usd - project.spent_usd - reserved if project.budget_usd else None
+        fallback = project.settings.video_model
+        return config.recommend_model(shot_type=shot_type, budget_remaining=remaining,
+                                      fallback=config.DEFAULT_VIDEO_MODEL if fallback == "auto" else fallback)
 
     @router.get("/shot-types")
     def shot_types():
@@ -192,12 +505,12 @@ def make_router(home: Path) -> APIRouter:
         p.save()
         return p
 
-    @router.post("/profiles/{prof}/quick-generate", status_code=202)
+    @router.post("/profiles/{prof}/quick-generate", status_code=202, dependencies=provider_access)
     async def quick_generate(prof: str, request: Request,
                              prompt: str = Form(""),
                              model: str = Form("flux-schnell"),
                              mode: str = Form("image"),
-                             file: UploadFile | None = File(None)):
+                             file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = _quick_project(prof)
 
@@ -209,10 +522,10 @@ def make_router(home: Path) -> APIRouter:
             scene = Scene(id=scene_id, description=prompt or "quick generation",
                           character_id=char_id)
             if file and file.filename:
-                dest = await save_upload(file, project.scene_refs_dir(scene))
+                dest = await save_upload(file, project.scene_refs_dir(scene), root=project.root)
                 scene.refs.append(SceneRef(
                     file=str(dest.relative_to(project.root)),
-                    role="garment", label="reference",
+                    role="other", label="reference",
                 ))
             # Sync profile style into project so prompt composition uses it
             project.style.anchor = profile.style.anchor
@@ -224,13 +537,13 @@ def make_router(home: Path) -> APIRouter:
                 todo = [(scene, 1)]
                 ops.run_images(project, todo, model, log=log, profile=profile)
 
-            return start_job_or_409(prof, "_quick", "quick generate image", job)
+            return start_job("quick generate image", job)
 
         elif mode == "video":
             if not file or not file.filename:
                 raise _err(400, "invalid", "Video mode requires a start image")
             dest_dir = project.root / "uploads"
-            dest = await save_upload(file, dest_dir)
+            dest = await save_upload(file, dest_dir, root=project.root)
             src_file = str(dest.relative_to(project.root))
             clip = project.add_clip(
                 source_images=[src_file],
@@ -247,7 +560,7 @@ def make_router(home: Path) -> APIRouter:
                 out = project.clips_dir / f"{clip.id}.mp4"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    result = backend.generate_clip(
+                    result = _job.generate_clip(project, clip, backend,
                         clip.prompt, out, image=image,
                         width=project.settings.width,
                         height=project.settings.height,
@@ -258,14 +571,12 @@ def make_router(home: Path) -> APIRouter:
                     clip.status = "completed"
                     clip.duration_s = result.duration_s
                     clip.meta = result.meta
-                    if "cost_usd" not in clip.meta:
-                        clip.meta["cost_usd"] = config.MODELS.get(model, {}).get("price", 0)
                 except Exception as exc:
                     clip.status = "failed"
                     clip.error = str(exc)
                 project.save()
 
-            return start_job_or_409(prof, "_quick", "quick generate video", job)
+            return start_job("quick generate video", job)
         else:
             raise _err(400, "invalid", f"Unknown mode '{mode}'. Use 'image' or 'video'.")
 
@@ -277,14 +588,12 @@ def make_router(home: Path) -> APIRouter:
             return {"images": [], "clips": []}
         project = Project.load(root)
 
-        # Auto-prune scenes older than 24h
+        job = jobs.get(root)
+        # Filter expired entries without overwriting worker progress during polling.
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        original_count = len(project.scenes)
         project.scenes = [s for s in project.scenes
                           if any(img.created_at > cutoff for img in s.images) or not s.images]
         project.clips = [c for c in project.clips if c.created_at > cutoff]
-        if len(project.scenes) < original_count:
-            project.save()
 
         images = []
         for scene in project.scenes:
@@ -312,7 +621,7 @@ def make_router(home: Path) -> APIRouter:
                 })
         images.sort(key=lambda x: x["created_at"], reverse=True)
         clips.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"images": images[:20], "clips": clips[:20]}
+        return {"images": images[:20], "clips": clips[:20], "job": job.summary(project) if job else None}
 
     @router.post("/profiles/{prof}/quick-generate/save-to-project")
     def save_quick_to_project(prof: str, payload: dict):
@@ -355,14 +664,15 @@ def make_router(home: Path) -> APIRouter:
             profile = Profile.load(pf.parent)
             if not _can_access(profile, user["id"]):
                 continue
-            total_profiles += 1
             prof_slug = pf.parent.name
+            if not prof_slug.startswith("_personal-"):
+                total_profiles += 1
             for pj in profile.projects_dir.glob(f"*/{PROJECT_FILE}"):
+                if pj.parent.name == "_quick":
+                    continue
                 p = Project.load(pj.parent)
                 total_projects += 1
-                spent = sum(img.meta.get("cost_usd", 0.0) or 0.0
-                            for sc in p.scenes for img in sc.images) \
-                      + sum(c.meta.get("cost_usd", 0.0) or 0.0 for c in p.clips)
+                spent = p.spent_usd
                 total_spend += spent
 
                 thumbnail = None
@@ -387,7 +697,8 @@ def make_router(home: Path) -> APIRouter:
             "profiles": total_profiles,
             "projects": total_projects,
             "total_spend_usd": round(total_spend, 4),
-            "recent_projects": recent_projects[:5],
+            "recent_projects": [p for p in recent_projects if not p["profile"].startswith("_personal-")][:5],
+            "personal_projects": [p for p in recent_projects if p["profile"].startswith("_personal-")],
         }
 
     # --------------------------------------------------------- profiles
@@ -397,6 +708,8 @@ def make_router(home: Path) -> APIRouter:
         user = get_user(request)
         out = []
         for pf in sorted(home.glob(f"*/{PROFILE_FILE}")):
+            if pf.parent.name.startswith("_personal-"):
+                continue
             profile = Profile.load(pf.parent)
             if not _can_access(profile, user["id"]):
                 continue
@@ -404,11 +717,7 @@ def make_router(home: Path) -> APIRouter:
             latest_mtime = ""
             for pj in profile.projects_dir.glob(f"*/{PROJECT_FILE}"):
                 p = Project.load(pj.parent)
-                for sc in p.scenes:
-                    for img in sc.images:
-                        spent += img.meta.get("cost_usd", 0.0) or 0.0
-                for c in p.clips:
-                    spent += c.meta.get("cost_usd", 0.0) or 0.0
+                spent += p.spent_usd
                 if p.updated_at and p.updated_at > latest_mtime:
                     latest_mtime = p.updated_at
 
@@ -432,50 +741,54 @@ def make_router(home: Path) -> APIRouter:
         if not name:
             raise _err(400, "invalid", "Profile name is required")
         try:
-            profile = create_profile(name, home)
+            profile = create_profile(name, home, owner_id=user["id"])
         except (ValueError, FileExistsError) as exc:
             raise _err(400, "invalid", str(exc))
-        profile.owner_id = user["id"]
-        profile.save()
         return {"slug": profile.root.name, "name": profile.name}
 
     @router.get("/profiles/{prof}")
-    def get_profile(prof: str):
+    def get_profile(prof: str, request: Request):
         profile = load_profile(prof)
         doc = asdict(profile)
         doc.pop("root")
         doc.pop("password_hash", None)
         doc.pop("password_salt", None)
         doc.pop("owner_id", None)
+        doc.pop("shared_with", None)
+        doc.pop("provider_users", None)
+        actor = get_user(request)["id"]
+        doc["owned"] = actor == profile.owner_id
+        doc["can_generate"] = can_generate(profile, actor)
         doc.pop("keys", None)
         doc["slug"] = prof
-        doc["has_keys"] = bool(profile.keys.together or os.environ.get("TOGETHER_API_KEY"))
+        doc["has_keys"] = (bool(profile.text_model and profile.text_model == config.ollama_model())
+                           if profile.text_provider == "ollama"
+                           else bool(getattr(profile.keys, profile.text_provider)))
         return doc
 
-    @router.delete("/profiles/{prof}")
+    def require_owner(request: Request, prof: str):
+        profile = load_profile(prof)
+        if profile.owner_id != get_user(request)["id"]:
+            raise _err(403, "forbidden", "Only the profile owner can do this")
+        return profile
+
+    @router.delete("/profiles/{prof}", dependencies=profile_write)
     def delete_profile(prof: str, request: Request):
         import shutil
         require_owner(request, prof)
         root = profile_root(prof)
-        shutil.rmtree(root)
+        with ExitStack() as locks:
+            for path in (root / "projects").glob(f"*/{PROJECT_FILE}"):
+                lock = claim_project(project_root(prof, path.parent.name))
+                if lock is None:
+                    raise _err(409, "busy", "Wait for all projects to finish before deleting this profile.")
+                locks.enter_context(lock)
+            shutil.rmtree(root)
         return {"deleted": prof}
 
-    @router.post("/profiles/{prof}/claim")
-    def claim_profile(prof: str, request: Request):
-        user = get_user(request)
-        profile = load_profile(prof)
-        if profile.owner_id:
-            raise _err(400, "invalid", "Profile is already claimed")
-        profile.owner_id = user["id"]
-        profile.save()
-        return {"claimed": prof, "owner_id": user["id"]}
-
-    @router.post("/profiles/{prof}/share")
+    @router.post("/profiles/{prof}/share", dependencies=profile_write)
     def share_profile(prof: str, request: Request, payload: dict):
-        user = get_user(request)
-        profile = load_profile(prof)
-        if profile.owner_id != user["id"]:
-            raise _err(403, "forbidden", "Only the owner can share a profile")
+        profile = require_owner(request, prof)
         email = (payload.get("email") or "").strip().lower()
         if not email or "@" not in email:
             raise _err(400, "invalid", "Valid email required")
@@ -483,16 +796,47 @@ def make_router(home: Path) -> APIRouter:
         target = auth_db.get_user_by_email(email)
         if not target:
             raise _err(404, "not_found", f"No user with email '{email}'")
+        if target["id"] == profile.owner_id:
+            raise _err(400, "invalid", "The owner already has access.")
         if target["id"] in profile.shared_with:
             return {"shared_with": profile.shared_with, "already": True}
         profile.shared_with.append(target["id"])
         profile.save()
         return {"shared_with": profile.shared_with, "added": email}
 
+    @router.get("/profiles/{prof}/share")
+    def shared_editors(prof: str, request: Request):
+        profile = require_owner(request, prof)
+        editors = []
+        for uid in profile.shared_with:
+            if uid == profile.owner_id:
+                continue
+            user = request.app.state.auth_db.get_user(uid)
+            editors.append({"id": uid, "email": user["email"] if user else "Deleted account",
+                            "can_generate": uid in profile.provider_users})
+        return editors
+
+    @router.patch("/profiles/{prof}/share/{uid}", dependencies=profile_write)
+    def change_access(prof: str, uid: str, payload: dict, request: Request):
+        profile = require_owner(request, prof)
+        if prof.startswith("_personal-") or uid == profile.owner_id or uid not in profile.shared_with:
+            raise _err(404, "not_found", "Editor no longer has access.")
+        access = payload.get("access")
+        if access not in ("edit", "generate", "remove"):
+            raise _err(400, "invalid", "Choose an access level.")
+        if payload.get("previous") is not (uid in profile.provider_users):
+            raise _err(409, "changed", "Access changed. Review the current permissions.")
+        profile.provider_users = [user for user in profile.provider_users if user != uid]
+        if access == "generate":
+            profile.provider_users.append(uid)
+        elif access == "remove":
+            profile.shared_with = [user for user in profile.shared_with if user != uid]
+        profile.save()
+        return {"access": access}
+
     @router.get("/profiles/{prof}/settings")
     def get_settings(prof: str, request: Request):
-        require_owner(request, prof)
-        profile = load_profile(prof)
+        profile = require_owner(request, prof)
 
         def mask(s: str) -> str:
             if len(s) <= 8:
@@ -506,19 +850,22 @@ def make_router(home: Path) -> APIRouter:
                 "runpod_api": mask(profile.keys.runpod_api),
                 "runpod_endpoint": profile.keys.runpod_endpoint,
             },
-            "has_together": bool(profile.keys.together or os.environ.get("TOGETHER_API_KEY")),
-            "has_openrouter": bool(profile.keys.openrouter or os.environ.get("OPENROUTER_API_KEY")),
-            "has_runpod": bool(profile.keys.runpod_api or os.environ.get("RUNPOD_API_KEY")),
+            "text_provider": profile.text_provider,
+            "text_model": profile.text_model,
+            "default_text_model": config.DEFAULT_LLM_MODEL,
+            "ollama_model": config.ollama_model(),
+            "has_together": bool(profile.keys.together),
+            "has_openrouter": bool(profile.keys.openrouter),
+            "has_runpod": bool(profile.keys.runpod_api),
         }
 
     @router.get("/profiles/{prof}/balance")
     def get_balance(prof: str, request: Request):
-        require_owner(request, prof)
-        profile = load_profile(prof)
+        profile = require_owner(request, prof)
         result: dict = {}
 
         # Together: no public balance API — check if key works
-        together_key = profile.keys.together or os.environ.get("TOGETHER_API_KEY")
+        together_key = profile.keys.together
         if together_key:
             try:
                 import urllib.request
@@ -535,7 +882,7 @@ def make_router(home: Path) -> APIRouter:
             result["together"] = {"status": "not_configured"}
 
         # RunPod: GraphQL balance query
-        runpod_key = profile.keys.runpod_api or os.environ.get("RUNPOD_API_KEY")
+        runpod_key = profile.keys.runpod_api
         if runpod_key:
             try:
                 import json as _json
@@ -554,32 +901,42 @@ def make_router(home: Path) -> APIRouter:
                     "spend_per_hr": me.get("currentSpendPerHr"),
                 }
             except Exception:
-                has_endpoint = bool(profile.keys.runpod_endpoint or os.environ.get("RUNPOD_ENDPOINT_ID"))
+                has_endpoint = bool(profile.keys.runpod_endpoint)
                 result["runpod"] = {"status": "no endpoint configured" if not has_endpoint else "error"}
         else:
             result["runpod"] = {"status": "not_configured"}
 
         return result
 
-    @router.patch("/profiles/{prof}/settings")
+    @router.patch("/profiles/{prof}/settings", dependencies=profile_write)
     def patch_settings(prof: str, request: Request, payload: dict):
-        require_owner(request, prof)
-        profile = load_profile(prof)
+        profile = require_owner(request, prof)
+        if "text_provider" in payload or "text_model" in payload:
+            provider = payload.get("text_provider")
+            model = payload.get("text_model")
+            if provider not in ("together", "openrouter", "ollama") or not isinstance(model, str):
+                raise _err(400, "invalid", "Select a text provider and model.")
+            model = model.strip()
+            if provider == "ollama" and (not model or model != config.ollama_model()):
+                raise _err(400, "invalid", "Choose the configured local Ollama model.")
+            if (model and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", model)) or (
+                    provider == "openrouter" and not re.fullmatch(r"[^/]+/[^/]+", model)):
+                raise _err(400, "invalid", "Enter a valid model ID. OpenRouter uses publisher/model.")
+            profile.text_provider, profile.text_model = provider, model
         keys = payload.get("keys", {})
-        if "together" in keys:
-            profile.keys.together = keys["together"]
-        if "openrouter" in keys:
-            profile.keys.openrouter = keys["openrouter"]
-        if "runpod_api" in keys:
-            profile.keys.runpod_api = keys["runpod_api"]
-        if "runpod_endpoint" in keys:
-            profile.keys.runpod_endpoint = keys["runpod_endpoint"]
+        if not isinstance(keys, dict):
+            raise _err(400, "invalid", "Expected provider settings.")
+        for field, value in keys.items():
+            if field not in {"together", "openrouter", "runpod_api", "runpod_endpoint"} or not isinstance(value, str):
+                raise _err(400, "invalid", "Check provider settings.")
+            setattr(profile.keys, field, value.strip())
         profile.save()
         return get_settings(prof, request)
 
-    @router.patch("/profiles/{prof}")
-    def patch_profile(prof: str, payload: dict):
+    @router.patch("/profiles/{prof}", dependencies=profile_write)
+    def patch_profile(prof: str, payload: dict, request: Request):
         profile = load_profile(prof)
+        _apply_direction(profile, payload)
         for field_name in ("anchor", "suffix", "mood", "palette", "lighting"):
             if field_name in payload:
                 setattr(profile.style, field_name, payload[field_name])
@@ -588,9 +945,9 @@ def make_router(home: Path) -> APIRouter:
             if field_name in payload:
                 setattr(profile.defaults, field_name, payload[field_name])
         profile.save()
-        return get_profile(prof)
+        return get_profile(prof, request)
 
-    @router.post("/profiles/{prof}/characters", status_code=201)
+    @router.post("/profiles/{prof}/characters", status_code=201, dependencies=profile_write)
     async def add_profile_character(prof: str, name: str = Form(...),
                                     description: str = Form(""),
                                     main: bool = Form(False),
@@ -598,23 +955,23 @@ def make_router(home: Path) -> APIRouter:
         profile = load_profile(prof)
         character = profile.add_character(name, description, main=main)
         for file in files or []:
-            dest = await save_upload(file, profile.character_refs_dir(character))
+            dest = await save_upload(file, profile.character_refs_dir(character), root=profile.root)
             character.reference_images.append(str(dest.relative_to(profile.root)))
         profile.save()
         return asdict(character)
 
-    @router.post("/profiles/{prof}/characters/{cid}/refs", status_code=201)
+    @router.post("/profiles/{prof}/characters/{cid}/refs", status_code=201, dependencies=profile_write)
     async def add_profile_character_ref(prof: str, cid: str,
                                         files: list[UploadFile] = File(...)):
         profile = load_profile(prof)
         character = find_or_404(profile.find_character, cid)
         for file in files:
-            dest = await save_upload(file, profile.character_refs_dir(character))
+            dest = await save_upload(file, profile.character_refs_dir(character), root=profile.root)
             character.reference_images.append(str(dest.relative_to(profile.root)))
         profile.save()
         return asdict(character)
 
-    @router.delete("/profiles/{prof}/characters/{cid}")
+    @router.delete("/profiles/{prof}/characters/{cid}", dependencies=profile_write)
     def delete_profile_character(prof: str, cid: str):
         profile = load_profile(prof)
         character = find_or_404(profile.find_character, cid)
@@ -622,14 +979,14 @@ def make_router(home: Path) -> APIRouter:
         profile.save()
         return {"deleted": cid}
 
-    @router.post("/profiles/{prof}/seeds", status_code=201)
+    @router.post("/profiles/{prof}/seeds", status_code=201, dependencies=profile_write)
     async def add_seed(prof: str, kind: str = Form("note"),
                        text: str = Form(""), tags: str = Form(""),
                        file: UploadFile | None = File(None)):
         profile = load_profile(prof)
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
         if file is not None and file.filename:
-            dest = await save_upload(file, profile.seeds_dir, kinds=("image", "video"))
+            dest = await save_upload(file, profile.seeds_dir, root=profile.root, kinds=("image", "video"))
             kind = "clip" if dest.suffix == ".mp4" else "image"
             seed = profile.add_seed(kind, file=str(dest.relative_to(profile.root)),
                                     text=text or None, tags=tag_list)
@@ -650,7 +1007,7 @@ def make_router(home: Path) -> APIRouter:
             prompts = [p for p in prompts if tag in p.tags]
         return [asdict(p) for p in prompts]
 
-    @router.post("/profiles/{prof}/prompts", status_code=201)
+    @router.post("/profiles/{prof}/prompts", status_code=201, dependencies=profile_write)
     def save_prompt(prof: str, payload: dict):
         profile = load_profile(prof)
         text = (payload.get("text") or "").strip()
@@ -664,7 +1021,7 @@ def make_router(home: Path) -> APIRouter:
         profile.save()
         return asdict(prompt)
 
-    @router.delete("/profiles/{prof}/prompts/{pid}")
+    @router.delete("/profiles/{prof}/prompts/{pid}", dependencies=profile_write)
     def delete_prompt(prof: str, pid: str):
         profile = load_profile(prof)
         prompt = find_or_404(profile.find_prompt, pid)
@@ -672,7 +1029,7 @@ def make_router(home: Path) -> APIRouter:
         profile.save()
         return {"deleted": pid}
 
-    @router.post("/profiles/{prof}/prompts/{pid}/use")
+    @router.post("/profiles/{prof}/prompts/{pid}/use", dependencies=profile_write)
     def use_prompt(prof: str, pid: str):
         profile = load_profile(prof)
         prompt = find_or_404(profile.find_prompt, pid)
@@ -692,15 +1049,15 @@ def make_router(home: Path) -> APIRouter:
             assets = [a for a in assets if a.role == role]
         return [asdict(a) for a in assets]
 
-    @router.post("/profiles/{prof}/assets", status_code=201)
+    @router.post("/profiles/{prof}/assets", status_code=201, dependencies=profile_write)
     async def add_asset(prof: str,
-                        role: str = Form("garment"),
+                        role: str = Form("other"),
                         label: str = Form(""),
                         tags: str = Form(""),
                         url: str = Form(""),
                         file: UploadFile = File(...)):
         profile = load_profile(prof)
-        dest = await save_upload(file, profile.assets_dir)
+        dest = await save_upload(file, profile.assets_dir, root=profile.root)
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
         asset = profile.add_asset(
             file=str(dest.relative_to(profile.root)),
@@ -712,7 +1069,7 @@ def make_router(home: Path) -> APIRouter:
         profile.save()
         return asdict(asset)
 
-    @router.delete("/profiles/{prof}/assets/{aid}")
+    @router.delete("/profiles/{prof}/assets/{aid}", dependencies=profile_write)
     def delete_asset(prof: str, aid: str):
         profile = load_profile(prof)
         asset = find_or_404(profile.find_asset, aid)
@@ -724,7 +1081,7 @@ def make_router(home: Path) -> APIRouter:
         return {"deleted": aid}
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/refs/from-asset/{aid}",
-                 status_code=201)
+                 status_code=201, dependencies=profile_write + project_write)
     def ref_from_asset(prof: str, slug: str, sid: str, aid: str):
         import shutil
         profile = load_profile(prof)
@@ -755,13 +1112,22 @@ def make_router(home: Path) -> APIRouter:
             profile.save()
         return asdict(ref)
 
+    def media_response(root: Path, relpath: str):
+        target = (root / relpath).resolve()
+        media_type, _ = mimetypes.guess_type(target.name)
+        if (not target.is_relative_to(root) or not target.is_file()
+                or not media_type or not media_type.startswith(("image/", "video/", "audio/"))
+                or media_type == "image/svg+xml" or target.name.startswith(".job.")):
+            raise _err(404, "not_found", "Not found")
+        return FileResponse(target, headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        })
+
     @router.get("/profiles/{prof}/media/{relpath:path}")
     def profile_media(prof: str, relpath: str):
-        root = profile_root(prof)
-        target = (root / relpath).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            raise _err(404, "not_found", "Not found")
-        return FileResponse(target)
+        return media_response(profile_root(prof), relpath)
 
     # --------------------------------------------------------- projects
 
@@ -784,9 +1150,7 @@ def make_router(home: Path) -> APIRouter:
                         thumbnail = sc.images[0].file
                         break
 
-            spent = sum(img.meta.get("cost_usd", 0.0) or 0.0
-                        for sc in p.scenes for img in sc.images) \
-                  + sum(c.meta.get("cost_usd", 0.0) or 0.0 for c in p.clips)
+            spent = p.spent_usd
 
             out.append({
                 "slug": slug,
@@ -816,18 +1180,17 @@ def make_router(home: Path) -> APIRouter:
         for pj in profile.projects_dir.glob(f"*/{PROJECT_FILE}"):
             p = Project.load(pj.parent)
             projects += 1
+            spent += p.spent_usd
             scenes += len(p.scenes)
             for sc in p.scenes:
                 images += len(sc.images)
                 for img in sc.images:
-                    spent += img.meta.get("cost_usd", 0.0)
                     models_used[img.model] = models_used.get(img.model, 0) + 1
             for c in p.clips:
                 if c.status == "completed":
                     clips_completed += 1
                 if c.kept:
                     clips_kept += 1
-                spent += c.meta.get("cost_usd", 0.0)
                 if c.model:
                     models_used[c.model] = models_used.get(c.model, 0) + 1
         return {
@@ -854,6 +1217,56 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         return project_analytics(project)
 
+    def personal_profile(request: Request):
+        from tempfile import TemporaryDirectory
+
+        owner = get_user(request)["id"]
+        prof = personal_slug(owner)
+        root = home / prof
+        # Reuse project storage and provider settings without requiring a creative profile.
+        if not root.exists():
+            with TemporaryDirectory(dir=home) as tmp:
+                staged = create_profile("Personal projects", Path(tmp), owner_id=owner)
+                try:
+                    staged.root.rename(root)
+                except OSError:
+                    if not (root / PROFILE_FILE).is_file():
+                        raise
+        profile = load_profile(prof)
+        if not _can_access(profile, owner):
+            raise _err(403, "forbidden", "Personal projects are unavailable.")
+        return profile
+
+    @router.post("/projects", status_code=201)
+    def standalone_project(request: Request, payload: dict):
+        from ..util import slugify
+
+        name = payload.get("name")
+        concept = payload.get("concept", "")
+        aspect = payload.get("aspect", "16:9")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise _err(400, "invalid", "Enter a project name of up to 100 characters.")
+        if not isinstance(concept, str) or len(concept) > 4000:
+            raise _err(400, "invalid", "Use up to 4,000 characters for the brief.")
+        if not isinstance(aspect, str) or aspect not in config.ASPECTS:
+            raise _err(400, "invalid", "Choose a supported aspect ratio.")
+        try:
+            slugify(name)
+        except ValueError as exc:
+            raise _err(400, "invalid", "Include a letter or number in the project name.") from exc
+
+        profile = personal_profile(request)
+        prof = profile.root.name
+        if payload.get("template"):
+            return create_from_template(prof, payload)
+        try:
+            project = ops.create_project(name.strip(), profile.projects_dir,
+                                         concept=concept.strip(), aspect=aspect, suffix="",
+                                         clip_speed=1.0, crossfade=0.0)
+        except FileExistsError as exc:
+            raise _err(409, "duplicate", "A personal project already uses this name.") from exc
+        return project_doc(project, prof, project.root.name, profile=profile)
+
     @router.post("/profiles/{prof}/projects", status_code=201)
     def new_project(prof: str, payload: dict):
         profile = load_profile(prof)
@@ -865,7 +1278,8 @@ def make_router(home: Path) -> APIRouter:
                 name, profile.projects_dir,
                 concept=payload.get("concept", ""),
                 anchor=payload.get("anchor") or profile.style.anchor,
-                suffix=profile.style.suffix or None,
+                suffix="" if prof.startswith("_personal-") else profile.style.suffix or None,
+                clip_speed=1.0, crossfade=0.0,
                 aspect=payload.get("aspect") or profile.defaults.aspect,
                 image_model=payload.get("image_model") or profile.defaults.image_model,
                 video_model=payload.get("video_model") or profile.defaults.video_model,
@@ -890,16 +1304,35 @@ def make_router(home: Path) -> APIRouter:
         profile = load_profile(prof)
         return project_doc(load_project(prof, slug), prof, slug, profile=profile)
 
-    @router.patch("/profiles/{prof}/projects/{slug}")
-    def patch_project(prof: str, slug: str, payload: dict):
-        profile = load_profile(prof)
+    @router.patch("/profiles/{prof}/projects/{slug}", dependencies=project_write)
+    def patch_project(prof: str, slug: str, payload: dict, request: Request):
         project = load_project(prof, slug)
+        before = project.sequence_snapshot()
+        if "clip_speed" in payload or "crossfade" in payload:
+            check_sequence_history(project, payload)
+            current = [project.settings.clip_speed, project.settings.crossfade]
+            if payload.get("previous_timing", current) != current:
+                raise _err(409, "changed", "Sequence timing changed. Review the latest settings.")
+            speed = payload.get("clip_speed", current[0])
+            fade = payload.get("crossfade", current[1])
+            if type(speed) not in (int, float) or not 0.5 <= speed <= 2:
+                raise _err(400, "invalid", "Choose a playback speed from 0.5× to 2×.")
+            if type(fade) not in (int, float) or not 0 <= fade <= 5:
+                raise _err(400, "invalid", "Choose a crossfade from 0 to 5 seconds.")
+        profile = load_profile(prof)
+        _apply_direction(project, payload)
         if "concept" in payload:
             project.concept = payload["concept"]
         if "notes" in payload:
             project.notes = payload["notes"]
         if "budget_usd" in payload:
-            project.budget_usd = float(payload["budget_usd"])
+            import math
+            budget = payload["budget_usd"]
+            if type(budget) not in (int, float) or not 0 <= budget < math.inf:
+                raise _err(400, "invalid", "Use a nonnegative project budget.")
+            if budget != project.budget_usd:
+                require_owner(request, prof)
+            project.budget_usd = budget
         for field_name in ("anchor", "suffix", "mood", "palette", "lighting"):
             if field_name in payload:
                 setattr(project.style, field_name, payload[field_name])
@@ -909,10 +1342,11 @@ def make_router(home: Path) -> APIRouter:
                 setattr(project.settings, field_name, payload[field_name])
         if "auto_enhance" in payload:
             project.settings.auto_enhance = bool(payload["auto_enhance"])
+        project.remember_sequence(before)
         project.save()
         return project_doc(project, prof, slug, profile=profile)
 
-    @router.delete("/profiles/{prof}/projects/{slug}")
+    @router.delete("/profiles/{prof}/projects/{slug}", dependencies=project_write)
     def delete_project(prof: str, slug: str):
         import shutil
         root = project_root(prof, slug)
@@ -922,142 +1356,178 @@ def make_router(home: Path) -> APIRouter:
     @router.post("/profiles/{prof}/projects/{slug}/duplicate", status_code=201)
     def duplicate_project(prof: str, slug: str, payload: dict):
         profile = load_profile(prof)
-        source = load_project(prof, slug)
-        new_name = (payload.get("name") or f"{source.name} copy").strip()
-        try:
-            copy = ops.create_project(
-                new_name, profile.projects_dir,
-                concept=source.concept,
-                anchor=source.style.anchor,
-                suffix=source.style.suffix or None,
-                aspect=source.settings.aspect,
-                image_model=source.settings.image_model,
-                video_model=source.settings.video_model,
-            )
-            copy.settings.image_options = source.settings.image_options
-            for scene in source.scenes:
-                s = copy.add_scene(
-                    scene.description,
-                    character_id=scene.character_id,
-                    pose=scene.pose,
-                )
-                s.refs = [SceneRef(file=r.file, role=r.role, label=r.label, url=r.url)
-                          for r in scene.refs]
-            copy.save()
-        except (ValueError, FileExistsError) as exc:
-            raise _err(400, "invalid", str(exc))
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish before duplicating.")
+        with lock:
+            source = Project.load(root)
+            name = payload.get("name", f"{source.name} copy")
+            include_media = payload.get("include_media", False)
+            if not isinstance(name, str) or not name.strip() or len(name) > 100:
+                raise _err(400, "invalid", "Enter a project name of up to 100 characters.")
+            if not isinstance(include_media, bool):
+                raise _err(400, "invalid", "Choose whether to include takes.")
+            try:
+                copy = source.duplicate(name.strip(), include_media=include_media)
+            except (ValueError, FileExistsError) as exc:
+                raise _err(400, "invalid", str(exc)) from exc
+            except OSError as exc:
+                raise _err(500, "copy_failed", "Could not copy project files. Check available storage.") from exc
         return project_doc(copy, prof, copy.root.name, profile=profile)
 
     # -------------------------------------------------------- templates
 
     def _templates_dir(prof: str) -> Path:
-        return profile_root(prof) / "templates"
+        directory = profile_root(prof) / "templates"
+        if directory.is_symlink():
+            raise _err(400, "invalid", "Invalid template directory.")
+        return directory
+
+    def template_path(prof, key):
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9-]{1,250}", key):
+            raise _err(400, "invalid", "Invalid template name.")
+        path = _templates_dir(prof) / f"{key}.json"
+        if path.is_symlink():
+            raise _err(400, "invalid", "Invalid template file.")
+        return path
+
+    @router.get("/templates")
+    def personal_templates(request: Request):
+        prof = personal_slug(get_user(request)["id"])
+        if not (home / prof / PROFILE_FILE).is_file():
+            return []
+        require_access(request, prof)
+        return [item for item in list_templates(prof) if not item["builtin"]]
 
     @router.get("/profiles/{prof}/templates")
     def list_templates(prof: str):
-        profile_root(prof)  # validate profile exists
-        out = []
-        # built-in templates
-        for key, tpl in BUILTIN_TEMPLATES.items():
-            out.append({
-                "name": tpl["name"],
-                "slug": key,
-                "scenes": len(tpl["scenes"]),
-                "builtin": True,
-            })
-        # user-saved templates
-        tdir = _templates_dir(prof)
-        if tdir.is_dir():
-            for tf in sorted(tdir.glob("*.json")):
-                try:
-                    data = json.loads(tf.read_text())
-                    out.append({
-                        "name": data.get("name", tf.stem),
-                        "slug": tf.stem,
-                        "scenes": len(data.get("scenes", [])),
-                        "builtin": False,
-                    })
-                except (json.JSONDecodeError, OSError):
-                    pass
+        def summary(key, tpl, builtin):
+            scenes = tpl.get("scenes", [])
+            return {"name": tpl.get("name", key), "slug": key, "builtin": builtin,
+                    "scenes": len(scenes), "shots": sum(len(sc.get("shots", [])) for sc in scenes),
+                    "aspect": tpl.get("aspect"), "concept": tpl.get("concept", "")}
+
+        out = [summary(key, tpl, True) for key, tpl in BUILTIN_TEMPLATES.items()]
+        for path in sorted(_templates_dir(prof).glob("*.json")):
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                out.append(summary(path.stem, json.loads(path.read_text()), False))
+            except (ValueError, OSError, AttributeError, TypeError):
+                continue
         return out
 
     @router.post("/profiles/{prof}/projects/{slug}/save-as-template",
                  status_code=201)
     def save_as_template(prof: str, slug: str, payload: dict):
         project = load_project(prof, slug)
-        name = (payload.get("name") or "").strip()
-        if not name:
-            raise _err(400, "invalid", "Template name is required")
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise _err(400, "invalid", "Enter a template name of up to 100 characters.")
+        name = name.strip()
         from ..util import slugify
-        tpl_slug = slugify(name)
+        try:
+            tpl_slug = slugify(name)
+        except ValueError as exc:
+            raise _err(400, "invalid", "Include a letter or number in the name.") from exc
         if tpl_slug in BUILTIN_TEMPLATES:
             raise _err(400, "invalid",
                        f"Cannot overwrite built-in template '{tpl_slug}'")
         template = {
             "name": name,
             "concept": project.concept,
-            "style": {"anchor": project.style.anchor},
+            "style": {key: getattr(project.style, key)
+                      for key in ("anchor", "suffix", "mood", "palette", "lighting")},
+            "aspect": project.settings.aspect,
+            "direction": asdict(project.direction),
             "scenes": [
                 {
                     "description": scene.description,
                     "pose": scene.pose,
-                    "character_id": None,
+                    "style_override": scene.style_override,
+                    "direction": asdict(scene.direction),
+                    "active_shot": scene.active_shot,
+                    # New projects follow their own context, never a frozen profile snapshot.
+                    "shots": [{"id": shot.id, "name": shot.name, "direction": asdict(shot.direction)}
+                              for shot in scene.shots],
                 }
                 for scene in project.scenes
             ],
         }
-        tdir = _templates_dir(prof)
-        tdir.mkdir(parents=True, exist_ok=True)
-        (tdir / f"{tpl_slug}.json").write_text(
-            json.dumps(template, indent=2) + "\n")
+        path = template_path(prof, tpl_slug)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=path.parent) as tmp:
+            staged = Path(tmp) / "template.json"
+            staged.write_text(json.dumps(template, indent=2) + "\n")
+            try:
+                path.hardlink_to(staged)
+            except FileExistsError as exc:
+                raise _err(409, "duplicate", "A template already uses this name.") from exc
         return {"slug": tpl_slug, "name": name, "scenes": len(template["scenes"])}
 
     @router.post("/profiles/{prof}/projects/from-template", status_code=201)
     def create_from_template(prof: str, payload: dict):
         profile = load_profile(prof)
-        tpl_name = (payload.get("template") or "").strip()
-        proj_name = (payload.get("name") or "").strip()
-        if not tpl_name:
-            raise _err(400, "invalid", "Template name is required")
-        if not proj_name:
-            raise _err(400, "invalid", "Project name is required")
-
-        # resolve template
-        if tpl_name in BUILTIN_TEMPLATES:
-            tpl = BUILTIN_TEMPLATES[tpl_name]
-        else:
-            tpl_path = _templates_dir(prof) / f"{tpl_name}.json"
-            if not tpl_path.is_file():
-                raise _err(404, "not_found", f"No template '{tpl_name}'")
-            tpl = json.loads(tpl_path.read_text())
+        key = payload.get("template")
+        name = payload.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 100:
+            raise _err(400, "invalid", "Enter a project name of up to 100 characters.")
+        path = template_path(prof, key)
+        if key not in BUILTIN_TEMPLATES and not path.is_file():
+            raise _err(404, "not_found", f"No template '{key}'")
 
         try:
-            project = ops.create_project(
-                proj_name, profile.projects_dir,
-                concept=tpl.get("concept", ""),
-                anchor=tpl.get("style", {}).get("anchor") or profile.style.anchor,
-                suffix=profile.style.suffix or None,
-                aspect=profile.defaults.aspect,
-                image_model=profile.defaults.image_model,
-                video_model=profile.defaults.video_model,
-            )
-            project.settings.image_options = profile.defaults.image_options
-            for scene_data in tpl.get("scenes", []):
-                project.add_scene(
-                    scene_data.get("description", ""),
-                    pose=scene_data.get("pose"),
-                    character_id=scene_data.get("character_id"),
+            tpl = BUILTIN_TEMPLATES.get(key) or json.loads(path.read_text())
+            style = tpl.get("style", {})
+            suffix = "" if prof.startswith("_personal-") else profile.style.suffix or None
+            with TemporaryDirectory(dir=profile.root) as tmp:
+                project = ops.create_project(
+                    name.strip(), Path(tmp), concept=tpl.get("concept", ""),
+                    anchor=style.get("anchor", profile.style.anchor) if "direction" in tpl
+                    else style.get("anchor") or profile.style.anchor,
+                    suffix=style.get("suffix", suffix), clip_speed=1.0, crossfade=0.0,
+                    aspect=tpl.get("aspect", profile.defaults.aspect),
+                    image_model=profile.defaults.image_model,
+                    video_model=profile.defaults.video_model,
                 )
-            project.save()
-        except (ValueError, FileExistsError) as exc:
-            raise _err(400, "invalid", str(exc))
+                for field in ("mood", "palette", "lighting"):
+                    setattr(project.style, field, style.get(field, ""))
+                project.settings.image_options = profile.defaults.image_options
+                project.direction = Direction(**tpl.get("direction", {}))
+                for data in tpl.get("scenes", []):
+                    shots = [Shot.parse(item) for item in data.get("shots", [])]
+                    ids = {shot.id for shot in shots}
+                    active = data.get("active_shot")
+                    if len(ids) != len(shots) or (active is not None and active not in ids):
+                        raise ValueError("Invalid shot selection")
+                    project.add_scene(
+                        data.get("description", ""), pose=data.get("pose"),
+                        style_override=data.get("style_override"),
+                        direction=Direction(**data.get("direction", {})),
+                        shots=shots, active_shot=active,
+                    )
+                project.save()
+                destination = profile.projects_dir / project.root.name
+                profile.projects_dir.mkdir(exist_ok=True)
+                try:
+                    if destination.exists():
+                        raise FileExistsError
+                    project.root.rename(destination)
+                except OSError as exc:
+                    if destination.exists():
+                        raise _err(409, "duplicate", "A project already uses this name.") from exc
+                    raise
+                project.root = destination
+        except (ValueError, TypeError, AttributeError, KeyError) as exc:
+            raise _err(400, "invalid", "Check the project name and template contents.") from exc
         return project_doc(project, prof, project.root.name, profile=profile)
 
     @router.delete("/profiles/{prof}/templates/{name}")
     def delete_template(prof: str, name: str):
         if name in BUILTIN_TEMPLATES:
             raise _err(400, "invalid", "Cannot delete built-in templates")
-        tpl_path = _templates_dir(prof) / f"{name}.json"
+        tpl_path = template_path(prof, name)
         if not tpl_path.is_file():
             raise _err(404, "not_found", f"No template '{name}'")
         tpl_path.unlink()
@@ -1065,14 +1535,16 @@ def make_router(home: Path) -> APIRouter:
 
     # --------------------------------------------- project references
 
-    @router.post("/profiles/{prof}/projects/{slug}/refs", status_code=201)
+    @router.post("/profiles/{prof}/projects/{slug}/refs", status_code=201, dependencies=project_write)
     async def add_project_ref(prof: str, slug: str,
                               role: str = Form("style"),
                               label: str = Form(""),
                               file: UploadFile = File(...)):
         from ..project import ReferenceImage
         project = load_project(prof, slug)
-        dest = await save_upload(file, project.root / "refs" / role)
+        if not role or not all(c.isalnum() or c in "-_" for c in role) or len(role) > 64:
+            raise _err(400, "invalid", "Choose a valid reference role.")
+        dest = await save_upload(file, project.root / "refs" / role, root=project.root)
         ref = ReferenceImage(
             file=str(dest.relative_to(project.root)),
             role=role,
@@ -1082,7 +1554,7 @@ def make_router(home: Path) -> APIRouter:
         project.save()
         return asdict(ref)
 
-    @router.delete("/profiles/{prof}/projects/{slug}/refs/{index}")
+    @router.delete("/profiles/{prof}/projects/{slug}/refs/{index}", dependencies=project_write)
     def delete_project_ref(prof: str, slug: str, index: int):
         project = load_project(prof, slug)
         if not 0 <= index < len(project.refs):
@@ -1093,7 +1565,7 @@ def make_router(home: Path) -> APIRouter:
 
     # ----------------------------------------------------------- scenes
 
-    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/enhance-prompt")
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/enhance-prompt", dependencies=provider_access)
     def enhance_scene_prompt(prof: str, slug: str, sid: str):
         from ..prompts import enhance_prompt
         profile = load_profile(prof)
@@ -1101,11 +1573,13 @@ def make_router(home: Path) -> APIRouter:
         scene = find_or_404(project.find_scene, sid)
         try:
             enhanced = enhance_prompt(project, scene, profile=profile)
+        except (config.MissingCredential, config.TextGenerationError):
+            raise
         except Exception as exc:
             raise _err(500, "enhance_failed", str(exc))
         return {"enhanced_prompt": enhanced, "original": scene.description}
 
-    @router.post("/profiles/{prof}/projects/{slug}/brainstorm")
+    @router.post("/profiles/{prof}/projects/{slug}/brainstorm", dependencies=provider_access)
     def brainstorm(prof: str, slug: str, payload: dict):
         from ..breakdown import generate_scenes
         project = load_project(prof, slug)
@@ -1114,10 +1588,12 @@ def make_router(home: Path) -> APIRouter:
         count = int(payload.get("count", 6))
         if not concept:
             raise _err(400, "invalid", "Project has no concept to brainstorm from")
-        descriptions = generate_scenes(concept, anchor, count)
+        profile = load_profile(prof)
+        descriptions = generate_scenes(with_direction(resolve(profile, project), concept),
+                                       anchor, count, profile=profile)
         return {"descriptions": descriptions}
 
-    @router.post("/profiles/{prof}/projects/{slug}/scenes/bulk", status_code=201)
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/bulk", status_code=201, dependencies=project_write)
     def add_scenes_bulk(prof: str, slug: str, payload: dict):
         project = load_project(prof, slug)
         descriptions = payload.get("descriptions", [])
@@ -1128,54 +1604,109 @@ def make_router(home: Path) -> APIRouter:
         for desc in descriptions:
             if isinstance(desc, str) and desc.strip():
                 scene = project.add_scene(desc.strip(), character_id=character_id)
-                created.append(asdict(scene))
+                created.append(public_scene(scene))
         project.save()
         return created
 
-    @router.post("/profiles/{prof}/projects/{slug}/generate-shot-list")
+    def shot_plan_context(profile, project, payload):
+        import hashlib
+        from ..profile import resolve_character
+
+        sid = payload.get("scene_id")
+        scene = find_or_404(project.find_scene, sid) if sid is not None else None
+        concept = payload.get("concept") or project.concept
+        if not isinstance(concept, str):
+            raise _err(400, "invalid", "Use a text concept.")
+        character_id = scene.character_id if scene else payload.get("character_id")
+        character_desc = ""
+        if character_id:
+            if not isinstance(character_id, str):
+                raise _err(400, "invalid", "Choose a valid character.")
+            character, _ = find_or_404(resolve_character, project, profile, character_id)
+            character_desc = character.name
+            if character.description:
+                character_desc += f" ({character.description})"
+        style = project.style.anchor or ""
+        if scene:
+            style = scene.style_override or style
+            concept = (
+                f"Project background for continuity only: {concept}\n"
+                f"Selected scene: {scene.description}\n"
+                "Every shot must show this same scene, subject and action. Vary framing and "
+                "camera position. Do not outline the project or include events from other scenes."
+            )
+            if scene.pose:
+                concept += f"\nPose: {scene.pose}"
+        brief = with_direction(resolve(profile, project, scene, shared_only=True), concept)
+        state = [profile.root.name, project.root.name, brief, style, character_id, character_desc,
+                 sid, [shot.id for shot in scene.shots] if scene else [sc.id for sc in project.scenes]]
+        revision = hashlib.sha256(json.dumps(state).encode()).hexdigest()
+        return scene, brief, style, character_desc, revision
+
+    @router.post("/profiles/{prof}/projects/{slug}/generate-shot-list", dependencies=provider_access)
     def generate_shot_list_endpoint(prof: str, slug: str, payload: dict):
         from ..prompts import generate_shot_list
         project = load_project(prof, slug)
-        concept = payload.get("concept") or project.concept
-        if not concept:
-            raise _err(400, "invalid", "No concept provided")
-        num_scenes = int(payload.get("num_scenes", 8))
-        style_anchor = project.style.anchor or ""
-        character_desc = ""
         profile = load_profile(prof)
-        char_id = payload.get("character_id")
-        if char_id:
-            try:
-                char = profile.find_character(char_id)
-                character_desc = f"{char.name} ({char.description})" if char.description else char.name
-            except (KeyError, Exception):
-                pass
-        shots = generate_shot_list(concept, style_anchor=style_anchor,
-                                   character_desc=character_desc,
-                                   num_scenes=num_scenes)
-        return {"shots": shots}
+        scene, brief, style, character, revision = shot_plan_context(profile, project, payload)
+        if not scene and not (payload.get("concept") or project.concept).strip():
+            raise _err(400, "invalid", "No concept provided")
+        count = payload.get("num_scenes", 8)
+        if type(count) is not int or not 1 <= count <= 20:
+            raise _err(400, "invalid", "Choose between 1 and 20 shots.")
+        if scene and len(scene.shots) + count > 100:
+            raise _err(400, "invalid", "Use up to 100 shots per scene.")
+        shots = generate_shot_list(brief, style_anchor=style, character_desc=character,
+                                   num_scenes=count, profile=profile)
+        if len(shots) > count:
+            raise _err(422, "invalid", "The planner returned more shots than requested.")
+        return {"shots": shots, "revision": revision}
 
-    @router.post("/profiles/{prof}/projects/{slug}/apply-shot-list",
-                 status_code=201)
+    @router.post("/profiles/{prof}/projects/{slug}/apply-shot-list", status_code=201)
     def apply_shot_list(prof: str, slug: str, payload: dict):
-        project = load_project(prof, slug)
-        shots = payload.get("shots", [])
-        if not shots:
-            raise _err(400, "invalid", "No shots provided")
-        character_id = payload.get("character_id")
-        created = []
-        for shot in shots:
-            if not isinstance(shot, dict):
-                continue
-            desc = (shot.get("description") or "").strip()
-            if not desc:
-                continue
-            scene = project.add_scene(desc, character_id=character_id)
-            created.append(asdict(scene))
-        project.save()
-        return created
+        from uuid import uuid4
+        shots = payload.get("shots")
+        if not isinstance(shots, list) or not 1 <= len(shots) <= 20:
+            raise _err(400, "invalid", "Review between 1 and 20 shots.")
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish.")
+        with lock:
+            project = Project.load(root)
+            scene, _, _, _, revision = shot_plan_context(load_profile(prof), project, payload)
+            if (scene or "revision" in payload) and payload.get("revision") != revision:
+                raise _err(409, "changed", "The planning context changed. Review a fresh shot list.")
+            if scene and len(scene.shots) + len(shots) > 100:
+                raise _err(400, "invalid", "Use up to 100 shots per scene.")
+            created = []
+            for item in shots:
+                if not isinstance(item, dict) or any(not isinstance(item.get(key, ""), str)
+                        for key in ("description", "composition", "shot_type")):
+                    raise _err(400, "invalid", "Check the shot description, composition and type.")
+                desc = item.get("description", "").strip()
+                kind = item.get("shot_type", "broll")
+                if not desc or kind not in ("hero", "detail", "transition", "broll", "wide", "overhead"):
+                    raise _err(400, "invalid", "Each shot needs a description and a valid type.")
+                target = scene or project.add_scene(desc, character_id=payload.get("character_id"))
+                parts = [f"{kind.title()} shot", desc if scene else "", item.get("composition", "")]
+                try:
+                    direction = Direction("\n".join(part.strip() for part in parts if part.strip()))
+                except ValueError as exc:
+                    raise _err(400, "invalid", str(exc)) from exc
+                shot = Shot(uuid4().hex, f"{len(target.shots) + 1}. {kind.title()}", direction)
+                target.shots.append(shot)
+                if not scene:
+                    target.switch_shot(shot.id)
+                    created.append(public_scene(target))
+            if scene:
+                if not scene.active_shot and not scene.images:
+                    scene.switch_shot(scene.shots[-len(shots)].id)
+                created.append(public_scene(scene))
+            project.save()
+            return created
 
-    @router.post("/profiles/{prof}/projects/{slug}/scenes", status_code=201)
+    @router.post("/profiles/{prof}/projects/{slug}/scenes", status_code=201, dependencies=project_write)
     def add_scene(prof: str, slug: str, payload: dict):
         project = load_project(prof, slug)
         description = (payload.get("description") or "").strip()
@@ -1187,22 +1718,25 @@ def make_router(home: Path) -> APIRouter:
             character_id=payload.get("character_id"),
         )
         project.save()
-        return asdict(scene)
+        return public_scene(scene)
 
-    @router.delete("/profiles/{prof}/projects/{slug}/scenes/{sid}")
+    @router.delete("/profiles/{prof}/projects/{slug}/scenes/{sid}", dependencies=project_write)
     def delete_scene(prof: str, slug: str, sid: str):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
+        for image in [*scene.images, *scene.clips]:
+            project.retain_cost(image)
         project.scenes.remove(scene)
         project.save()
         return {"deleted": sid}
 
-    @router.put("/profiles/{prof}/projects/{slug}/scenes/reorder")
+    @router.put("/profiles/{prof}/projects/{slug}/scenes/reorder", dependencies=project_write)
     def reorder_scenes(prof: str, slug: str, payload: dict):
         project = load_project(prof, slug)
         order = payload.get("scene_ids", [])
         by_id = {s.id: s for s in project.scenes}
-        if set(order) != set(by_id):
+        if (not isinstance(order, list) or len(order) != len(by_id)
+                or not all(isinstance(sid, str) for sid in order) or set(order) != set(by_id)):
             raise _err(400, "invalid", "scene_ids must contain all scene IDs exactly once")
         project.scenes = [by_id[sid] for sid in order]
         project.save()
@@ -1210,39 +1744,56 @@ def make_router(home: Path) -> APIRouter:
 
     @router.patch("/profiles/{prof}/projects/{slug}/scenes/{sid}")
     def patch_scene(prof: str, slug: str, sid: str, payload: dict):
-        project = load_project(prof, slug)
-        scene = find_or_404(project.find_scene, sid)
-        for field_name in ("description", "pose", "style_override",
-                           "character_id"):
-            if field_name in payload:
-                setattr(scene, field_name, payload[field_name])
-        project.save()
-        return asdict(scene)
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish.")
+        with lock:
+            project = Project.load(root)
+            scene = find_or_404(project.find_scene, sid)
+            if "previous_shots" in payload and payload["previous_shots"] != [asdict(shot) for shot in scene.shots]:
+                raise _err(409, "changed", "Shots changed. Reopen the scene to review the latest list.")
+            _apply_direction(scene, payload, profile=load_profile(prof), project=project)
+            for field_name in ("description", "pose", "style_override",
+                               "character_id"):
+                if field_name in payload:
+                    setattr(scene, field_name, payload[field_name])
+            project.save()
+            return public_scene(scene)
 
-    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/select")
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/select", dependencies=project_write)
     def select_image(prof: str, slug: str, sid: str, payload: dict):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
         index = payload.get("image_index")
-        if index is None:
-            scene.selected_image = None
-            project.save()
-            return asdict(scene)
-        if not isinstance(index, int) or not 0 <= index < len(scene.images):
-            raise _err(400, "invalid",
-                       f"{sid} has {len(scene.images)} image option(s)")
-        scene.selected_image = index
+        key = payload.get("shot_id", scene.active_shot)
+        if index is not None:
+            if type(index) is not int or not 0 <= index < len(scene.images):
+                raise _err(400, "invalid", f"{sid} has {len(scene.images)} image option(s)")
+            key = scene.images[index].meta.get("context", {}).get("shot_id")
+            if "shot_id" in payload and payload["shot_id"] != key:
+                raise _err(409, "changed", "The image belongs to another shot. Refresh the project.")
+        if key is not None and not any(shot.id == key for shot in scene.shots):
+            raise _err(409, "changed", "The original shot has been removed.")
+        current = scene.selected_image if key == scene.active_shot else scene.shot_selections.get(key or "")
+        if "previous" in payload and payload["previous"] != current:
+            raise _err(409, "changed", "The selection changed. Review the latest choice.")
+        if key == scene.active_shot:
+            scene.selected_image = index
+        elif index is None:
+            scene.shot_selections.pop(key or "", None)
+        else:
+            scene.shot_selections[key or ""] = index
         project.save()
-        return asdict(scene)
+        return public_scene(scene)
 
-    @router.post("/profiles/{prof}/projects/{slug}/select-all")
+    @router.post("/profiles/{prof}/projects/{slug}/select-all", dependencies=project_write)
     def select_all(prof: str, slug: str):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         count = 0
         for sc in project.scenes:
-            if sc.selected_image is None and sc.images:
-                sc.selected_image = 0
+            if sc.select_first():
                 count += 1
         project.save()
         return {"selected": count}
@@ -1250,15 +1801,15 @@ def make_router(home: Path) -> APIRouter:
     # -------------------------------------------------------- scene refs
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/refs",
-                 status_code=201)
+                 status_code=201, dependencies=project_write)
     async def add_scene_ref(prof: str, slug: str, sid: str,
-                            role: str = Form("garment"),
+                            role: str = Form("other"),
                             label: str = Form(""),
                             url: str = Form(""),
                             file: UploadFile = File(...)):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
-        dest = await save_upload(file, project.scene_refs_dir(scene))
+        dest = await save_upload(file, project.scene_refs_dir(scene), root=project.root)
         ref = SceneRef(
             file=str(dest.relative_to(project.root)),
             role=role,
@@ -1270,19 +1821,20 @@ def make_router(home: Path) -> APIRouter:
         return asdict(ref)
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/refs/bulk",
-                 status_code=201)
+                 status_code=201, dependencies=project_write)
     async def add_scene_refs_bulk(prof: str, slug: str, sid: str,
+                                  role: str = Form("other"),
                                   files: list[UploadFile] = File(...)):
         from pathlib import Path as P
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
         added = []
         for f in files:
-            dest = await save_upload(f, project.scene_refs_dir(scene))
+            dest = await save_upload(f, project.scene_refs_dir(scene), root=project.root)
             label = P(f.filename or "ref").stem.replace("-", " ").replace("_", " ").title()
             ref = SceneRef(
                 file=str(dest.relative_to(project.root)),
-                role="garment",
+                role=role,
                 label=label,
             )
             scene.refs.append(ref)
@@ -1290,7 +1842,7 @@ def make_router(home: Path) -> APIRouter:
         project.save()
         return added
 
-    @router.delete("/profiles/{prof}/projects/{slug}/scenes/{sid}/refs/{index}")
+    @router.delete("/profiles/{prof}/projects/{slug}/scenes/{sid}/refs/{index}", dependencies=project_write)
     def delete_scene_ref(prof: str, slug: str, sid: str, index: int):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
@@ -1318,14 +1870,19 @@ def make_router(home: Path) -> APIRouter:
     # ---------------------------------------------------------- upgrade
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/images/{img_idx}/upgrade",
-                 status_code=202)
-    def upgrade_image(prof: str, slug: str, sid: str, img_idx: int, payload: dict = {}):
+                 status_code=202, dependencies=provider_access)
+    def upgrade_image(prof: str, slug: str, sid: str, img_idx: int, payload: dict = {}, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
         if not 0 <= img_idx < len(scene.images):
             raise _err(404, "not_found", f"No image {img_idx} on {sid}")
         source = scene.images[img_idx]
+        if source.meta.get("imported") or source.inpainted_from or not source.prompt:
+            raise _err(400, "invalid", "Choose a generated image with a complete prompt.")
+        shot_id = source.meta.get("context", {}).get("shot_id")
+        if shot_id and not any(shot.id == shot_id for shot in scene.shots):
+            raise _err(409, "changed", "The original shot has been removed.")
         upgrade_model = payload.get("model", "nano-banana-pro")
         if source.model == upgrade_model:
             raise _err(400, "invalid", f"Image already uses {upgrade_model}")
@@ -1334,20 +1891,16 @@ def make_router(home: Path) -> APIRouter:
         except ValueError as exc:
             raise _err(400, "invalid", str(exc))
 
-        def job(log):
-            todo = ops.plan_images([scene], 1, force=True)
-            count = ops.run_images(project, todo, upgrade_model, log=log, profile=profile)
-            if count > 0:
-                new_img = scene.images[-1]
-                new_img.upgraded_from = source.model
-                project.save()
-                log(f"upgraded from {source.model} → {upgrade_model}")
+        check_budget(project, unit_price(upgrade_model, "image"))
 
-        return start_job_or_409(prof, slug,
-                                f"upgrade {sid} img {img_idx} → {upgrade_model}", job)
+        def job(log, _job):
+            ops.run_images(project, [(scene, 1)], upgrade_model, log=log, profile=profile,
+                           upgrade_from=source)
+
+        return start_job(f"upgrade {sid} img {img_idx} → {upgrade_model}", job)
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/images/{img_idx}/inpaint",
-                 status_code=201)
+                 status_code=201, dependencies=provider_access + project_write)
     async def inpaint_image(prof: str, slug: str, sid: str, img_idx: int,
                             prompt: str = Form(""),
                             mask: UploadFile = File(...)):
@@ -1362,6 +1915,8 @@ def make_router(home: Path) -> APIRouter:
         if not src_path.is_file():
             raise _err(404, "not_found", "Source image file missing")
 
+        price = unit_price("flux-fill", "inpaint")
+        check_budget(project, price)
         mask_data = await mask.read()
         if len(mask_data) < 100:
             raise _err(400, "invalid", "Mask image too small")
@@ -1372,7 +1927,7 @@ def make_router(home: Path) -> APIRouter:
             raise _err(400, "no_key", str(exc))
 
         import openai
-        client = openai.OpenAI(api_key=api_key, base_url=config.TOGETHER_BASE_URL)
+        client = openai.OpenAI(api_key=api_key, base_url=config.TOGETHER_BASE_URL, max_retries=0)
 
         img_b64 = base64.b64encode(src_path.read_bytes()).decode()
         mask_b64 = base64.b64encode(mask_data).decode()
@@ -1401,100 +1956,44 @@ def make_router(home: Path) -> APIRouter:
             file=str(out_path.relative_to(project.root)),
             prompt=prompt,
             model="flux-fill",
-            meta={"cost_usd": 0.05, "inpainted_from_idx": img_idx},
+            meta={"cost_usd": price, "inpainted_from_idx": img_idx,
+                  "context": source.meta.get("context") or {"layers": {}}},
             inpainted_from=source.file,
         )
         scene.images.append(artifact)
         project.save()
         return asdict(artifact)
 
-    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/upgrade",
-                 status_code=202)
-    def upgrade_clip(prof: str, slug: str, cid: str, payload: dict = {}):
-        profile = load_profile(prof)
-        project = load_project(prof, slug)
-        clip = find_or_404(project.find_clip, cid)
-        if clip.status != "completed":
-            raise _err(400, "invalid", "Can only upgrade completed clips")
-        upgrade_model = payload.get("model", "seedance-2.0-or")
-        if clip.model == upgrade_model:
-            raise _err(400, "invalid", f"Clip already uses {upgrade_model}")
-        try:
-            config.resolve_model(upgrade_model, "video")
-        except ValueError as exc:
-            raise _err(400, "invalid", str(exc))
-
-        new_clip = project.add_clip(
-            source_images=clip.source_images,
-            prompt=clip.prompt,
-            model=upgrade_model,
-        )
-        new_clip.seconds = clip.seconds
-        new_clip.upgraded_from = clip.id
-        project.save()
-
-        def job(log):
-            from ..backends import get_video_backend
-            resolved = config.resolve_model(upgrade_model, "video")
-            backend = get_video_backend(upgrade_model, log)
-            image = (project.root / new_clip.source_images[0]) if new_clip.source_images else None
-            out = project.clips_dir / f"{new_clip.id}.mp4"
-            out.parent.mkdir(parents=True, exist_ok=True)
-            prompt = new_clip.prompt or "gentle motion"
-            log(f"{new_clip.id}: upgrading from {clip.model} → {upgrade_model}...")
-            try:
-                result = backend.generate_clip(
-                    prompt, out, image=image,
-                    width=project.settings.width,
-                    height=project.settings.height,
-                    seconds=new_clip.seconds or None,
-                    timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-                )
-                new_clip.file = str(out.relative_to(project.root))
-                new_clip.status = "completed"
-                new_clip.duration_s = result.duration_s
-                new_clip.job_id = result.job_id
-                new_clip.meta = result.meta
-                if "cost_usd" not in new_clip.meta:
-                    new_clip.meta["cost_usd"] = config.MODELS.get(upgrade_model, {}).get("price", 0)
-                log(f"{new_clip.id}: done ({result.duration_s:.1f}s)")
-            except Exception as exc:
-                new_clip.status = "failed"
-                new_clip.error = str(exc)
-                log(f"{new_clip.id}: FAILED — {exc}")
-            project.save()
-
-        return start_job_or_409(prof, slug,
-                                f"upgrade {cid} → {upgrade_model}", job)
-
     # ---------------------------------------------------------- import
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/import-image",
-                 status_code=201)
+                 status_code=201, dependencies=project_write)
     async def import_image(prof: str, slug: str, sid: str,
-                           file: UploadFile = File(...)):
+                           file: UploadFile = File(...), active_shot: str = Form("")):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
-        dest = await save_upload(file, project.images_dir(scene))
+        if active_shot != (scene.active_shot or ""):
+            raise _err(409, "changed", "The active shot changed. Review it before importing.")
+        dest = await save_upload(file, project.images_dir(scene), root=project.root)
         from ..project import ImageArtifact
         scene.images.append(ImageArtifact(
             file=str(dest.relative_to(project.root)),
             prompt="(imported)",
             model="import",
-            meta={"imported": True},
+            meta={"imported": True, "context": resolve(load_profile(prof), project, scene)},
         ))
         project.save()
         return project_doc(load_project(prof, slug), prof, slug,
                            profile=load_profile(prof))
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/import-clip",
-                 status_code=201)
+                 status_code=201, dependencies=project_write)
     async def import_clip(prof: str, slug: str, sid: str,
                           file: UploadFile = File(...)):
         from ..project import ClipArtifact
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
-        dest = await save_upload(file, project.clips_dir / scene.id,
+        dest = await save_upload(file, project.clips_dir / scene.id, root=project.root,
                                  kinds=("video",))
         take_num = max((c.take for c in scene.clips if c.take), default=0) + 1
         scene.clips.append(ClipArtifact(
@@ -1513,8 +2012,8 @@ def make_router(home: Path) -> APIRouter:
     # ------------------------------------------------------- generation
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-images",
-                 status_code=202)
-    def generate_images(prof: str, slug: str, payload: dict):
+                 status_code=202, dependencies=provider_access)
+    def generate_images(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         model_key = payload.get("model") or project.settings.image_model
@@ -1529,98 +2028,169 @@ def make_router(home: Path) -> APIRouter:
         todo = ops.plan_images(scenes, options, force=bool(payload.get("force")))
         if not todo:
             return {"started": None, "note": "nothing to generate"}
-        estimated = sum(n for _, n in todo) * config.MODELS.get(model_key, {}).get("price", 0)
-        current_spend = sum(img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images) \
-                      + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-        if project.budget_usd > 0 and current_spend + estimated > project.budget_usd:
-            raise _err(400, "budget",
-                       f"This would exceed the project budget "
-                       f"(${current_spend:.2f} spent + ~${estimated:.2f} = ${current_spend + estimated:.2f}, "
-                       f"budget: ${project.budget_usd:.2f})")
-        return start_job_or_409(
-            prof, slug, f"generate images ({model_key})",
+        check_budget(project, sum(n for _, n in todo) * unit_price(model_key, "image"))
+        return start_job(
+            f"generate images ({model_key})",
             lambda log, _job: ops.run_images(project, todo, model_key, log=log,
-                                             profile=profile),
+                                             profile=profile), stoppable=True,
         )
 
-    @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                 status_code=202)
-    def generate_all_scenes(prof: str, slug: str, payload: dict):
-        """Batch-generate images for every scene that still needs them."""
-        profile = load_profile(prof)
-        project = load_project(prof, slug)
+    def review_references(project, profile, scene, image_model, cache):
+        from ..profile import resolve_character
+
+        try:
+            refs = ops.scene_reference_images(project, scene, profile)
+            limit = config.resolve_model(image_model, "image").get("max_refs", 0)
+            roots = [project.root] * len(refs)
+            if scene.character_id:
+                character, base = resolve_character(project, profile, scene.character_id)
+                roots[:len(character.reference_images)] = [base] * len(character.reference_images)
+            hashes = []
+            for root, ref in zip(roots, refs[:limit]):
+                if (root, ref) not in cache:
+                    if not ref.resolve().is_relative_to(root.resolve()) or not ref.is_file():
+                        raise ValueError
+                    cache[root, ref] = ops.reference_digest(ref)
+                hashes.append(cache[root, ref])
+        except (KeyError, OSError, ValueError, RuntimeError) as exc:
+            raise _err(400, "invalid", "A reference is unavailable. Check the character, scene and project references.") from exc
+        return {
+            "references": [ref.name for ref in refs[:limit]],
+            "omitted_references": [ref.name for ref in refs[limit:]],
+        }, hashes
+
+    def image_batch_plan(profile, project, payload):
+        import hashlib
+        from ..prompts import compose_prompt
+
         model_key = payload.get("model") or project.settings.image_model
         try:
-            config.resolve_model(model_key, "image")
-        except ValueError as exc:
-            raise _err(400, "invalid", str(exc))
-        options = payload.get("options") or project.settings.image_options
-        todo = ops.plan_images(project.scenes, options, force=False)
+            quote = config.media_quote(model_key, "image")
+            enhancement = config.text_settings(profile) if project.settings.auto_enhance else None
+        except (ValueError, TypeError, KeyError, config.TextGenerationError) as exc:
+            raise _err(400, "invalid", str(exc)) from exc
+        options = payload.get("options", project.settings.image_options)
+        if type(options) is not int or not 1 <= options <= 4:
+            raise _err(400, "invalid", "Choose 1–4 images per shot.")
+        named = payload.get("named_shots") is True
+        single = payload.get("scene_id")
+        additional = payload.get("additional") is True
+        if single is not None:
+            scene = find_or_404(project.find_scene, single)
+            if named or payload.get("active_shot") != scene.active_shot:
+                raise _err(409, "changed", "The active shot changed. Review the scene again.")
+            todo = ops.plan_images([scene], 1 if additional else options, force=additional)
+        elif additional:
+            raise _err(400, "invalid", "Choose a scene for the additional image.")
+        else:
+            todo = (ops.plan_shot_images(project.scenes, options) if named
+                    else ops.plan_images(project.scenes, options, force=False))
+        price = quote["unit_usd"]
+        targets = [[scene.id, scene.active_shot, n] for scene, n in todo]
+        if "targets" in payload and (payload["targets"] != targets or payload.get("unit_price") != price):
+            raise _err(409, "changed", "Batch or price changed. Refresh and review the estimate.")
+        total = sum(n for _, n in todo)
+        cost = round(total * price, 8)
+        if total:
+            check_budget(project, cost)
+        rows, hashes, cache = [], [], {}
+        for scene, needed in todo:
+            refs, digests = review_references(project, profile, scene, model_key, cache)
+            try:
+                prompt = compose_prompt(project, scene, profile)
+            except ValueError as exc:
+                raise _err(400, "invalid", str(exc)) from exc
+            shot = next((shot.name for shot in scene.shots if shot.id == scene.active_shot), None)
+            rows.append({"scene": scene.id, "shot": shot, "images": needed, "prompt": prompt,
+                         "unresolved": scene.unresolved_images().get(scene.active_shot or "", 0), **refs})
+            hashes.append(digests)
+        estimate = {**quote, "images": total, "cost_usd": cost, "rows": rows, "enhancement": enhancement,
+                    "budget_usd": project.budget_usd, "spent_usd": project.spent_usd}
+        checkpoint = project.root / ".job.json"
+        previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
+        state = [profile.root.name, project.root.name, previous, named, single, additional, targets, estimate, hashes,
+                 asdict(project), asdict(profile.direction), [asdict(c) for c in profile.characters]]
+        estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+        return estimate, todo, hashes
+
+    @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes/estimate")
+    def estimate_image_batch(prof: str, slug: str, payload: dict):
+        return image_batch_plan(load_profile(prof), load_project(prof, slug), payload)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes",
+                 status_code=202, dependencies=provider_access)
+    def generate_all_scenes(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+        profile = load_profile(prof)
+        project = load_project(prof, slug)
+        estimate, todo, hashes = image_batch_plan(profile, project, payload)
+        named = payload.get("named_shots") is True
+        unit = "shots" if named else "scenes"
         if not todo:
-            return {"started": None, "note": "all scenes already have images"}
-        total_images = sum(n for _, n in todo)
-        price = config.MODELS.get(model_key, {}).get("price", 0)
-        estimated = total_images * price
-        current_spend = sum(
-            img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images
-        ) + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-        if project.budget_usd > 0 and current_spend + estimated > project.budget_usd:
-            raise _err(400, "budget",
-                       f"Batch would exceed budget "
-                       f"(${current_spend:.2f} spent + ~${estimated:.2f} = "
-                       f"${current_spend + estimated:.2f}, "
-                       f"budget: ${project.budget_usd:.2f})")
+            return {"started": None, "note": f"all {unit} already have images"}
+        if payload.get("confirmation") != estimate["confirmation"]:
+            raise _err(409, "changed", "Review the current image batch before generating.")
+        model_key = estimate["models"][0]
 
         def job(log, bg_job):
             bg_job.progress("starting", completed=0, total=len(todo))
             succeeded = 0
-            failed_scenes = []
+            failed = []
             for i, (sc, needed) in enumerate(todo):
-                bg_job.progress(sc.id, completed=i, total=len(todo))
-                log(f"--- {sc.id} ({i + 1}/{len(todo)}) ---")
+                label = sc.id
+                target = {"scene_id": sc.id}
+                if sc.active_shot:
+                    target["shot_id"] = sc.active_shot
+                    label += " · " + next(s.name for s in sc.shots if s.id == sc.active_shot)
+                bg_job.progress(label, completed=i, total=len(todo))
+                log(f"--- {label} ({i + 1}/{len(todo)}) ---")
                 try:
-                    ops.run_images(project, [(sc, needed)], model_key,
-                                   log=log, profile=profile)
-                    bg_job.results.append({
-                        "scene_id": sc.id, "status": "ok", "images": needed,
+                    count = ops.run_images(project, [(sc, needed)], model_key,
+                                           log=log, profile=profile, unit_usd=estimate["unit_usd"],
+                                           reviewed_hashes=hashes[i])
+                    if count != needed:
+                        raise RuntimeError(f"Received {count} of {needed} images")
+                    bg_job.record({
+                        **target, "status": "ok", "images": needed,
                     })
                     succeeded += 1
+                except BudgetExceeded:
+                    raise
                 except Exception as exc:
-                    bg_job.results.append({
-                        "scene_id": sc.id, "status": "failed",
+                    bg_job.record({
+                        **target, "status": "failed",
                         "error": str(exc),
                     })
-                    failed_scenes.append(sc.id)
-                    log(f"{sc.id}: FAILED — {exc}")
+                    failed.append(label)
+                    log(f"{label}: FAILED — {exc}")
             bg_job.progress("done", completed=len(todo))
-            if failed_scenes:
-                log(f"{succeeded}/{len(todo)} scenes OK, "
-                    f"{len(failed_scenes)} failed: {', '.join(failed_scenes)}")
-                if succeeded == 0:
-                    raise RuntimeError(f"All {len(todo)} scenes failed")
+            if failed:
+                log(f"{succeeded}/{len(todo)} {unit} OK, "
+                    f"{len(failed)} failed: {', '.join(failed)}")
+                if named or succeeded == 0 or bg_job.submissions:
+                    raise RuntimeError(f"{len(failed)} of {len(todo)} {unit} failed")
 
-        return start_job_or_409(
-            prof, slug,
-            f"batch images: {len(todo)} scenes ({model_key})", job)
+        return start_job(
+            f"batch images: {len(todo)} {unit} ({model_key})", job, stoppable=True)
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/regenerate-image",
-                 status_code=202)
-    def regenerate_image(prof: str, slug: str, sid: str, payload: dict):
+                 status_code=202, dependencies=provider_access)
+    def regenerate_image(prof: str, slug: str, sid: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
         model_key = payload.get("model") or project.settings.image_model
         options = payload.get("options") or 1
+        check_budget(project, options * unit_price(model_key, "image"))
         todo = ops.plan_images([scene], options, force=True)
-        return start_job_or_409(
-            prof, slug, f"regenerate {sid} ({model_key})",
+        return start_job(
+            f"regenerate {sid} ({model_key})",
             lambda log, _job: ops.run_images(project, todo, model_key, log=log,
-                                             profile=profile),
+                                             profile=profile), stoppable=True,
         )
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/takes",
-                 status_code=202)
-    def generate_takes(prof: str, slug: str, sid: str, payload: dict):
+                 status_code=202, dependencies=provider_access)
+    def generate_takes(prof: str, slug: str, sid: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
@@ -1634,6 +2204,8 @@ def make_router(home: Path) -> APIRouter:
             raise _err(400, "invalid", f"{sid} has no selected image")
         count = int(payload.get("count", 3))
 
+        check_budget(project, count * unit_price(model_key, "video"))
+
         def job(log, _job):
             failures = ops.run_takes(
                 project, scene, image_index, count, model_key,
@@ -1643,12 +2215,11 @@ def make_router(home: Path) -> APIRouter:
             if failures:
                 raise RuntimeError(f"{len(failures)} take(s) failed")
 
-        return start_job_or_409(prof, slug,
-                                f"{count} takes for {sid} ({model_key})", job)
+        return start_job(f"{count} takes for {sid} ({model_key})", job, stoppable=True)
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-takes-all",
-                 status_code=202)
-    def generate_takes_all(prof: str, slug: str, payload: dict):
+                 status_code=202, dependencies=provider_access)
+    def generate_takes_all(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         model_key = payload.get("model") or project.settings.video_model
@@ -1660,6 +2231,8 @@ def make_router(home: Path) -> APIRouter:
         ready = [sc for sc in project.scenes if sc.selected_image is not None]
         if not ready:
             raise _err(400, "invalid", "No scenes have a selected image")
+
+        check_budget(project, count * len(ready) * unit_price(model_key, "video"))
 
         def job(log, _job):
             total_failures = []
@@ -1675,11 +2248,10 @@ def make_router(home: Path) -> APIRouter:
                     f"{len(total_failures)} take(s) failed: "
                     + ", ".join(total_failures))
 
-        return start_job_or_409(
-            prof, slug,
-            f"{count} takes x {len(ready)} scenes ({model_key})", job)
+        return start_job(
+            f"{count} takes x {len(ready)} scenes ({model_key})", job, stoppable=True)
 
-    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/clips/{index}/keep")
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/clips/{index}/keep", dependencies=project_write)
     def keep_clip(prof: str, slug: str, sid: str, index: int, payload: dict):
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
@@ -1689,11 +2261,228 @@ def make_router(home: Path) -> APIRouter:
         project.save()
         return asdict(scene.clips[index])
 
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/clips/{index}/sequence",
+                 dependencies=project_write)
+    def add_take_to_sequence(prof: str, slug: str, sid: str, index: int, payload: dict):
+        from tempfile import TemporaryDirectory
+        from uuid import uuid4
+        from .uploads import prepare_footage
+
+        project = load_project(prof, slug)
+        scene = find_or_404(project.find_scene, sid)
+        if not 0 <= index < len(scene.clips):
+            raise _err(404, "not_found", "Take not found.")
+        take = scene.clips[index]
+        if (take.status != "completed" or not take.file or payload.get("file") != take.file
+                or payload.get("created_at") != take.created_at):
+            raise _err(409, "changed", "Review the latest completed takes before adding one.")
+        identity = {"scene_id": sid, "file": take.file, "created_at": take.created_at}
+        existing = next((c for c in project.clips if c.meta.get("take_source") == identity), None)
+        if existing:
+            if existing.id not in project.sequence:
+                project.append_to_sequence(existing)
+                project.save()
+            return {"clip_id": existing.id}
+
+        source = project.root / take.file
+        if (source.resolve() != source or not source.is_relative_to(project.clips_dir)
+                or source.suffix.lower() != ".mp4" or not source.is_file()):
+            raise _err(400, "invalid", "This take is unavailable. Check its media before adding it.")
+        with TemporaryDirectory(dir=project.root) as folder:
+            output = Path(folder) / f"take-{uuid4().hex}.mp4"
+            duration = prepare_footage(source, output, copy_streams=not take.meta.get("imported"))
+            dest = project.clips_dir / output.name
+            clip = project.add_clip([take.source_image] if take.source_image else [],
+                                    prompt=take.prompt, model=take.model)
+            clip.status = "completed"
+            clip.file = str(dest.relative_to(project.root))
+            clip.duration_s = duration
+            clip.seconds = max(1, round(duration))
+            clip.context = take.meta.get("context") or clip.context
+            clip.kept = take.kept
+            # The original take owns the provider receipt and recorded spend.
+            clip.meta = {"take_source": identity, "source_name": f"{sid} · Take {take.take or index + 1}"}
+            project.append_to_sequence(clip)
+            dest.hardlink_to(output)
+            try:
+                project.save()
+            except Exception:
+                dest.unlink(missing_ok=True)
+                raise
+        return {"clip_id": clip.id}
+
+    @router.post("/profiles/{prof}/projects/{slug}/job/{job_id}/stop")
+    def stop_job(prof: str, slug: str, job_id: str, request: Request):
+        require_access(request, prof)
+        job = jobs.get(project_root(prof, slug))
+        if not job or job.id != job_id or job.status != "running" or not job.stoppable:
+            raise _err(409, "conflict", "This batch is no longer running or cannot be stopped.")
+        # A different process may own the checkpoint. Signal only this job.
+        try:
+            job.stop_file.touch(exist_ok=False)
+        except FileExistsError:
+            pass
+        return {"stop_requested": True}
+
     @router.get("/profiles/{prof}/projects/{slug}/job")
     def job_status(prof: str, slug: str):
-        project_root(prof, slug)
-        job = jobs.get(job_key(prof, slug))
-        return job.as_dict() if job else {"name": None, "status": "idle", "log": []}
+        job = jobs.get(project_root(prof, slug))
+        if not job:
+            return {"name": None, "status": "idle", "log": []}
+        project = load_project(prof, slug) if job.status in ("failed", "interrupted", "stopped") else None
+        return job.summary(project)
+
+    @router.get("/profiles/{prof}/projects/{slug}/job-history")
+    def job_history(prof: str, slug: str, request: Request, offset: int = 0):
+        require_access(request, prof)
+        if offset < 0:
+            raise _err(400, "invalid", "Invalid history offset.")
+        return jobs.history(load_project(prof, slug), offset)
+
+    def saved_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
+        require_access(request, prof)
+        root = project_root(prof, slug)
+        job = jobs.get(root)
+        if not job or job.id != job_id:
+            job = jobs.archived(root, job_id)
+        if not job:
+            raise _err(409, "stale", "Job no longer available. Refresh the project.")
+        if job.status not in ("interrupted", "failed", "stopped"):
+            raise _err(409, "conflict", "Only stopped, failed or interrupted jobs can be checked.")
+        if not 0 <= index < len(job.submissions):
+            raise _err(404, "not_found", "No such submission.")
+        return job.submissions[index]
+
+    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}", dependencies=provider_access)
+    def submission_status(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from ..backends.status import check_submission
+
+        submission = saved_submission(prof, slug, job_id, index, request)
+        try:
+            status = check_submission(load_profile(prof), submission)
+        except Exception:
+            raise _err(502, "provider", "Could not verify status. Check provider activity.") from None
+        return {"status": status}
+
+    @router.post("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}/charge",
+                 dependencies=project_write)
+    def confirm_charge(prof: str, slug: str, job_id: str, index: int, request: Request, payload: dict):
+        import math
+
+        require_owner(request, prof)
+        receipt = saved_submission(prof, slug, job_id, index, request)
+        project = load_project(prof, slug)
+        cost = project.submission_cost(receipt.get("attempt"))
+        if not cost or cost.confirmed:
+            raise _err(409, "changed", "This estimate has already been resolved. Refresh the project.")
+        amount = payload.get("usd")
+        if type(amount) not in (int, float) or not 0 <= amount < math.inf:
+            raise _err(400, "invalid", "Enter the provider charge in USD.")
+        cost.usd = round(amount, 8)
+        cost.confirmed = True
+        project.save()
+        return {"recorded_usd": cost.usd}
+
+    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}/result", dependencies=provider_access)
+    def download_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from tempfile import TemporaryDirectory
+        from starlette.background import BackgroundTask
+        from ..backends.retrieve import retrieve
+
+        submission = saved_submission(prof, slug, job_id, index, request)
+        folder = TemporaryDirectory()
+        target = Path(folder.name) / "result"
+        try:
+            extension, _ = retrieve(load_profile(prof), submission, target)
+        except Exception:
+            folder.cleanup()
+            raise _err(502, "provider", "Result unavailable. Check the original provider.") from None
+        return FileResponse(
+            target, filename=f"recovered-{job_id}-{index + 1}.{extension}",
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            background=BackgroundTask(folder.cleanup),
+        )
+
+    @router.post("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}/restore", dependencies=provider_access)
+    def restore_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from tempfile import TemporaryDirectory
+        from uuid import uuid4
+        from ..backends.retrieve import retrieve
+
+        submission = saved_submission(prof, slug, job_id, index, request)
+        root = project_root(prof, slug)
+
+        is_image = submission.get("kind") == "image"
+
+        def destination(project):
+            target = Job.destination(project, submission)
+            if target is None:
+                raise _err(409, "changed", "No matching unfinished request. Download the result instead.")
+            return target
+
+        destination(Project.load(root))
+        with TemporaryDirectory(dir=root, prefix=".job.restore-") as folder:
+            temp = Path(folder) / ".job.media"
+            try:
+                metadata = {}
+                extension, duration = retrieve(load_profile(prof), submission, temp, metadata=metadata)
+                if is_image:
+                    if extension not in ("png", "jpg", "webp"):
+                        raise ValueError("Expected an image")
+                elif extension != "mp4" or duration is None:
+                    raise ValueError("Expected video")
+            except Exception:
+                raise _err(502, "provider", "Could not retrieve the completed media.") from None
+
+            # Revalidate after the download. A new generation may have started meanwhile.
+            lock = claim_project(root)
+            if lock is None:
+                raise _err(409, "busy", "Generation is running. Refresh the project.")
+            with lock:
+                if saved_submission(prof, slug, job_id, index, request) != submission:
+                    raise _err(409, "changed", "Submission changed. Refresh the project.")
+                project = Project.load(root)
+                target = destination(project)
+                directory = project.images_dir(target) if is_image else project.clips_dir
+                if not directory.resolve().is_relative_to(root):
+                    raise _err(400, "invalid", "Invalid recovery folder.")
+                directory.mkdir(parents=True, exist_ok=True)
+                out = directory / f"recovered-{uuid4().hex}.{extension}"
+                relative = str(out.relative_to(root))
+                if is_image:
+                    from ..project import ImageArtifact
+                    snapshot = target.pending_images.pop(submission["attempt"])
+                    asset = ImageArtifact(file=relative, model=submission["model"], **snapshot)
+                    target.images.append(asset)
+                    result = {"scene_id": target.id, "image_index": len(target.images) - 1}
+                else:
+                    asset = target
+                    asset.file = relative
+                    asset.status = "completed"
+                    asset.duration_s = duration
+                    asset.error = None
+                    asset.job_id = submission["job_id"]
+                    asset.meta.pop("attempt")
+                    if submission.get("kind") == "take":
+                        asset.model = submission["model"]
+                        result = {"scene_id": submission["scene_id"], "take": asset.take}
+                    else:
+                        result = {"clip_id": asset.id}
+                asset.meta["recovered"] = True
+                asset.meta["cost_model"] = submission["model"]
+                asset.meta["cost_at"] = submission.get("cost_at", asset.created_at)
+                asset.meta["cost_usd"] = submission.get(
+                    "estimate_usd", config.MODELS.get(submission["model"], {}).get("price", 0))
+                asset.meta.update(metadata)
+                project.transfer_cost(submission["attempt"], asset.meta)
+                os.link(temp, out)
+                try:
+                    project.save()
+                except Exception:
+                    out.unlink(missing_ok=True)
+                    raise
+                return result
 
     # ----------------------------------------------------------- clips
 
@@ -1702,7 +2491,43 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         return [asdict(c) for c in project.clips]
 
-    @router.post("/profiles/{prof}/projects/{slug}/clips", status_code=201)
+    @router.post("/profiles/{prof}/projects/{slug}/clips/import", status_code=201)
+    async def import_footage(prof: str, slug: str, file: UploadFile = File(...)):
+        import asyncio
+        from tempfile import TemporaryDirectory
+        from uuid import uuid4
+        from .uploads import prepare_footage
+
+        root = project_root(prof, slug)
+        with TemporaryDirectory(dir=root, prefix=".footage-") as folder:
+            source = await save_upload(file, Path(folder), root=root, kinds=("video",))
+            output = Path(folder) / f"{uuid4().hex}.mp4"
+            duration = await asyncio.to_thread(prepare_footage, source, output)
+            lock = claim_project(root)
+            if lock is None:
+                raise _err(409, "busy", "Wait for the current job to finish before importing.")
+            with lock:
+                project = Project.load(root)
+                project.clips_dir.mkdir(parents=True, exist_ok=True)
+                if project.clips_dir.resolve() != root / "clips":
+                    raise _err(400, "invalid", "Invalid clips directory.")
+                dest = project.clips_dir / f"import-{output.name}"
+                clip = project.add_clip([], model="import")
+                clip.status = "completed"
+                clip.file = str(dest.relative_to(root))
+                clip.duration_s = duration
+                clip.seconds = max(1, round(duration))
+                clip.meta = {"imported": True, "source_name": source.stem}
+                project.append_to_sequence(clip)
+                dest.hardlink_to(output)
+                try:
+                    project.save()
+                except Exception:
+                    dest.unlink(missing_ok=True)
+                    raise
+        return asdict(clip)
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips", status_code=201, dependencies=project_write)
     def create_clip(prof: str, slug: str, payload: dict):
         from ..project import Clip
         project = load_project(prof, slug)
@@ -1714,7 +2539,9 @@ def make_router(home: Path) -> APIRouter:
             prompt=payload.get("prompt", ""),
             model=payload.get("model") or project.settings.video_model,
         )
-        clip.seconds = int(payload.get("seconds", 5))
+        clip.seconds = payload.get("seconds", 5)
+        if type(clip.seconds) is not int or clip.seconds <= 0:
+            raise _err(400, "invalid", "Choose a positive whole number of seconds.")
         shot_type = (payload.get("shot_type") or "").strip()
         if shot_type and shot_type not in config.SHOT_TYPES:
             raise _err(400, "invalid", f"Unknown shot type '{shot_type}'")
@@ -1722,226 +2549,254 @@ def make_router(home: Path) -> APIRouter:
         project.save()
         return asdict(clip)
 
-    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/generate",
-                 status_code=202)
-    def generate_clip(prof: str, slug: str, cid: str):
-        profile = load_profile(prof)
-        project = load_project(prof, slug)
-        clip = find_or_404(project.find_clip, cid)
-        if clip.status == "completed":
-            raise _err(400, "invalid", "Clip already generated")
-        model_key = clip.model or project.settings.video_model
-        if model_key == "auto":
-            spent = sum(img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images) \
-                  + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-            budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
-            model_key = config.recommend_model(
-                shot_type=clip.shot_type, budget_remaining=budget_left)
-            clip.model = model_key
-            project.save()
-        try:
-            config.resolve_model(model_key, "video")
-        except ValueError as exc:
-            raise _err(400, "invalid", str(exc))
+    def clip_draft(project, clip, upgrade_model=None):
+        if clip.meta.get("take_source") or clip.meta.get("imported"):
+            raise _err(400, "invalid", "Choose a generated project clip.")
+        if upgrade_model is not None:
+            if clip.status != "completed" or upgrade_model == clip.model:
+                raise _err(400, "invalid", "Choose a completed clip and a different model.")
+            try:
+                config.resolve_model(upgrade_model, "video")
+            except (TypeError, ValueError) as exc:
+                raise _err(400, "invalid", "Choose a video model.") from exc
+        elif clip.status == "pending" and not clip.meta.get("attempt"):
+            raise _err(409, "changed", "This draft is already editable.")
+        draft = project.add_clip(list(clip.source_images), clip.prompt, upgrade_model or clip.model)
+        draft.context = clip.context.copy()
+        draft.seconds = clip.seconds
+        draft.shot_type = clip.shot_type
+        if upgrade_model:
+            draft.upgraded_from = clip.id
+        else:
+            draft.meta["refined_from"] = clip.id
+            if clip.meta.get("attempt"):
+                draft.meta["previous_attempt"] = True
+        return draft
 
-        def job(log, _job):
-            from ..backends import get_video_backend
-            resolved = config.resolve_model(model_key, "video")
-            backend = get_video_backend(model_key, log)
-            image = (project.root / clip.source_images[0]) if clip.source_images else None
+    def review_video_source(project, source, label, digests):
+        try:
+            path = project.root / source
+            if (Path(source).is_absolute() or ".." in Path(source).parts
+                    or not path.resolve().is_relative_to(project.root.resolve())
+                    or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}
+                    or not path.is_file()):
+                raise ValueError
+            if source not in digests:
+                digests[source] = ops.reference_digest(path)
+        except (TypeError, OSError, ValueError, RuntimeError) as exc:
+            raise _err(400, "invalid", f"Check the starting image for {label}.") from exc
+
+    def video_batch_plan(project, payload, pending, cid=None, upgrade=False):
+        import hashlib
+
+        # New clips exist only in this request's in-memory project until the worker starts.
+        revision = hashlib.sha256(json.dumps(asdict(project), sort_keys=True, default=str).encode()).hexdigest()
+        named = payload.get("named_shots") is True
+        if cid is not None:
+            clip = find_or_404(project.find_clip, cid)
+            if upgrade:
+                clip = clip_draft(project, clip, payload.get("model") or "seedance-2.0-or")
+            elif clip.status != "pending" or clip.meta.get("attempt"):
+                raise _err(409, "changed", "Review the previous job or create a new draft with Refine.")
+            clips = [clip]
+            targets = [{}]
+        elif pending:
+            # An interrupted worker can leave an accepted request marked pending.
+            clips = [clip for clip in project.clips if clip.status == "pending" and not clip.meta.get("attempt")]
+            targets = [{} for _ in clips]
+        else:
+            targets = project.clip_targets(named)
+            model = video_route(project, payload.get("model", "auto"))
+            seconds = payload.get("seconds", 5)
+            if "targets" in payload and (payload["targets"] != targets or
+                                         payload.get("unit_price") != unit_price(model, "video", seconds)):
+                raise _err(409, "changed", "Selection or price changed. Review the batch again.")
+            clips = []
+            for target in targets:
+                clip = project.add_clip([target["file"]], model=model)
+                clip.seconds = seconds
+                clips.append(clip)
+
+        rows, digests = [], {}
+        cost = 0
+        for clip, target in zip(clips, targets):
+            model = video_route(project, clip.model or project.settings.video_model, clip.shot_type, cost)
+            try:
+                quote = config.media_quote(model, "video", clip.seconds)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise _err(400, "invalid", "Check the clip duration and video model.") from exc
+            cost = round(cost + quote["unit_usd"], 8)
+            source = clip.source_images[0] if clip.source_images else None
+            if source is not None:
+                review_video_source(project, source, clip.id, digests)
+            rows.append({
+                "clip_id": clip.id, "scene_id": target.get("scene_id"),
+                "shot_id": target.get("shot_id") or clip.context.get("shot_id"),
+                "shot": clip.context.get("shot_name"), "source": source,
+                "extra_sources": len(clip.source_images) > 1,
+                "previous_attempt": bool(clip.meta.get("previous_attempt")),
+                "original": clip.upgraded_from or clip.meta.get("refined_from"),
+                "prompt": with_direction(clip.context, clip.prompt or "gentle motion"),
+                "seconds": clip.seconds, **quote,
+            })
+        if rows:
+            check_budget(project, cost)
+        estimate = {"rows": rows, "cost_usd": cost, "budget_usd": project.budget_usd,
+                    "spent_usd": project.spent_usd}
+        checkpoint = project.root / ".job.json"
+        previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
+        state = [project.root.parent.parent.name, project.root.name, revision, previous,
+                 pending, named, cid, upgrade, estimate, digests]
+        estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        return estimate, clips, digests
+
+    @router.post("/profiles/{prof}/projects/{slug}/generate-all-clips-batch/estimate")
+    def estimate_selected_clips(prof: str, slug: str, payload: dict):
+        return video_batch_plan(load_project(prof, slug), payload, False)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips/generate-all/estimate")
+    def estimate_pending_clips(prof: str, slug: str):
+        return video_batch_plan(load_project(prof, slug), {}, True)[0]
+
+    def run_video_batch(project, clips, rows, digests, log, bg_job, *, pipeline=False):
+        import shutil
+        from ..backends import get_video_backend
+
+        project.save()
+        if not pipeline:
+            bg_job.progress("starting", completed=0, total=len(clips))
+        failures = 0
+        for i, (clip, row) in enumerate(zip(clips, rows)):
+            check_generation()
+            receipt = {key: row[key] for key in ("scene_id", "shot_id", "clip_id")}
+            label = " · ".join(filter(None, (row["scene_id"], row["shot"], clip.id)))
+            if not pipeline:
+                bg_job.progress(label, completed=i, total=len(clips))
+            clip.model = row["models"][0]
             out = project.clips_dir / f"{clip.id}.mp4"
             out.parent.mkdir(parents=True, exist_ok=True)
-            prompt = clip.prompt or "gentle motion"
-            log(f"{clip.id}: generating...")
+            log(f"{clip.id}: generating ({clip.model})...")
             try:
-                result = backend.generate_clip(
-                    prompt, out, image=image,
-                    width=project.settings.width,
-                    height=project.settings.height,
-                    seconds=clip.seconds or None,
-                    timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-                )
+                quote = config.media_quote(clip.model, "video", clip.seconds)
+                if any(quote[key] != row[key] for key in ("unit_usd", "models")):
+                    raise ValueError("Video price or route changed. Review the batch again.")
+                backend = get_video_backend(clip.model, log)
+                with TemporaryDirectory() as tmp:
+                    image = None
+                    source = row["source"]
+                    if source:
+                        image = Path(tmp) / Path(source).name
+                        shutil.copyfile(project.root / source, image)
+                        if ops.reference_digest(image) != digests[source]:
+                            raise ValueError("Starting image changed. Review the clip again.")
+                    result = bg_job.generate_clip(
+                        project, clip, backend, row["prompt"], out, image=image,
+                        seconds=clip.seconds, width=project.settings.width, height=project.settings.height,
+                        timeout_s=backend.model.get("timeout_s", config.VIDEO_TIMEOUT_S),
+                    )
                 clip.file = str(out.relative_to(project.root))
                 clip.status = "completed"
+                clip.error = None
                 clip.duration_s = result.duration_s
                 clip.job_id = result.job_id
+                if clip.meta.get("refined_from"):
+                    result.meta["refined_from"] = clip.meta["refined_from"]
                 clip.meta = result.meta
-                if "cost_usd" not in clip.meta:
-                    clip.meta["cost_usd"] = config.MODELS.get(model_key, {}).get("price", 0)
+                bg_job.record({**receipt, "status": "ok"})
                 log(f"{clip.id}: done ({result.duration_s:.1f}s)")
+            except BudgetExceeded:
+                raise
             except Exception as exc:
+                failures += 1
                 clip.status = "failed"
                 clip.error = str(exc)
+                bg_job.record({**receipt, "status": "failed", "error": str(exc)})
                 log(f"{clip.id}: FAILED — {exc}")
             project.save()
+        if not pipeline:
+            bg_job.progress("done", completed=len(clips))
+        if failures:
+            raise RuntimeError(f"{failures} of {len(clips)} clips failed")
 
-        return start_job_or_409(prof, slug, f"generate {clip.id} ({model_key})", job)
-
-    @router.post("/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                 status_code=202)
-    def generate_all_clips_batch(prof: str, slug: str, payload: dict):
-        """Create clips from scenes with selected images but no completed clip,
-        then generate them all in sequence as a background job."""
-        profile = load_profile(prof)
-        project = load_project(prof, slug)
-        model_override = payload.get("model", "auto")
-        seconds = int(payload.get("seconds", 5))
-
-        # Find scenes that have a selected image but no completed clip
-        # A scene "has a completed clip" if any project-level clip uses that
-        # scene's selected image file as a source.
-        completed_sources = set()
-        for c in project.clips:
-            if c.status == "completed":
-                for src in c.source_images:
-                    completed_sources.add(src)
-
-        eligible = []
-        for sc in project.scenes:
-            if sc.selected_image is None:
-                continue
-            img_file = sc.images[sc.selected_image].file
-            if img_file in completed_sources:
-                continue
-            eligible.append((sc, img_file))
-
-        if not eligible:
-            return {"started": None, "note": "no eligible scenes (all have clips or no selection)"}
-
-        # Create new Clip entities for each eligible scene
-        created_clips = []
-        default_model = project.settings.video_model
-        for sc, img_file in eligible:
-            clip = project.add_clip(
-                source_images=[img_file],
-                prompt="",
-                model=model_override,
-            )
-            clip.seconds = seconds
-            created_clips.append(clip)
-        project.save()
+    def start_video_batch(project, payload, pending, start_job, cid=None, upgrade=False):
+        estimate, clips, digests = video_batch_plan(project, payload, pending, cid, upgrade)
+        if not clips:
+            return {"started": None, "note": "no pending clips" if pending else "no eligible scenes"}
+        if payload.get("confirmation") != estimate["confirmation"]:
+            raise _err(409, "changed", "Review the current clip batch before generating.")
 
         def job(log, bg_job):
-            from ..backends import get_video_backend
-            bg_job.progress("starting", completed=0, total=len(created_clips))
-            for i, clip in enumerate(created_clips):
-                clip_model = clip.model
-                if clip_model == "auto":
-                    spent = (
-                        sum(img.meta.get("cost_usd", 0) for s in project.scenes for img in s.images)
-                        + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-                    )
-                    budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
-                    clip_model = config.recommend_model(
-                        shot_type=clip.shot_type, budget_remaining=budget_left,
-                        fallback=default_model)
-                    clip.model = clip_model
-                    log(f"{clip.id}: auto -> {clip_model}")
-                bg_job.progress(clip.id, completed=i, total=len(created_clips))
-                resolved = config.resolve_model(clip_model, "video")
-                backend = get_video_backend(clip_model, log)
-                image = (project.root / clip.source_images[0]) if clip.source_images else None
-                out = project.clips_dir / f"{clip.id}.mp4"
-                out.parent.mkdir(parents=True, exist_ok=True)
-                prompt = clip.prompt or "gentle motion"
-                log(f"{clip.id}: generating ({clip_model})...")
-                try:
-                    result = backend.generate_clip(
-                        prompt, out, image=image,
-                        seconds=clip.seconds or None,
-                        width=project.settings.width,
-                        height=project.settings.height,
-                        timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-                    )
-                    clip.file = str(out.relative_to(project.root))
-                    clip.status = "completed"
-                    clip.duration_s = result.duration_s
-                    clip.meta = result.meta
-                    if "cost_usd" not in clip.meta:
-                        clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
-                    bg_job.results.append({
-                        "clip_id": clip.id, "status": "ok",
-                    })
-                    log(f"{clip.id}: done ({result.duration_s:.1f}s)")
-                except Exception as exc:
-                    clip.status = "failed"
-                    clip.error = str(exc)
-                    bg_job.results.append({
-                        "clip_id": clip.id, "status": "failed", "error": str(exc),
-                    })
-                    log(f"{clip.id}: FAILED -- {exc}")
-                project.save()
-            bg_job.progress("done", completed=len(created_clips))
+            run_video_batch(project, clips, estimate["rows"], digests, log, bg_job)
 
-        return start_job_or_409(
-            prof, slug,
-            f"batch clips: {len(created_clips)} from scenes", job)
+        name = f"generate {clips[0].id}" if cid else f"batch clips: {len(clips)}"
+        return start_job(name, job, stoppable=True)
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/generate/estimate")
+    def estimate_clip(prof: str, slug: str, cid: str, payload: dict):
+        return video_batch_plan(load_project(prof, slug), payload, False, cid)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/upgrade/estimate")
+    def estimate_upgrade(prof: str, slug: str, cid: str, payload: dict):
+        return video_batch_plan(load_project(prof, slug), payload, False, cid, True)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/generate",
+                 status_code=202, dependencies=provider_access)
+    def generate_clip(prof: str, slug: str, cid: str, payload: dict, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, False, start_job, cid)
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/upgrade",
+                 status_code=202, dependencies=provider_access)
+    def upgrade_clip(prof: str, slug: str, cid: str, payload: dict, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, False, start_job, cid, True)
+
+    @router.post("/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
+                 status_code=202, dependencies=provider_access)
+    def generate_all_clips_batch(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, False, start_job)
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/generate-all",
-                 status_code=202)
-    def generate_all_clips(prof: str, slug: str):
-        profile = load_profile(prof)
-        project = load_project(prof, slug)
-        pending = [c for c in project.clips if c.status == "pending"]
-        if not pending:
-            return {"started": None, "note": "no pending clips"}
-        default_model = project.settings.video_model
-
-        def job(log, _job):
-            from ..backends import get_video_backend
-            for clip in pending:
-                clip_model = clip.model or default_model
-                if clip_model == "auto":
-                    spent = sum(img.meta.get("cost_usd", 0) for sc in project.scenes for img in sc.images) \
-                          + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-                    budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
-                    clip_model = config.recommend_model(
-                        shot_type=clip.shot_type, budget_remaining=budget_left)
-                    clip.model = clip_model
-                    log(f"{clip.id}: auto → {clip_model} (shot: {clip.shot_type or 'none'})")
-                resolved = config.resolve_model(clip_model, "video")
-                backend = get_video_backend(clip_model, log)
-                image = (project.root / clip.source_images[0]) if clip.source_images else None
-                out = project.clips_dir / f"{clip.id}.mp4"
-                out.parent.mkdir(parents=True, exist_ok=True)
-                prompt = clip.prompt or "gentle motion"
-                log(f"{clip.id}: generating ({clip_model})...")
-                try:
-                    result = backend.generate_clip(
-                        prompt, out, image=image,
-                        seconds=clip.seconds or None,
-                        width=project.settings.width,
-                        height=project.settings.height,
-                        timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-                    )
-                    clip.file = str(out.relative_to(project.root))
-                    clip.status = "completed"
-                    clip.duration_s = result.duration_s
-                    clip.meta = result.meta
-                    if "cost_usd" not in clip.meta:
-                        clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
-                    log(f"{clip.id}: done ({result.duration_s:.1f}s)")
-                except Exception as exc:
-                    clip.status = "failed"
-                    clip.error = str(exc)
-                    log(f"{clip.id}: FAILED — {exc}")
-                project.save()
-
-        return start_job_or_409(prof, slug,
-                                f"generate {len(pending)} clips ({default_model})", job)
+                 status_code=202, dependencies=provider_access)
+    def generate_all_clips(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, True, start_job)
 
     @router.delete("/profiles/{prof}/projects/{slug}/clips/{cid}")
-    def delete_clip(prof: str, slug: str, cid: str):
-        project = load_project(prof, slug)
-        clip = find_or_404(project.find_clip, cid)
-        project.clips.remove(clip)
-        project.save()
+    def delete_clip(prof: str, slug: str, cid: str, uses: int = 0):
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish.")
+        with lock:
+            project = Project.load(root)
+            clip = find_or_404(project.find_clip, cid)
+            if project.sequence.count(cid) != uses:
+                raise _err(409, "changed", "Sequence usage changed. Review the clip before deleting.")
+            if project.sequence_trims:
+                remaining = [trim for item, trim in zip(project.sequence, project.sequence_trims)
+                             if item != cid]
+                project.sequence_trims = remaining if any(remaining) else []
+            if project.sequence_volumes:
+                levels = [level for item, level in zip(project.sequence, project.sequence_volumes)
+                          if item != cid]
+                project.sequence_volumes = levels if any(v != 100 for v in levels) else []
+            project.sequence = [item for item in project.sequence if item != cid]
+            # A deleted clip ID may later be reused. Never restore an edit against its replacement.
+            for stack in (project.sequence_undo, project.sequence_redo):
+                stack[:] = [entry for entry in stack if cid not in entry["sequence"]]
+                while stack and stack[-1] == project.sequence_snapshot():
+                    stack.pop()
+            project.retain_cost(clip)
+            project.clips.remove(clip)
+            project.save()
         return {"deleted": cid}
 
-    @router.patch("/profiles/{prof}/projects/{slug}/clips/{cid}")
+    @router.patch("/profiles/{prof}/projects/{slug}/clips/{cid}", dependencies=project_write)
     def patch_clip(prof: str, slug: str, cid: str, payload: dict):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
+        if clip.meta.get("attempt"):
+            raise _err(409, "changed", "Refine this clip in a new draft to preserve the previous job.")
+        if clip.status != "pending" and payload.keys() - {"shot_type"}:
+            raise _err(409, "changed", "Use Refine to edit the generation request.")
         if "prompt" in payload:
             clip.prompt = payload["prompt"]
         if "model" in payload:
@@ -1949,7 +2804,9 @@ def make_router(home: Path) -> APIRouter:
         if "source_images" in payload:
             clip.source_images = payload["source_images"]
         if "seconds" in payload:
-            clip.seconds = int(payload["seconds"])
+            if type(payload["seconds"]) is not int or payload["seconds"] <= 0:
+                raise _err(400, "invalid", "Choose a positive whole number of seconds.")
+            clip.seconds = payload["seconds"]
         if "shot_type" in payload:
             st = (payload["shot_type"] or "").strip()
             if st and st not in config.SHOT_TYPES:
@@ -1958,19 +2815,15 @@ def make_router(home: Path) -> APIRouter:
         project.save()
         return asdict(clip)
 
-    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/reset")
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/reset", dependencies=project_write)
     def reset_clip(prof: str, slug: str, cid: str):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
-        clip.status = "pending"
-        clip.file = ""
-        clip.error = None
-        clip.duration_s = None
-        clip.job_id = None
+        draft = clip_draft(project, clip)
         project.save()
-        return asdict(clip)
+        return asdict(draft)
 
-    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/keep")
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/keep", dependencies=project_write)
     def keep_clip_v2(prof: str, slug: str, cid: str, payload: dict):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
@@ -1984,334 +2837,335 @@ def make_router(home: Path) -> APIRouter:
     def list_audio_types():
         return dict(config.AUDIO_TYPES)
 
+    @contextmanager
+    def edit_audio(prof, slug, cid):
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish.")
+        with lock:
+            project = Project.load(root)
+            yield project, find_or_404(project.find_clip, cid)
+
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/add-audio",
                  status_code=201)
     async def add_audio(prof: str, slug: str, cid: str,
                         audio_type: str = Form("ambient"),
                         file: UploadFile = File(...)):
-        project = load_project(prof, slug)
-        clip = find_or_404(project.find_clip, cid)
         if audio_type not in config.AUDIO_TYPES:
-            raise _err(400, "invalid",
-                       f"Unknown audio type '{audio_type}'. "
-                       f"Valid: {', '.join(config.AUDIO_TYPES)}")
-        audio_dir = project.clips_dir / "audio"
-        dest = await save_upload(file, audio_dir, kinds=("image", "video"))
-        clip.audio_file = str(dest.relative_to(project.root))
-        clip.audio_type = audio_type
-        project.save()
-        return {"audio_file": clip.audio_file, "audio_type": clip.audio_type}
+            raise _err(400, "invalid", "Choose a supported audio type.")
+        with edit_audio(prof, slug, cid) as (project, clip):
+            if clip.audio_file:
+                raise _err(409, "conflict", "Remove the current audio before attaching a new track.")
+            dest = await save_upload(file, project.clips_dir / "audio",
+                                     root=project.root, kinds=("audio", "video"))
+            project = Project.load(project.root)
+            clip = next((item for item in project.clips if item.id == cid), None)
+            if not clip or clip.audio_file:
+                dest.unlink(missing_ok=True)
+                raise _err(409, "changed", "Clip changed. Refresh the project.")
+            clip.audio_file = str(dest.relative_to(project.root))
+            clip.audio_type = audio_type
+            project.save()
+            return {"audio_file": clip.audio_file, "audio_type": clip.audio_type}
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/merge-audio")
     def merge_audio(prof: str, slug: str, cid: str):
+        from uuid import uuid4
         from ..audio import merge_audio_video
-        project = load_project(prof, slug)
-        clip = find_or_404(project.find_clip, cid)
-        if not clip.audio_file:
-            raise _err(400, "invalid", "Clip has no audio file attached")
-        if not clip.file:
-            raise _err(400, "invalid", "Clip has no video file")
-        video_path = project.root / clip.file
-        audio_path = project.root / clip.audio_file
-        if not video_path.is_file():
-            raise _err(404, "not_found", "Video file missing")
-        if not audio_path.is_file():
-            raise _err(404, "not_found", "Audio file missing")
-        out_name = f"{clip.id}-merged.mp4"
-        out_path = project.clips_dir / out_name
-        try:
-            merge_audio_video(video_path, audio_path, out_path)
-        except RuntimeError as exc:
-            raise _err(500, "merge_failed", str(exc))
-        clip.file = str(out_path.relative_to(project.root))
-        project.save()
-        return {"file": clip.file, "merged": True}
+
+        with edit_audio(prof, slug, cid) as (project, clip):
+            if not clip.audio_file:
+                raise _err(400, "invalid", "Clip has no audio file attached")
+            if not clip.file:
+                raise _err(400, "invalid", "Clip has no video file")
+            video = project.root / clip.file
+            audio = project.root / clip.audio_file
+            if not all(path.resolve().is_relative_to(project.root.resolve()) and path.is_file()
+                       for path in (video, audio)):
+                raise _err(404, "not_found", "Video or audio file missing")
+            if clip.original_video:
+                return {"file": clip.file, "merged": True}
+            out = project.clips_dir / f"merged-{uuid4().hex}.mp4"
+            try:
+                merge_audio_video(video, audio, out)
+            except RuntimeError as exc:
+                out.unlink(missing_ok=True)
+                raise _err(400, "merge_failed", "Check that the file contains a playable audio track.") from exc
+            # Preserve unrelated edits made while FFmpeg was running.
+            latest = Project.load(project.root)
+            current = next((item for item in latest.clips if item.id == cid), None)
+            if not current or (current.file, current.audio_file) != (clip.file, clip.audio_file):
+                out.unlink(missing_ok=True)
+                raise _err(409, "changed", "Clip changed. Refresh the project.")
+            current.original_video = clip.file
+            current.file = str(out.relative_to(project.root))
+            latest.save()
+            return {"file": current.file, "merged": True}
 
     @router.delete("/profiles/{prof}/projects/{slug}/clips/{cid}/audio")
     def remove_audio(prof: str, slug: str, cid: str):
-        project = load_project(prof, slug)
-        clip = find_or_404(project.find_clip, cid)
-        if clip.audio_file:
-            audio_path = project.root / clip.audio_file
-            if audio_path.is_file():
-                audio_path.unlink()
-        clip.audio_file = ""
-        clip.audio_type = ""
-        project.save()
-        return {"deleted": cid}
+        with edit_audio(prof, slug, cid) as (project, clip):
+            discarded = [clip.audio_file]
+            if clip.original_video:
+                original = project.root / clip.original_video
+                if not original.resolve().is_relative_to(project.root.resolve()) or not original.is_file():
+                    raise _err(409, "missing", "The original video is missing. Keeping the edited clip.")
+                discarded.append(clip.file)
+                clip.file = clip.original_video
+                clip.original_video = ""
+            clip.audio_file = ""
+            clip.audio_type = ""
+            project.save()
+            for name in discarded:
+                path = project.root / name
+                if (name and path.resolve().is_relative_to(project.root.resolve() / "clips")
+                        and path.is_file() and not any(name in (c.file, c.audio_file, c.original_video)
+                                                      for c in project.clips)):
+                    path.unlink(missing_ok=True)
+            return {"deleted": cid}
 
     # --------------------------------------------------------- produce
 
-    @router.post("/profiles/{prof}/projects/{slug}/produce",
-                 status_code=202)
-    def produce(prof: str, slug: str, payload: dict):
-        """Full pipeline: generate images → auto-select → create & generate clips."""
-        profile = load_profile(prof)
-        project = load_project(prof, slug)
+    def production_plan(profile, project, payload):
+        import hashlib
+
         if not project.scenes:
             raise _err(400, "invalid", "Project has no scenes")
-
-        image_model = payload.get("image_model") or project.settings.image_model
-        video_model = payload.get("video_model") or project.settings.video_model
-        seconds = int(payload.get("seconds", 5))
-
+        image, todo, hashes = image_batch_plan(profile, project, {"model": payload.get("image_model")})
+        model = video_route(project, payload.get("video_model") or project.settings.video_model,
+                            reserved=image["cost_usd"])
+        seconds = payload.get("seconds", 5)
         try:
-            config.resolve_model(image_model, "image")
-        except ValueError as exc:
-            raise _err(400, "invalid", str(exc))
-        if video_model != "auto":
-            try:
-                config.resolve_model(video_model, "video")
-            except ValueError as exc:
-                raise _err(400, "invalid", str(exc))
+            video = config.media_quote(model, "video", seconds)
+        except (TypeError, KeyError, ValueError) as exc:
+            raise _err(400, "invalid", "Check the video model and clip duration.") from exc
 
-        # Budget estimate
-        options = project.settings.image_options
-        scenes_needing_images = [
-            sc for sc in project.scenes if len(sc.images) < options
-        ]
-        images_needed = sum(
-            max(0, options - len(sc.images)) for sc in scenes_needing_images
-        )
-        img_price = config.MODELS.get(image_model, {}).get("price", 0)
-        vid_price = config.MODELS.get(video_model, {}).get("price", 0) if video_model != "auto" else 0
-        # Scenes that will eventually need clips: those without a completed
-        # project-level clip whose source is their selected image.
-        completed_sources = set()
-        for c in project.clips:
-            if c.status == "completed":
-                for src in c.source_images:
-                    completed_sources.add(src)
-        clip_eligible = 0
-        for sc in project.scenes:
-            if sc.selected_image is not None:
-                img_file = sc.images[sc.selected_image].file
-                if img_file not in completed_sources:
-                    clip_eligible += 1
-            elif sc.images:
-                # Will be auto-selected, then needs clip
-                img_file = sc.images[0].file
-                if img_file not in completed_sources:
-                    clip_eligible += 1
-            elif images_needed > 0:
-                # Will get images generated, auto-selected, then needs clip
-                clip_eligible += 1
+        used = {source for clip in project.clips for source in clip.source_images}
+        generating_images = {scene.id for scene, _ in todo}
+        rows, digests = [], {}
+        for scene in project.scenes:
+            index = scene.selected_image
+            if index is None:
+                index = next(iter(scene.active_indices()), None)
+            if index is not None and index not in scene.active_indices():
+                raise _err(409, "changed", f"Check the selected image for {scene.id}.")
+            existing = scene.images[index] if index is not None else None
+            source = existing.file if existing else None
+            context = existing.meta.get("context", {}) if existing else resolve(profile, project, scene)
+            available = existing is not None or scene.id in generating_images
+            generate = available and source not in used
+            if source:
+                if generate:
+                    review_video_source(project, source, scene.id, digests)
+                used.add(source)
+            rows.append({
+                "scene_id": scene.id, "shot_id": scene.active_shot, "shot": context.get("shot_name"),
+                "source": source, "auto_select": available and scene.selected_image is None,
+                "unresolved": scene.unresolved_images().get(scene.active_shot or "", 0),
+                "generate": generate, "prompt": with_direction(context, "gentle motion"),
+            })
 
-        estimated_cost = images_needed * img_price + clip_eligible * vid_price
-        current_spend = sum(
-            img.meta.get("cost_usd", 0)
-            for sc in project.scenes for img in sc.images
-        ) + sum(c.meta.get("cost_usd", 0) for c in project.clips)
+        count = sum(row["generate"] for row in rows)
+        cost = round(image["cost_usd"] + count * video["unit_usd"], 8)
+        check_budget(project, cost)
+        # The image confirmation already binds the project revision, provider settings,
+        # ordered reference bytes and previous job. Keep it private to this review.
+        image_confirmation = image.pop("confirmation")
+        estimate = {"images": image["images"], "clips": count, "cost_usd": cost,
+                    "image": image, "video": video, "seconds": seconds, "rows": rows}
+        state = [image_confirmation, estimate, digests]
+        estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        return estimate, todo, hashes, digests
 
-        if project.budget_usd > 0 and current_spend + estimated_cost > project.budget_usd:
-            raise _err(400, "budget",
-                       f"Produce would exceed budget "
-                       f"(${current_spend:.2f} spent + ~${estimated_cost:.2f} = "
-                       f"${current_spend + estimated_cost:.2f}, "
-                       f"budget: ${project.budget_usd:.2f})")
+    @router.post("/profiles/{prof}/projects/{slug}/produce/estimate")
+    def estimate_production(prof: str, slug: str, payload: dict):
+        return production_plan(load_profile(prof), load_project(prof, slug), payload)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/produce",
+                 status_code=202, dependencies=provider_access)
+    def produce(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+        profile = load_profile(prof)
+        project = load_project(prof, slug)
+        estimate, todo, hashes, digests = production_plan(profile, project, payload)
+        if payload.get("confirmation") != estimate["confirmation"]:
+            raise _err(409, "changed", "Review the current production estimate before starting.")
+        if (not todo and not estimate["clips"] and not any(row["auto_select"] for row in estimate["rows"])
+                and any(row["unresolved"] for row in estimate["rows"])):
+            return {"started": None, "note": "Check job history for outstanding images."}
 
         def job(log, bg_job):
-            # Stage 1/3: Generate images for scenes that need them
             log("Stage 1/3: Generating images...")
-            todo = ops.plan_images(project.scenes, options, force=False)
-            if todo:
-                bg_job.progress("images", completed=0, total=3)
-                total_images = sum(n for _, n in todo)
-                log(f"  {len(todo)} scene(s), {total_images} image(s) to generate")
-                ops.run_images(project, todo, image_model, log=log, profile=profile)
-            else:
+            bg_job.progress("images", completed=0, total=3)
+            image = estimate["image"]
+            if not todo:
                 log("  all scenes already have images")
+            for (scene, needed), refs in zip(todo, hashes):
+                check_generation()
+                key = image["models"][0]
+                quote = config.media_quote(key, "image")
+                if any(quote[k] != image[k] for k in ("models", "unit_usd")):
+                    raise ValueError("Image price or route changed. Review production again.")
+                created = ops.run_images(project, [(scene, needed)], key, log=log, profile=profile,
+                                         unit_usd=image["unit_usd"], reviewed_hashes=refs,
+                                         generated_hashes=digests)
+                if created != needed:
+                    raise RuntimeError(f"Received {created} of {needed} images for {scene.id}.")
 
-            # Stage 2/3: Auto-select first image for unselected scenes
+            check_generation()
             log("Stage 2/3: Auto-selecting...")
             bg_job.progress("select", completed=1, total=3)
-            selected_count = 0
-            for sc in project.scenes:
-                if sc.selected_image is None and sc.images:
-                    sc.selected_image = 0
-                    selected_count += 1
-            if selected_count:
+            selected = sum(scene.select_first() for scene in project.scenes)
+            if selected:
                 project.save()
-                log(f"  auto-selected {selected_count} scene(s)")
-            else:
-                log("  all scenes already have selections")
+                log(f"  auto-selected {selected} scene(s)")
 
-            # Stage 3/3: Create and generate clips
             log("Stage 3/3: Generating clips...")
             bg_job.progress("clips", completed=2, total=3)
-
-            # Reload completed sources after stages 1-2
-            clip_completed_sources = set()
-            for c in project.clips:
-                if c.status == "completed":
-                    for src in c.source_images:
-                        clip_completed_sources.add(src)
-
-            eligible = []
-            default_model = project.settings.video_model
-            for sc in project.scenes:
-                if sc.selected_image is None:
-                    continue
-                img_file = sc.images[sc.selected_image].file
-                if img_file in clip_completed_sources:
-                    continue
-                eligible.append((sc, img_file))
-
-            if not eligible:
-                log("  all scenes already have clips")
+            targets = project.clip_targets(named=False)
+            planned = [row for row in estimate["rows"] if row["generate"]]
+            if len(targets) != len(planned):
+                raise ValueError("The clip selection changed. Review production again.")
+            clips, rows = [], []
+            video = estimate["video"]
+            for target, row in zip(targets, planned):
+                source = target["file"]
+                if (target["scene_id"] != row["scene_id"] or target["shot_id"] != row["shot_id"]
+                        or (row["source"] is not None and row["source"] != source)):
+                    raise ValueError("The selected image changed. Review production again.")
+                if source not in digests:
+                    raise ValueError("The starting image is unavailable. Review production again.")
+                clip = project.add_clip([source], model=video["models"][0])
+                clip.seconds = estimate["seconds"]
+                if with_direction(clip.context, "gentle motion") != row["prompt"]:
+                    raise ValueError("The motion prompt changed. Review production again.")
+                clips.append(clip)
+                rows.append({**row, **video, "source": source, "clip_id": clip.id})
+            if clips:
+                run_video_batch(project, clips, rows, digests, log, bg_job, pipeline=True)
             else:
-                log(f"  {len(eligible)} clip(s) to generate")
-                from ..backends import get_video_backend
-                created_clips = []
-                for sc, img_file in eligible:
-                    clip = project.add_clip(
-                        source_images=[img_file],
-                        prompt="",
-                        model=video_model,
-                    )
-                    clip.seconds = seconds
-                    created_clips.append(clip)
-                project.save()
-
-                for i, clip in enumerate(created_clips):
-                    clip_model = clip.model
-                    if clip_model == "auto":
-                        spent = (
-                            sum(img.meta.get("cost_usd", 0)
-                                for s in project.scenes for img in s.images)
-                            + sum(c.meta.get("cost_usd", 0) for c in project.clips)
-                        )
-                        budget_left = (project.budget_usd - spent) if project.budget_usd > 0 else None
-                        clip_model = config.recommend_model(
-                            shot_type=clip.shot_type,
-                            budget_remaining=budget_left,
-                            fallback=default_model)
-                        clip.model = clip_model
-                        log(f"  {clip.id}: auto -> {clip_model}")
-                    resolved = config.resolve_model(clip_model, "video")
-                    backend = get_video_backend(clip_model, log)
-                    image = (project.root / clip.source_images[0]) if clip.source_images else None
-                    out = project.clips_dir / f"{clip.id}.mp4"
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    prompt = clip.prompt or "gentle motion"
-                    log(f"  {clip.id}: generating ({clip_model})...")
-                    try:
-                        result = backend.generate_clip(
-                            prompt, out, image=image,
-                            seconds=clip.seconds or None,
-                            width=project.settings.width,
-                            height=project.settings.height,
-                            timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-                        )
-                        clip.file = str(out.relative_to(project.root))
-                        clip.status = "completed"
-                        clip.duration_s = result.duration_s
-                        clip.meta = result.meta
-                        if "cost_usd" not in clip.meta:
-                            clip.meta["cost_usd"] = config.MODELS.get(clip_model, {}).get("price", 0)
-                        bg_job.results.append({
-                            "clip_id": clip.id, "status": "ok",
-                        })
-                        log(f"  {clip.id}: done ({result.duration_s:.1f}s)")
-                    except Exception as exc:
-                        clip.status = "failed"
-                        clip.error = str(exc)
-                        bg_job.results.append({
-                            "clip_id": clip.id, "status": "failed",
-                            "error": str(exc),
-                        })
-                        log(f"  {clip.id}: FAILED -- {exc}")
-                    project.save()
-
+                log("  all scenes already have clips")
             bg_job.progress("done", completed=3, total=3)
             log("Produce complete.")
 
-        return {
-            **start_job_or_409(prof, slug, "produce (full pipeline)", job),
-            "estimate": {
-                "images": images_needed,
-                "clips": clip_eligible,
-                "cost_usd": round(estimated_cost, 4),
-            },
-        }
+        return {**start_job("produce (full pipeline)", job, stoppable=True),
+                "estimate": {k: estimate[k] for k in ("images", "clips", "cost_usd")}}
 
     # ---------------------------------------------------------- direct
 
-    @router.post("/profiles/{prof}/projects/{slug}/direct",
-                 status_code=202)
-    def direct(prof: str, slug: str, payload: dict):
-        """AI Director: concept → shot list → images → auto-select → clips."""
+    def director_plan(profile, project, payload):
+        import hashlib
+        import math
+        from ..profile import resolve_character
+
+        if not project.concept.strip():
+            raise _err(400, "invalid", "Project has no concept. Add a brief first.")
+        if project.scenes or any(not clip.meta.get("imported") for clip in project.clips):
+            raise _err(409, "changed", "The project already has scenes or generated clips. Continue from the board.")
+        num_scenes = payload.get("num_scenes", 8)
+        options = project.settings.image_options
+        seconds = payload.get("seconds", 5)
+        if (type(num_scenes) is not int or not 1 <= num_scenes <= 20
+                or type(options) is not int or not 1 <= options <= 4
+                or type(seconds) is not int or seconds <= 0):
+            raise _err(400, "invalid", "Choose 1–20 scenes, 1–4 images per scene and a valid duration.")
+        image_model = payload.get("image_model") or project.settings.image_model
+        video_model = payload.get("video_model") or project.settings.video_model
+        spent, budget = project.spent_usd, project.budget_usd
+        if not all(math.isfinite(value) and value >= 0 for value in (spent, budget)):
+            raise _err(400, "budget", "Check the project budget and recorded spending.")
+        video_model = video_route(project, video_model)
+
+        try:
+            models = {kind: config.media_quote(key, kind, seconds)
+                      for kind, key in (("image", image_model), ("video", video_model))}
+        except (ValueError, TypeError, KeyError) as exc:
+            raise _err(400, "invalid", "Check the selected models, prices and clip duration.") from exc
+
+        cost = round(num_scenes * (options * models["image"]["unit_usd"] + models["video"]["unit_usd"]), 8)
+        if budget and round(spent + cost, 8) > budget:
+            raise _err(400, "budget", f"Estimated media cost ${cost:.2f} plus ${spent:.2f} spent exceeds the ${budget:.2f} budget.")
+        character_id = payload.get("character_id")
+        character_desc = ""
+        if character_id:
+            if not isinstance(character_id, str):
+                raise _err(400, "invalid", "Choose a valid character.")
+            try:
+                character, _ = resolve_character(project, profile, character_id)
+            except KeyError as exc:
+                raise _err(400, "invalid", "The selected character is unavailable.") from exc
+            character_desc = character.name
+            if character.description:
+                character_desc += f" ({character.description})"
+        # Director creates every scene with the same character and no scene uploads.
+        scene = Scene("", "", character_id=character_id)
+        references, hashes = review_references(project, profile, scene, image_model, {})
+        estimate = {
+            **references,
+            "num_scenes": num_scenes, "images": num_scenes * options, "clips": num_scenes,
+            "seconds": seconds, "cost_usd": cost, "spent_usd": spent, "budget_usd": budget,
+            "character_id": character_id, "auto_enhance": project.settings.auto_enhance,
+            "planner": config.text_settings(profile)["model"],
+            "text_provider": profile.text_provider, **models,
+            "brief": with_direction(resolve(profile, project), project.concept),
+            "style": project.style.anchor or "", "character": character_desc,
+        }
+        revision = hashlib.sha256(json.dumps(asdict(project), sort_keys=True, default=str).encode()).hexdigest()
+        state = [revision, profile.root.name, project.root.name, asdict(profile.direction),
+                 character_desc, hashes, estimate]
+        fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        checkpoint = project.root / ".job.json"
+        previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
+        estimate["confirmation"] = hashlib.sha256((fingerprint + previous).encode()).hexdigest()
+        return estimate, fingerprint, hashes
+
+    @router.post("/profiles/{prof}/projects/{slug}/direct/estimate")
+    def estimate_director(prof: str, slug: str, payload: dict):
+        return director_plan(load_profile(prof), load_project(prof, slug), payload)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/direct", status_code=202, dependencies=provider_access)
+    def direct(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
         from ..prompts import generate_shot_list
 
         profile = load_profile(prof)
         project = load_project(prof, slug)
-        if not project.concept:
-            raise _err(400, "invalid", "Project has no concept — set one first")
-
-        num_scenes = int(payload.get("num_scenes", 8))
-        image_model = payload.get("image_model") or project.settings.image_model
-        video_model = payload.get("video_model") or project.settings.video_model
-        seconds = int(payload.get("seconds", 5))
-        character_id = payload.get("character_id")
-
-        try:
-            config.resolve_model(image_model, "image")
-        except ValueError as exc:
-            raise _err(400, "invalid", str(exc))
-        if video_model != "auto":
-            try:
-                config.resolve_model(video_model, "video")
-            except ValueError as exc:
-                raise _err(400, "invalid", str(exc))
-
-        # Budget estimate: num_scenes images + num_scenes clips
+        estimate, fingerprint, hashes = director_plan(profile, project, payload)
+        num_scenes = estimate["num_scenes"]
+        image_model = estimate["image"]["models"][0]
+        video_model = estimate["video"]["models"][0]
+        seconds = estimate["seconds"]
+        character_id = estimate["character_id"]
         options = project.settings.image_options
-        img_price = config.MODELS.get(image_model, {}).get("price", 0)
-        vid_price = config.MODELS.get(video_model, {}).get("price", 0) if video_model != "auto" else 0
-        images_needed = num_scenes * options
-        estimated_cost = images_needed * img_price + num_scenes * vid_price
-        current_spend = sum(
-            img.meta.get("cost_usd", 0)
-            for sc in project.scenes for img in sc.images
-        ) + sum(c.meta.get("cost_usd", 0) for c in project.clips)
 
-        if project.budget_usd > 0 and current_spend + estimated_cost > project.budget_usd:
-            raise _err(400, "budget",
-                       f"Director would exceed budget "
-                       f"(${current_spend:.2f} spent + ~${estimated_cost:.2f} = "
-                       f"${current_spend + estimated_cost:.2f}, "
-                       f"budget: ${project.budget_usd:.2f})")
+        def check_confirmation():
+            # Called under the project lock before the previous checkpoint is replaced.
+            current, _, _ = director_plan(load_profile(prof), load_project(prof, slug), payload)
+            if current != estimate or payload.get("confirmation") != current["confirmation"]:
+                raise _err(409, "changed", "Review a fresh Director estimate before starting.")
 
         def job(log, bg_job):
-            # Stage 1/5: Generate shot list from concept
             log("Stage 1/5: Planning shot list...")
             bg_job.progress("shot-list", completed=0, total=5)
-            style_anchor = project.style.anchor or ""
-            character_desc = ""
-            if character_id:
-                try:
-                    char = profile.find_character(character_id)
-                    character_desc = (
-                        f"{char.name} ({char.description})"
-                        if char.description else char.name
-                    )
-                except (KeyError, Exception):
-                    pass
             shots = generate_shot_list(
-                project.concept,
-                style_anchor=style_anchor,
-                character_desc=character_desc,
+                estimate["brief"],
+                style_anchor=estimate["style"],
+                character_desc=estimate["character"],
+                profile=profile,
                 num_scenes=num_scenes,
             )
-            log(f"  planned {len(shots)} shots")
+            check_generation()
+            if not shots or len(shots) > num_scenes:
+                raise ValueError("The plan fell outside the confirmed scene count. No media was generated.")
+            if director_plan(load_profile(prof), load_project(prof, slug), payload)[1] != fingerprint:
+                raise ValueError("The project changed during planning. No media was generated.")
 
-            # Stage 2/5: Create scenes from the shot list
             log("Stage 2/5: Creating scenes...")
             bg_job.progress("scenes", completed=1, total=5)
             for shot in shots:
-                desc = (shot.get("description") or "").strip()
-                if desc:
-                    project.add_scene(desc, character_id=character_id)
+                scene = project.add_scene(shot["description"], character_id=character_id)
+                scene.shots = [Shot("shot-01", shot["shot_type"].title(),
+                                    Direction(shot["composition"]))]
+                scene.active_shot = "shot-01"
             project.save()
             log(f"  created {len(project.scenes)} scenes")
 
@@ -2323,17 +3177,18 @@ def make_router(home: Path) -> APIRouter:
                 total_images = sum(n for _, n in todo)
                 log(f"  {len(todo)} scene(s), {total_images} image(s) to generate")
                 ops.run_images(project, todo, image_model, log=log,
-                               profile=profile)
+                               profile=profile, unit_usd=estimate["image"]["unit_usd"],
+                               reviewed_hashes=hashes)
             else:
                 log("  all scenes already have images")
 
+            check_generation()
             # Stage 4/5: Auto-select first image per scene
             log("Stage 4/5: Auto-selecting...")
             bg_job.progress("select", completed=3, total=5)
             selected_count = 0
             for sc in project.scenes:
-                if sc.selected_image is None and sc.images:
-                    sc.selected_image = 0
+                if sc.select_first():
                     selected_count += 1
             if selected_count:
                 project.save()
@@ -2345,108 +3200,66 @@ def make_router(home: Path) -> APIRouter:
             log("Stage 5/5: Generating clips...")
             bg_job.progress("clips", completed=4, total=5)
 
-            clip_completed_sources = set()
-            for c in project.clips:
-                if c.status == "completed":
-                    for src in c.source_images:
-                        clip_completed_sources.add(src)
+            created_clips = []
+            for scene, shot in zip(project.scenes, shots):
+                if not scene.selected_image_file:
+                    raise ValueError("An image is missing. Continue from the project board.")
+                clip = project.add_clip([scene.selected_image_file], model=video_model)
+                clip.shot_type = shot["shot_type"]
+                clip.seconds = seconds
+                created_clips.append(clip)
+            project.save()
 
-            eligible = []
-            default_model = project.settings.video_model
-            for sc in project.scenes:
-                if sc.selected_image is None:
-                    continue
-                img_file = sc.images[sc.selected_image].file
-                if img_file in clip_completed_sources:
-                    continue
-                eligible.append((sc, img_file))
-
-            if not eligible:
-                log("  all scenes already have clips")
-            else:
-                log(f"  {len(eligible)} clip(s) to generate")
-                from ..backends import get_video_backend
-                created_clips = []
-                for sc, img_file in eligible:
-                    clip = project.add_clip(
-                        source_images=[img_file],
-                        prompt="",
-                        model=video_model,
+            from ..backends import get_video_backend
+            for clip in created_clips:
+                if project.budget_usd and round(project.spent_usd + estimate["video"]["unit_usd"], 8) > project.budget_usd:
+                    raise ValueError("Remaining budget is too low for another clip.")
+                clip_model = clip.model
+                resolved = config.resolve_model(clip_model, "video")
+                backend = get_video_backend(clip_model, log)
+                image = (
+                    (project.root / clip.source_images[0])
+                    if clip.source_images else None
+                )
+                out = project.clips_dir / f"{clip.id}.mp4"
+                out.parent.mkdir(parents=True, exist_ok=True)
+                prompt = with_direction(clip.context, clip.prompt or "gentle motion")
+                log(f"  {clip.id}: generating ({clip_model})...")
+                try:
+                    result = bg_job.generate_clip(project, clip, backend,
+                        prompt, out, image=image,
+                        seconds=clip.seconds or None,
+                        width=project.settings.width,
+                        height=project.settings.height,
+                        timeout_s=resolved.get("timeout_s",
+                                               config.VIDEO_TIMEOUT_S),
                     )
-                    clip.seconds = seconds
-                    created_clips.append(clip)
+                    clip.file = str(out.relative_to(project.root))
+                    clip.status = "completed"
+                    clip.duration_s = result.duration_s
+                    clip.meta = result.meta
+                    bg_job.record({
+                        "clip_id": clip.id, "status": "ok",
+                    })
+                    log(f"  {clip.id}: done ({result.duration_s:.1f}s)")
+                except BudgetExceeded:
+                    raise
+                except Exception as exc:
+                    clip.status = "failed"
+                    clip.error = str(exc)
+                    bg_job.record({
+                        "clip_id": clip.id, "status": "failed",
+                        "error": str(exc),
+                    })
+                    log(f"  {clip.id}: FAILED -- {exc}")
                 project.save()
-
-                for i, clip in enumerate(created_clips):
-                    clip_model = clip.model
-                    if clip_model == "auto":
-                        spent = (
-                            sum(img.meta.get("cost_usd", 0)
-                                for s in project.scenes for img in s.images)
-                            + sum(c.meta.get("cost_usd", 0)
-                                  for c in project.clips)
-                        )
-                        budget_left = (
-                            (project.budget_usd - spent)
-                            if project.budget_usd > 0 else None
-                        )
-                        clip_model = config.recommend_model(
-                            shot_type=clip.shot_type,
-                            budget_remaining=budget_left,
-                            fallback=default_model)
-                        clip.model = clip_model
-                        log(f"  {clip.id}: auto -> {clip_model}")
-                    resolved = config.resolve_model(clip_model, "video")
-                    backend = get_video_backend(clip_model, log)
-                    image = (
-                        (project.root / clip.source_images[0])
-                        if clip.source_images else None
-                    )
-                    out = project.clips_dir / f"{clip.id}.mp4"
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    prompt = clip.prompt or "gentle motion"
-                    log(f"  {clip.id}: generating ({clip_model})...")
-                    try:
-                        result = backend.generate_clip(
-                            prompt, out, image=image,
-                            seconds=clip.seconds or None,
-                            width=project.settings.width,
-                            height=project.settings.height,
-                            timeout_s=resolved.get("timeout_s",
-                                                   config.VIDEO_TIMEOUT_S),
-                        )
-                        clip.file = str(out.relative_to(project.root))
-                        clip.status = "completed"
-                        clip.duration_s = result.duration_s
-                        clip.meta = result.meta
-                        if "cost_usd" not in clip.meta:
-                            clip.meta["cost_usd"] = config.MODELS.get(
-                                clip_model, {}).get("price", 0)
-                        bg_job.results.append({
-                            "clip_id": clip.id, "status": "ok",
-                        })
-                        log(f"  {clip.id}: done ({result.duration_s:.1f}s)")
-                    except Exception as exc:
-                        clip.status = "failed"
-                        clip.error = str(exc)
-                        bg_job.results.append({
-                            "clip_id": clip.id, "status": "failed",
-                            "error": str(exc),
-                        })
-                        log(f"  {clip.id}: FAILED -- {exc}")
-                    project.save()
-
             bg_job.progress("done", completed=5, total=5)
             log("Director complete.")
 
         return {
-            **start_job_or_409(prof, slug, "direct (AI director)", job),
-            "estimate": {
-                "num_scenes": num_scenes,
-                "images": images_needed,
-                "clips": num_scenes,
-                "cost_usd": round(estimated_cost, 4),
-            },
+            **start_job("direct (AI director)", job,
+                        before_start=check_confirmation, stoppable=True),
+            "estimate": estimate,
         }
 
     # -------------------------------------------------------- sequence
@@ -2456,14 +3269,17 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         clips_by_id = {c.id: c for c in project.clips}
         items = []
-        for cid in project.sequence:
+        for index, cid in enumerate(project.sequence):
             clip = clips_by_id.get(cid)
             if clip:
+                trim = project.sequence_trims[index] if project.sequence_trims else None
                 items.append({
                     "id": clip.id,
                     "file": clip.file,
                     "model": clip.model,
-                    "duration_s": clip.duration_s,
+                    "duration_s": trim[1] - trim[0] if trim else clip.duration_s,
+                    "trim": trim,
+                    "volume": project.sequence_volumes[index] if project.sequence_volumes else 100,
                     "kept": clip.kept,
                     "status": clip.status,
                 })
@@ -2472,53 +3288,162 @@ def make_router(home: Path) -> APIRouter:
         )
         return {"sequence": items, "total_duration": round(total_duration, 2)}
 
+    def check_sequence_history(project, payload):
+        if "history_revision" in payload and payload["history_revision"] != project.sequence_revision():
+            raise _err(409, "changed", "The sequence changed. Review the latest edit.")
+
+    @router.post("/profiles/{prof}/projects/{slug}/sequence/history", dependencies=project_write)
+    def step_sequence_history(prof: str, slug: str, payload: dict):
+        project = load_project(prof, slug)
+        check_sequence_history(project, {"history_revision": payload.get("history_revision")})
+        action = payload.get("action")
+        if action not in ("undo", "redo"):
+            raise _err(400, "invalid", "Choose undo or redo.")
+        source, destination = project.sequence_undo, project.sequence_redo
+        if action == "redo":
+            source, destination = destination, source
+        if not source:
+            raise _err(409, "changed", f"No edit to {action}.")
+        try:
+            cut = project.sequence_from_snapshot(source[-1])
+            if _sequence_inputs(cut) is None:
+                raise ValueError("Restore the missing clip files before undoing this edit.")
+        except (ValueError, OSError) as exc:
+            raise _err(409, "unavailable", "A clip or setting from this edit is unavailable.") from exc
+        destination.append(project.sequence_snapshot())
+        source.pop()
+        cut.save()
+        return get_sequence(prof, slug)
+
+    def check_edit_revision(project, profile, revision):
+        editor = _sequence_editor(project, profile)
+        if not editor or revision != editor["revision"]:
+            raise _err(409, "changed", "The sequence or text model changed. Refresh and review the cut again.")
+
+    @router.post("/profiles/{prof}/projects/{slug}/sequence/suggest", dependencies=provider_access)
+    def suggest_edit(prof: str, slug: str, payload: dict):
+        from ..prompts import suggest_sequence_edit
+
+        project = load_project(prof, slug)
+        profile = load_profile(prof)
+        revision = payload.get("revision")
+        check_edit_revision(project, profile, revision)
+        instruction = payload.get("instruction")
+        if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 2000:
+            raise _err(400, "invalid", "Describe the edit in up to 2,000 characters.")
+        durations = {clip.id: clip.duration_s for clip in project.clips}
+        original = [{"id": cid, "position": i + 1, "duration": durations[cid],
+                     "trim": project.sequence_trims[i] if project.sequence_trims else None,
+                     "volume": project.sequence_volumes[i] if project.sequence_volumes else 100}
+                    for i, cid in enumerate(project.sequence)]
+        try:
+            current = _edited_items(project, original, payload["draft"]) if "draft" in payload else original
+        except ValueError as exc:
+            raise _err(400, "invalid", str(exc)) from exc
+        sources = {}
+        timeline = {"speed": project.settings.clip_speed, "crossfade": project.settings.crossfade,
+                    "items": [{"position": i + 1, "source": sources.setdefault(item["id"], len(sources) + 1),
+                               "duration": item["duration"], "trim": item["trim"], "volume": item["volume"]}
+                              for i, item in enumerate(current)]}
+        try:
+            edits = suggest_sequence_edit(profile, instruction, timeline)
+            proposed = _edited_items(project, current, edits)
+        except ValueError as exc:
+            raise _err(422, "invalid", str(exc)) from exc
+        check_edit_revision(load_project(prof, slug), load_profile(prof), revision)
+        if proposed == current:
+            raise _err(422, "unchanged", "That suggestion makes no changes. Try a different instruction.")
+        return {"revision": revision, "items": [
+            {key: item[key] for key in ("position", "volume", "trim")} for item in proposed
+        ]}
+
     @router.put("/profiles/{prof}/projects/{slug}/sequence")
     def set_sequence(prof: str, slug: str, payload: dict):
-        project = load_project(prof, slug)
-        clip_ids = payload.get("clip_ids", [])
-        if not isinstance(clip_ids, list):
-            raise _err(400, "invalid", "clip_ids must be a list")
-        valid_ids = {c.id for c in project.clips if c.status == "completed"}
-        invalid = [cid for cid in clip_ids if cid not in valid_ids]
-        if invalid:
-            raise _err(400, "invalid",
-                       f"Invalid or non-completed clip IDs: {', '.join(invalid)}")
-        project.sequence = clip_ids
-        project.save()
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish.")
+        with lock:
+            project = Project.load(root)
+            before = project.sequence_snapshot()
+            check_sequence_history(project, payload)
+            if "edit_revision" in payload:
+                check_edit_revision(project, load_profile(prof), payload["edit_revision"])
+            if (("previous" in payload and payload["previous"] != project.sequence)
+                    or payload.get("previous_volumes", []) != project.sequence_volumes
+                    or (project.sequence_volumes and "volumes" not in payload)
+                    or payload.get("previous_trims", []) != project.sequence_trims
+                    or (project.sequence_trims and "trims" not in payload)):
+                raise _err(409, "changed", "The sequence changed. Review the latest edit.")
+            clip_ids = payload.get("clip_ids", [])
+            if not isinstance(clip_ids, list) or not all(isinstance(cid, str) for cid in clip_ids):
+                raise _err(400, "invalid", "clip_ids must be a list of clip IDs")
+            valid_ids = {c.id for c in project.clips if c.status == "completed"}
+            invalid = [cid for cid in clip_ids if cid not in valid_ids]
+            if invalid:
+                raise _err(400, "invalid",
+                           f"Invalid or non-completed clip IDs: {', '.join(invalid)}")
+            project.sequence = clip_ids
+            project.sequence_volumes = payload.get("volumes", [])
+            project.sequence_trims = payload.get("trims", [])
+            try:
+                project.validate_sequence_edits()
+            except ValueError as exc:
+                raise _err(400, "invalid", str(exc)) from exc
+            if all(v == 100 for v in project.sequence_volumes):
+                project.sequence_volumes = []
+            if not any(project.sequence_trims):
+                project.sequence_trims = []
+            project.remember_sequence(before)
+            project.save()
         return get_sequence(prof, slug)
 
     @router.post("/profiles/{prof}/projects/{slug}/sequence/render",
                  status_code=202)
-    def render_sequence(prof: str, slug: str):
+    def render_sequence(prof: str, slug: str, start_job=Depends(reserve_project)):
         from ..stitch import stitch as stitch_clips
         project = load_project(prof, slug)
         if not project.sequence:
             raise _err(400, "invalid", "Sequence is empty")
-        clips_by_id = {c.id: c for c in project.clips}
-        clip_paths = []
-        for cid in project.sequence:
-            clip = clips_by_id.get(cid)
-            if not clip or clip.status != "completed":
-                raise _err(400, "invalid", f"Clip '{cid}' is not completed")
-            clip_paths.append(project.root / clip.file)
+        try:
+            project.validate_sequence_edits()
+        except ValueError as exc:
+            raise _err(400, "invalid", str(exc)) from exc
+        inputs = _sequence_inputs(project)
+        if inputs is None:
+            raise _err(400, "invalid", "Replace or remove unavailable clips before rendering.")
+        clip_paths = [project.root / item[1] for item in inputs[-1]]
 
         def job(log, _job):
+            from tempfile import TemporaryDirectory
+
+            project.output_dir.mkdir(parents=True, exist_ok=True)
             out_path = project.output_dir / "sequence.mp4"
-            duration = stitch_clips(
-                clip_paths, out_path,
-                work_dir=project.work_dir,
-                width=project.settings.width,
-                height=project.settings.height,
-                speed=project.settings.clip_speed,
-                fade=project.settings.crossfade,
-            )
+            with TemporaryDirectory(dir=project.output_dir) as folder:
+                temp = Path(folder) / "sequence.mp4"
+                duration = stitch_clips(
+                    clip_paths, temp, work_dir=Path(folder) / "work",
+                    width=project.settings.width, height=project.settings.height,
+                    speed=project.settings.clip_speed, fade=project.settings.crossfade,
+                    preserve_audio=True, trims=project.sequence_trims, volumes=project.sequence_volumes,
+                )
+                if _sequence_inputs(Project.load(project.root)) != inputs:
+                    raise RuntimeError("Sequence changed while rendering. Render again.")
+                stat = temp.stat()
+                record = Path(folder) / ".job.render.json"
+                record.write_text(json.dumps({
+                    "inputs": inputs, "duration": duration,
+                    "output": [stat.st_size, stat.st_mtime_ns],
+                }))
+                os.replace(temp, out_path)
+                os.replace(record, project.root / record.name)
             log(f"sequence rendered: {out_path.name} ({duration:.1f}s)")
 
-        return start_job_or_409(prof, slug, "render sequence", job)
+        return start_job("render sequence", job)
 
     # ------------------------------------------------ style consistency
 
-    @router.post("/profiles/{prof}/projects/{slug}/score-consistency")
+    @router.post("/profiles/{prof}/projects/{slug}/score-consistency", dependencies=provider_access)
     def score_consistency_endpoint(prof: str, slug: str):
         from ..backends.clip_scorer import score_project_consistency
         project = load_project(prof, slug)
@@ -2535,7 +3460,7 @@ def make_router(home: Path) -> APIRouter:
 
     # --------------------------------------------------------- captions
 
-    @router.post("/profiles/{prof}/projects/{slug}/generate-caption")
+    @router.post("/profiles/{prof}/projects/{slug}/generate-caption", dependencies=provider_access + project_write)
     def generate_caption_endpoint(prof: str, slug: str, payload: dict):
         from ..prompts import generate_caption
         project = load_project(prof, slug)
@@ -2545,12 +3470,26 @@ def make_router(home: Path) -> APIRouter:
         platform = (payload.get("platform") or "instagram").strip().lower()
         tone = (payload.get("tone") or "playful").strip().lower()
 
-        scene_descriptions = [sc.description for sc in project.scenes]
-        product_refs = []
-        for sc in project.scenes:
-            for ref in sc.refs:
-                if ref.url:
-                    product_refs.append({"label": ref.label, "url": ref.url})
+        # Once the creator has cut a sequence, exclude unused scenes and their links.
+        scenes = project.scenes
+        scene_descriptions = [sc.description for sc in scenes]
+        if project.sequence:
+            sources = {image.file: sc for sc in scenes for image in sc.images}
+            clips = {clip.id: clip for clip in project.clips}
+            scenes = []
+            scene_descriptions = []
+            for cid in project.sequence:
+                clip = clips.get(cid)
+                if not clip or clip.status != "completed":
+                    raise _err(409, "changed", "Replace or remove unavailable clips before generating a caption.")
+                scene = next((sources[src] for src in clip.source_images if src in sources), None)
+                if scene and scene not in scenes:
+                    scenes.append(scene)
+                shot = clip.context.get("shot_name")
+                scene_descriptions.append(" · ".join(filter(None, [scene.description if scene else "", shot]))
+                                          or "Imported footage")
+        product_refs = [{"label": ref.label, "url": ref.url}
+                        for sc in scenes for ref in sc.refs if ref.url]
 
         try:
             result = generate_caption(
@@ -2559,12 +3498,16 @@ def make_router(home: Path) -> APIRouter:
                 product_refs=product_refs,
                 platform=platform,
                 tone=tone,
+                profile=load_profile(prof),
             )
+        except (config.MissingCredential, config.TextGenerationError):
+            raise
         except Exception as exc:
             raise _err(500, "caption_failed", str(exc))
 
-        project.captions[platform] = result
-        project.save()
+        if payload.get("preview") is not True:
+            project.captions[platform] = result
+            project.save()
         return result
 
     @router.get("/profiles/{prof}/projects/{slug}/captions")
@@ -2572,11 +3515,33 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         return project.captions
 
-    @router.delete("/profiles/{prof}/projects/{slug}/captions/{platform}")
-    def delete_caption(prof: str, slug: str, platform: str):
+    @router.put("/profiles/{prof}/projects/{slug}/captions/{platform}", dependencies=project_write)
+    def save_caption(prof: str, slug: str, platform: str, payload: dict):
+        from ..prompts import CAPTION_PLATFORM_GUIDANCE
+
+        project = load_project(prof, slug)
+        if platform not in CAPTION_PLATFORM_GUIDANCE:
+            raise _err(400, "invalid", "Choose a supported caption platform.")
+        if "previous" not in payload or payload["previous"] != project.captions.get(platform):
+            raise _err(409, "changed", "This caption changed. Copy your draft before loading the saved version.")
+        text, tags, cta = payload.get("caption"), payload.get("hashtags", []), payload.get("cta", "")
+        if not isinstance(text, str) or not text.strip() or not isinstance(cta, str):
+            raise _err(400, "invalid", "Enter a caption and an optional call to action.")
+        if not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip().lstrip("#") for tag in tags):
+            raise _err(400, "invalid", "Check the hashtags.")
+        result = {"caption": text.strip(), "hashtags": [tag.strip().lstrip("#") for tag in tags],
+                  "cta": cta.strip()}
+        project.captions[platform] = result
+        project.save()
+        return result
+
+    @router.delete("/profiles/{prof}/projects/{slug}/captions/{platform}", dependencies=project_write)
+    def delete_caption(prof: str, slug: str, platform: str, payload: dict | None = None):
         project = load_project(prof, slug)
         if platform not in project.captions:
             raise _err(404, "not_found", f"No caption for '{platform}'")
+        if payload is not None and payload.get("previous") != project.captions[platform]:
+            raise _err(409, "changed", "This caption changed. Review the latest version before deleting.")
         del project.captions[platform]
         project.save()
         return {"deleted": platform}
@@ -2633,43 +3598,65 @@ def make_router(home: Path) -> APIRouter:
 
     # ------------------------------------------------- backup / import
 
+    def backup_response(profile, roots, filename, *, collection=False):
+        from tempfile import NamedTemporaryFile
+        from starlette.background import BackgroundTask
+        from ..backup import write_backup
+
+        def snapshots():
+            for root in roots:
+                lock = claim_project(root)
+                if lock is None:
+                    raise _err(409, "busy", "Wait for generation to finish before backing up.")
+                with lock:
+                    yield Project.load(root)
+
+        with NamedTemporaryFile(suffix=".zip", delete=False) as stream:
+            path = Path(stream.name)
+            try:
+                write_backup(stream, snapshots(), profile, collection=collection)
+            except Exception as exc:
+                path.unlink(missing_ok=True)
+                if isinstance(exc, ValueError):
+                    raise _err(400, "invalid", str(exc)) from exc
+                raise
+        return FileResponse(path, media_type="application/zip", filename=filename,
+                            background=BackgroundTask(path.unlink, missing_ok=True))
+
     @router.get("/profiles/{prof}/projects/{slug}/backup.zip")
     def backup_project(prof: str, slug: str):
-        from ..backup import export_project_zip
-        project = load_project(prof, slug)
-        data = export_project_zip(project)
-        return Response(
-            data, media_type="application/zip",
-            headers={"Content-Disposition":
-                     f"attachment; filename={slug}-backup.zip"},
-        )
+        return backup_response(load_profile(prof), [project_root(prof, slug)], f"{slug}-backup.zip")
+
+    def restore_backup(profile, file):
+        from ..backup import restore_projects
+        try:
+            restored = restore_projects(file.file, profile.projects_dir)
+        except ValueError as exc:
+            raise _err(400, "invalid", str(exc)) from exc
+        except OSError as exc:
+            raise _err(500, "import_failed", "Could not restore the backup. Check available storage.") from exc
+        project = restored[0]
+        doc = project_doc(project, profile.root.name, project.root.name, profile)
+        doc["restored_count"] = len(restored)
+        return doc
+
+    @router.post("/projects/import-zip", status_code=201)
+    def restore_personal(request: Request, file: UploadFile = File(...)):
+        return restore_backup(personal_profile(request), file)
 
     @router.post("/profiles/{prof}/import-zip", status_code=201)
-    async def import_zip(prof: str, file: UploadFile = File(...)):
-        from ..backup import import_project_zip
-        profile = load_profile(prof)
-        data = await file.read()
-        if len(data) < 10:
-            raise _err(400, "invalid", "File too small to be a valid zip")
-        try:
-            project = import_project_zip(data, profile.projects_dir)
-        except ValueError as exc:
-            raise _err(400, "invalid", str(exc))
-        except Exception as exc:
-            raise _err(500, "import_failed", str(exc))
-        slug = project.root.name
-        return project_doc(project, prof, slug, profile)
+    def import_zip(prof: str, file: UploadFile = File(...)):
+        return restore_backup(load_profile(prof), file)
 
     @router.get("/profiles/{prof}/backup-all.zip")
     def backup_all(prof: str):
-        from ..backup import export_all_projects_zip
-        root = profile_root(prof)
-        data = export_all_projects_zip(root)
-        return Response(
-            data, media_type="application/zip",
-            headers={"Content-Disposition":
-                     f"attachment; filename={prof}-full-backup.zip"},
-        )
+        profile = load_profile(prof)
+        roots = [project_root(prof, f.parent.name)
+                 for f in sorted(profile.projects_dir.glob(f"*/{PROJECT_FILE}"))
+                 if f.parent.name != "_quick"]
+        if not roots:
+            raise _err(400, "empty", "There are no projects to back up.")
+        return backup_response(profile, roots, f"{prof}-full-backup.zip", collection=True)
 
     # --------------------------------------------------- export / stitch
 
@@ -2704,14 +3691,14 @@ def make_router(home: Path) -> APIRouter:
         )
 
     @router.post("/profiles/{prof}/projects/{slug}/stitch", status_code=202)
-    def stitch(prof: str, slug: str):
+    def stitch(prof: str, slug: str, start_job=Depends(reserve_project)):
         project = load_project(prof, slug)
 
         def job(log, _job):
             out_path, duration = ops.run_stitch(project)
             log(f"final video: {out_path.name} ({duration:.1f}s)")
 
-        return start_job_or_409(prof, slug, "stitch final video", job)
+        return start_job("stitch final video", job)
 
     # ------------------------------------------------------- platforms
 
@@ -2720,82 +3707,85 @@ def make_router(home: Path) -> APIRouter:
         return dict(config.PLATFORMS)
 
     @router.post("/profiles/{prof}/projects/{slug}/export/{platform}")
-    def export_for_platform(prof: str, slug: str, platform: str):
-        if platform not in config.PLATFORMS:
-            valid = ", ".join(config.PLATFORMS)
-            raise _err(400, "invalid",
-                       f"Unknown platform '{platform}'. Valid: {valid}")
-
-        spec = config.PLATFORMS[platform]
-        project = load_project(prof, slug)
-
-        # Find the rendered sequence file, or stitch kept clips
-        seq_path = project.output_dir / "sequence.mp4"
-        if not seq_path.is_file():
-            # Try stitching kept clips
-            kept = [c for c in project.clips
-                    if c.status == "completed" and c.kept and c.file]
-            if not kept:
-                raise _err(400, "invalid",
-                           "No rendered sequence and no kept clips. "
-                           "Render a sequence or keep some clips first.")
-            # Stitch kept clips into a temporary file
-            from ..stitch import stitch as stitch_clips
-            clip_paths = [project.root / c.file for c in kept]
-            seq_path = project.output_dir / "sequence_auto.mp4"
-            stitch_clips(
-                clip_paths, seq_path,
-                work_dir=project.work_dir,
-                width=project.settings.width,
-                height=project.settings.height,
-                speed=project.settings.clip_speed,
-                fade=project.settings.crossfade,
-            )
-
+    def export_for_platform(prof: str, slug: str, platform: str, revision: str | None = None,
+                            limit: int | None = None):
+        import shutil
+        from ..stitch import stitch as stitch_clips
         from ..util import run_ffmpeg
-        export_dir = project.output_dir / "platform"
-        export_dir.mkdir(parents=True, exist_ok=True)
-        out_path = export_dir / f"{platform}.mp4"
 
-        run_ffmpeg([
-            "-i", str(seq_path),
-            "-vf", (
-                f"scale={spec['width']}:{spec['height']}"
-                f":force_original_aspect_ratio=decrease,"
-                f"pad={spec['width']}:{spec['height']}"
-                f":(ow-iw)/2:(oh-ih)/2"
-            ),
-            "-c:v", spec["codec"],
-            "-t", str(spec["max_duration"]),
-            str(out_path),
-        ])
+        if platform not in config.PLATFORMS:
+            raise _err(400, "invalid", "Unknown platform. Choose an available export preset.")
+        spec = config.PLATFORMS[platform]
+        workspace = TemporaryDirectory(prefix="sceneforge-export-")
+        folder = Path(workspace.name).resolve()
+        seq_path = folder / "sequence.mp4"
+        try:
+            # Only reserve the project while taking the snapshot, never during encoding or download.
+            root = project_root(prof, slug)
+            lock = claim_project(root)
+            if lock is None:
+                raise _err(409, "busy", "Wait for the current project operation to finish.")
+            with lock:
+                project = Project.load(root)
+                if project.sequence:
+                    render = _snapshot_render(project, revision, seq_path)
+                    current, duration = render["revision"], render["duration"]
+                else:
+                    paths, current = _kept_inputs(project)
+                    if revision is not None and current != revision:
+                        raise _err(409, "stale", "The kept clips changed. Refresh the project.")
+                    if not paths:
+                        raise _err(400, "invalid", "Render a sequence or keep some available clips first.")
+                    clips = [Path(shutil.copyfile(path, folder / f"clip-{i}.mp4"))
+                             for i, path in enumerate(paths)]
+            if not project.sequence:
+                duration = stitch_clips(
+                    clips, seq_path, work_dir=folder / "work", width=project.settings.width,
+                    height=project.settings.height, speed=project.settings.clip_speed,
+                    fade=project.settings.crossfade, preserve_audio=True,
+                )
 
-        # Pinterest: also extract thumbnail, return zip
-        if platform == "pinterest":
-            thumb_path = export_dir / "pinterest_thumbnail.jpg"
+            maximum = spec["max_duration"]
+            if duration > maximum and (limit != maximum or revision != current):
+                raise HTTPException(409, detail={
+                    "code": "duration_limit", "revision": current, "limit": maximum,
+                    "message": f"This edit runs {duration:.2f}s. Export only the first {maximum}s "
+                               f"for the {spec['label']} preset? The full edit will stay in your project.",
+                })
+            out_path = folder / f"{platform}.mp4"
             run_ffmpeg([
-                "-i", str(out_path),
-                "-vframes", "1",
-                "-q:v", "2",
-                str(thumb_path),
+                "-i", str(seq_path),
+                "-vf", (
+                    f"scale={spec['width']}:{spec['height']}"
+                    f":force_original_aspect_ratio=decrease,"
+                    f"pad={spec['width']}:{spec['height']}"
+                    f":(ow-iw)/2:(oh-ih)/2"
+                ),
+                "-c:v", spec["codec"],
+                "-movflags", "+faststart", "-t", str(maximum),
+                str(out_path),
             ])
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w") as zf:
-                zf.write(out_path, f"{platform}.mp4")
-                zf.write(thumb_path, "thumbnail.jpg")
-            return Response(
-                buf.getvalue(),
-                media_type="application/zip",
-                headers={"Content-Disposition":
-                         f"attachment; filename={slug}-{platform}.zip"},
-            )
 
-        return FileResponse(
-            out_path,
-            media_type="video/mp4",
-            headers={"Content-Disposition":
-                     f"attachment; filename={slug}-{platform}.mp4"},
-        )
+            # Pinterest: also extract thumbnail, return zip
+            if platform == "pinterest":
+                thumb_path = folder / "pinterest_thumbnail.jpg"
+                run_ffmpeg([
+                    "-i", str(out_path),
+                    "-vframes", "1",
+                    "-q:v", "2",
+                    str(thumb_path),
+                ])
+                archive = folder / f"{platform}.zip"
+                with zipfile.ZipFile(archive, "w") as zf:
+                    zf.write(out_path, out_path.name)
+                    zf.write(thumb_path, "thumbnail.jpg")
+                out_path = archive
+            return FileResponse(out_path, filename=f"{slug}-{out_path.name}",
+                                headers={"Cache-Control": "private, no-store"},
+                                background=BackgroundTask(workspace.cleanup))
+        except Exception:
+            workspace.cleanup()
+            raise
 
     # ---------------------------------------------------------- history
 
@@ -2803,14 +3793,42 @@ def make_router(home: Path) -> APIRouter:
     def history(prof: str, slug: str, type: str | None = None,
                 model: str | None = None):
         project = load_project(prof, slug)
+        profile = load_profile(prof)
+        digests = {}
+
+        def compare_references(scene, meta):
+            saved = meta.get("reference_hashes")
+            limit = meta.get("reference_limit")
+            if not isinstance(saved, list) or not isinstance(limit, int) or limit < 0:
+                return None
+            try:
+                refs = ops.scene_reference_images(project, scene, profile)[:limit] if limit else []
+                for ref in refs:
+                    if ref not in digests:
+                        if not ref.resolve().is_relative_to(profile.root.resolve()) or not ref.is_file():
+                            return None
+                        digests[ref] = ops.reference_digest(ref)
+            except (OSError, KeyError):
+                # A deleted character or missing file must not hide the rest of history.
+                return None
+            current = [digests[ref] for ref in refs]
+            return [{"position": i + 1, "current": refs[i].name if i < len(refs) else None}
+                    for i, (before, after) in enumerate(itertools.zip_longest(saved, current))
+                    if before != after]
+
         rows = []
         for sc in project.scenes:
             for img in sc.images:
+                if type == "clip" or (model and img.model != model):
+                    continue
+                names = img.meta.get("references", img.meta.get("reference_images", []))
                 rows.append({"type": "image", "scene_id": sc.id,
                              "file": img.file,
                              "prompt": img.prompt, "model": img.model,
                              "cost_usd": img.meta.get("cost_usd"),
-                             "references": img.meta.get("reference_images", []),
+                             "references": [Path(name).name for name in names],
+                             "reference_changes": compare_references(sc, img.meta),
+                             "shot_name": img.meta.get("context", {}).get("shot_name"),
                              "created_at": img.created_at})
             for clip in sc.clips:
                 rows.append({"type": "clip", "scene_id": sc.id,
@@ -2830,11 +3848,19 @@ def make_router(home: Path) -> APIRouter:
     # ------------------------------------------------------------ media
 
     @router.get("/profiles/{prof}/projects/{slug}/media/{relpath:path}")
-    def media(prof: str, slug: str, relpath: str):
+    def media(prof: str, slug: str, relpath: str, v: str | None = None):
         root = project_root(prof, slug)
-        target = (root / relpath).resolve()
-        if not target.is_relative_to(root) or not target.is_file():
-            raise _err(404, "not_found", "Not found")
-        return FileResponse(target)
+        if relpath != "output/sequence.mp4":
+            return media_response(root, relpath)
+        workspace = TemporaryDirectory(prefix="sceneforge-preview-")
+        try:
+            folder = Path(workspace.name).resolve()
+            _snapshot_render(Project.load(root), v, folder / "sequence.mp4")
+            response = media_response(folder, "sequence.mp4")
+            response.background = BackgroundTask(workspace.cleanup)
+            return response
+        except Exception:
+            workspace.cleanup()
+            raise
 
     return router

@@ -38,7 +38,7 @@ export default function Analytics() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12, marginBottom: 24 }}>
         <div className="card" style={{ padding: 16, textAlign: "center" }}>
           <div className="mono" style={{ fontSize: "1.4rem" }}>${data.total_spend_usd.toFixed(2)}</div>
-          <div className="muted" style={{ fontSize: "0.78rem" }}>Total spend</div>
+          <div className="muted" style={{ fontSize: "0.78rem" }}>Estimated cost</div>
         </div>
         <div className="card" style={{ padding: 16, textAlign: "center" }}>
           <div className="mono" style={{ fontSize: "1.4rem" }}>
@@ -70,7 +70,7 @@ export default function Analytics() {
 
       {data.spend_trend.length > 0 && (
         <>
-          <h3>Spend trend (last 4 weeks)</h3>
+          <h3>Estimated cost over the last 4 weeks</h3>
           <div style={{ marginBottom: 24 }}>
             {data.spend_trend.map((w) => (
               <div key={w.week} className="row" style={{ gap: 8, marginBottom: 4 }}>
@@ -94,9 +94,9 @@ export default function Analytics() {
               <th style={{ textAlign: "right", padding: "6px 8px" }}>Kept</th>
               <th style={{ textAlign: "right", padding: "6px 8px" }}>Keep %</th>
               <th style={{ textAlign: "right", padding: "6px 8px" }}>Success %</th>
-              <th style={{ textAlign: "right", padding: "6px 8px" }}>Spend</th>
+              <th style={{ textAlign: "right", padding: "6px 8px" }}>Est. cost</th>
               <th style={{ textAlign: "right", padding: "6px 8px" }}>$/kept</th>
-              <th style={{ padding: "6px 8px", width: "30%" }}>Spend</th>
+              <th style={{ padding: "6px 8px", width: "30%" }}>Est. cost</th>
             </tr>
           </thead>
           <tbody>

@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS media_sessions (
+    digest TEXT PRIMARY KEY,
+    session_token TEXT UNIQUE NOT NULL REFERENCES sessions(token) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS oauth_states (
     state TEXT PRIMARY KEY,
     provider TEXT NOT NULL,
@@ -81,7 +86,7 @@ class AuthDB:
     def _migrate(self):
         self.conn.executescript(SCHEMA_SQL)
         self.conn.execute(
-            "DELETE FROM sessions WHERE expires_at < datetime('now')"
+            "DELETE FROM sessions WHERE julianday(expires_at) <= julianday('now')"
         )
         self.conn.execute(
             "DELETE FROM oauth_states WHERE created_at < datetime('now', '-10 minutes')"
@@ -147,8 +152,28 @@ class AuthDB:
         row = self.conn.execute(
             "SELECT u.* FROM sessions s "
             "JOIN users u ON s.user_id = u.id "
-            "WHERE s.token = ? AND s.expires_at > datetime('now')",
+            "WHERE s.token = ? AND julianday(s.expires_at) > julianday('now')",
             (token,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def media_cookie(self, token: str) -> str:
+        # A separate credential keeps browser media requests out of the bearer API.
+        value = hashlib.sha256(("media:" + token).encode()).hexdigest()
+        digest = hashlib.sha256(value.encode()).hexdigest()
+        self.conn.execute(
+            "INSERT OR IGNORE INTO media_sessions (digest, session_token) VALUES (?, ?)",
+            (digest, token),
+        )
+        self.conn.commit()
+        return value
+
+    def validate_media_cookie(self, value: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT u.id FROM media_sessions m JOIN sessions s ON m.session_token = s.token "
+            "JOIN users u ON u.id = s.user_id WHERE m.digest = ? "
+            "AND julianday(s.expires_at) > julianday('now')",
+            (hashlib.sha256(value.encode()).hexdigest(),),
         ).fetchone()
         return dict(row) if row else None
 

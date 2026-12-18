@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import type { Project, Scene } from "../types";
 import { api, media } from "../api";
 import { DEMO_PROJECT } from "../demo";
 import { useIsDemo } from "../DemoContext";
@@ -11,7 +12,17 @@ import { useInvalidateProject, useModels, useProject } from "../hooks";
 export default function TakeCompare() {
   const { prof = "", slug = "", sid = "" } = useParams();
   const isDemo = useIsDemo();
-  const { data: project } = useProject(prof, slug);
+  const { data: project, isLoading, error } = useProject(prof, slug);
+  const proj = isDemo ? DEMO_PROJECT : project;
+  const scene = proj?.scenes.find(s => s.id === sid);
+  if (!isDemo && isLoading) return <p className="muted">Loading…</p>;
+  if (!proj || !scene) return <p role="alert">{error?.message ?? "Scene unavailable."}</p>;
+  return <TakeList key={`${prof}/${slug}/${sid}`} {...{ prof, slug, sid, proj, scene, isDemo }} />;
+}
+
+function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
+  prof: string; slug: string; sid: string; proj: Project; scene: Scene; isDemo: boolean;
+}) {
   const refresh = useInvalidateProject(prof, slug);
   const { data: models } = useModels();
   const [model, setModel] = useState<string | null>(null);
@@ -20,13 +31,8 @@ export default function TakeCompare() {
   const [motion, setMotion] = useState("");
   const clipImportRef = useRef<HTMLInputElement>(null);
 
-  const proj = project ?? (isDemo ? DEMO_PROJECT : null);
-  const scene = proj?.scenes.find((s) => s.id === sid);
-  if (!proj || !scene) return <p className="muted">Loading…</p>;
-
-  const busy = proj.job?.status === "running";
   const videoModel = model ?? proj.settings.video_model;
-  const price = models?.[videoModel]?.price ?? 0;
+  const price = models?.[videoModel]?.estimates[5] ?? 0;
   const sourceIndex = imageIndex ?? scene.selected_image ?? 0;
 
   const generate = useMutation({
@@ -56,9 +62,24 @@ export default function TakeCompare() {
     onError: (e) => toastError(String(e)),
   });
 
+  const append = useMutation({
+    mutationFn: (index: number) => {
+      const take = scene.clips[index];
+      return api.appendTake(prof, slug, sid, index, take.file, take.created_at);
+    },
+    retry: false,
+    onSuccess: async () => { await refresh(); toastOk("Take added to the sequence"); },
+    onError: error => { toastError(error.message); refresh(); },
+  });
+  const busy = isDemo || proj.job?.status === "running" || generate.isPending ||
+    keep.isPending || importClip.isPending || append.isPending;
+  const board = `${isDemo ? "/demo" : ""}/${prof}/p/${slug}`;
   return (
     <>
-      <p><Link to={`/${prof}/p/${slug}`}>← {proj.name}</Link></p>
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <Link to={board}>← {proj.name}</Link>
+        {!isDemo && <Link to={board + "?tab=sequence"}>Open sequence ({proj.sequence.length})</Link>}
+      </div>
       <h1>{sid} takes</h1>
       <p className="muted">{scene.description}{scene.pose ? ` — ${scene.pose}` : ""}</p>
       <JobBanner job={proj.job} />
@@ -74,7 +95,7 @@ export default function TakeCompare() {
               title="animate this image"
             >
               <img src={media(prof, slug, img.file)} alt={`option ${i + 1}`} />
-              <div className="cap">source {i + 1}</div>
+              <div className="cap">{img.meta.context?.shot_name ?? "Source"} · {i + 1}</div>
             </div>
           ))}
         </div>
@@ -83,7 +104,7 @@ export default function TakeCompare() {
             {Object.entries(models ?? {})
               .filter(([, m]) => m.kind === "video")
               .map(([key, m]) => (
-                <option key={key} value={key}>{key} (${m.price}/clip)</option>
+                <option key={key} value={key}>{key} (${m.estimates[5]}/clip)</option>
               ))}
           </select>
           <input
@@ -97,13 +118,13 @@ export default function TakeCompare() {
             onChange={(e) => setMotion(e.target.value)}
             style={{ flex: 1, minWidth: 220 }}
           />
-          <button onClick={() => generate.mutate()} disabled={busy}>
+          <button onClick={() => generate.mutate()} disabled={busy || !scene.images[sourceIndex] || !models?.[videoModel] || !Number.isInteger(count) || count < 1 || count > 6}>
             generate {count} takes (~${(count * price).toFixed(2)})
           </button>
           <input
             ref={clipImportRef}
             type="file"
-            accept="video/*"
+            accept="video/mp4,video/quicktime,.mov"
             style={{ display: "none" }}
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -111,7 +132,7 @@ export default function TakeCompare() {
               e.target.value = "";
             }}
           />
-          <button className="ghost" onClick={() => clipImportRef.current?.click()}>
+          <button className="ghost" disabled={busy} onClick={() => clipImportRef.current?.click()}>
             import clip
           </button>
         </div>
@@ -127,33 +148,49 @@ export default function TakeCompare() {
         </div>
       )}
       <div className="takes" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
-        {scene.clips.map((clip, index) => (
+        {scene.clips.map((clip, index) => {
+          const inSequence = proj.clips.some(c => {
+            const source = c.meta.take_source;
+            return source?.scene_id === sid && source.file === clip.file &&
+              source.created_at === clip.created_at && proj.sequence.includes(c.id);
+          });
+          return (
           <div key={index} className={`take${clip.kept ? " kept" : ""}`} style={{ width: "auto" }}>
             {clip.status === "completed" ? (
               <video controls preload="metadata" src={media(prof, slug, clip.file)}
                      style={{ width: "100%", borderRadius: 8, border: clip.kept ? "3px solid var(--gold)" : "1px solid var(--line)" }} />
             ) : (
-              <div className="muted mono" style={{ padding: 12 }}>take {clip.take}: {clip.status}
+              <div className="muted mono" style={{ padding: 12 }}>take {clip.take}: {clip.status === "pending" && proj.job?.status !== "running" ? "unfinished" : clip.status}
                 {clip.error && <div style={{ color: "var(--danger)", fontSize: "0.7rem" }}>{clip.error}</div>}
               </div>
             )}
             <div className="row" style={{ justifyContent: "space-between", marginTop: 4 }}>
               <span className="mono muted" style={{ fontSize: "0.68rem" }}>
-                take {clip.take ?? "–"} · {clip.model}
+                take {clip.take ?? index + 1} · {clip.model}
+                {clip.meta.context?.shot_name && ` · ${clip.meta.context.shot_name}`}
                 {typeof clip.meta?.cost_usd === "number" && ` · $${(clip.meta.cost_usd as number).toFixed(2)}`}
               </span>
               {clip.status === "completed" && (
                 <button
                   className={clip.kept ? "btn" : "ghost"}
                   style={{ padding: "3px 10px", fontSize: "0.7rem" }}
+                  disabled={busy}
                   onClick={() => keep.mutate({ index, kept: !clip.kept })}
                 >
                   {clip.kept ? "✓ kept" : "keep"}
                 </button>
               )}
             </div>
+            {!isDemo && clip.status === "completed" && (
+              <button disabled={busy || inSequence} style={{ marginTop: 8 }}
+                onClick={() => append.mutate(index)}>
+                {inSequence ? "In sequence" : append.isPending && append.variables === index
+                  ? "Adding…" : "Add to sequence"}
+              </button>
+            )}
           </div>
-        ))}
+          );
+        })}
         {scene.clips.length === 0 && <p className="muted">No takes yet — generate some above.</p>}
       </div>
     </>

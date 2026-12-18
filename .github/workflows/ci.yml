@@ -22,6 +22,19 @@ jobs:
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install package
-        run: pip install -e ".[dev]"
+        run: pip install ".[dev]"
       - name: Run tests
         run: pytest -q
+
+  studio-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify packaged Studio
+        run: |
+          docker build --tag sceneforge:ci .
+          container=$(docker run -d -v /data -p 127.0.0.1::8000 sceneforge:ci)
+          trap 'docker logs "$container"; docker rm -fv "$container"' EXIT
+          url="http://$(docker port "$container" 8000/tcp)"
+          curl --retry 10 --retry-all-errors --retry-delay 2 --max-time 5 --fail "$url/api/ready"
+          curl --fail "$url/app" | grep -q '/assets/.*[.]js'

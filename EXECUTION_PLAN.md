@@ -1,4 +1,27 @@
-# SceneForge Feature Execution Plan
+# SceneForge generation-first release goal
+
+A creator can start with a brief, develop multiple scenes and shots, generate and compare takes, revise one shot without disturbing the others, and export a finished sequence. Creative profiles and shared context are optional. Existing projects must still work.
+
+## Implementation sequence
+
+- M0 Validate the product direction, current providers, rights, cost and technical feasibility.
+- M1–2 Support profiles, independent projects, shared references, editable context layers and generation history.
+- M3–5 Persist generation jobs, reconcile costs and integrate image and video providers. Verify recovery without duplicate submissions.
+- M6–8 Build the multi-scene storyboard, AI Director and continuity controls. Preserve revisions and identify affected shots.
+- M9–11 Assemble, edit and export a sequence with audio and reversible conversational revisions.
+- M12–14 Evaluate advanced generation, open-source and local execution, then extend editing.
+- M15–17 Validate reusable workflows, desktop needs and secure commercial operations.
+- M18–19 Verify reliability, privacy, billing and recovery in beta before staged release.
+
+## Current work
+
+The first implementation reuses the web studio to validate context on a multi-scene production. The separate Mac feasibility prototype remains independent. Release requires evidence from live providers, user workflows, failure recovery and export checks. Review the full diff before publishing.
+
+The first M1–2 implementation supports shared text instructions and named shots within existing scenes. A local browser check used two profiles, three projects and two shots, with fake providers. The next checkpoint is durable job recovery and real provider verification. Reference versioning, locks, automatic generation of all shots and cross-scene continuity remain open.
+
+## Previous studio plan (historical)
+
+### SceneForge Feature Execution Plan
 
 20 steps. Each step = one branch → one PR → merge. Execute in order.
 

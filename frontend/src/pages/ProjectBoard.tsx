@@ -1,7 +1,8 @@
+import { DirectionField, inherited } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, exportForPlatform, media } from "../api";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { api, exportForPlatform, media, type SuggestedItem } from "../api";
 import EmptyState from "../components/EmptyState";
 import JobBanner from "../components/JobBanner";
 import Lightbox from "../components/Lightbox";
@@ -12,7 +13,35 @@ import { DEMO_PROJECT } from "../demo";
 import { useIsDemo } from "../DemoContext";
 import { ModelPills, CostBadge } from "../components/ModelPills";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
-import type { Character, Project, SavedPrompt, Scene, ShotListItem } from "../types";
+import type { CaptionResult, Character, ClipTarget, Project, SavedPrompt, Scene, ShotListItem } from "../types";
+
+type ImageTarget = [scene: string, shot: string | null, count: number];
+
+function DirectionChanges({ changes }: { changes?: string[] }) {
+  if (!changes?.length) return null;
+  return (
+    <span className="pill">
+      {changes.includes("removed shot") ? "Original shot removed" : `Direction changed · ${changes.join(", ")}`}
+    </span>
+  );
+}
+
+function missingImages(project: Project, named: boolean): ImageTarget[] {
+  const targets: ImageTarget[] = [];
+  for (const scene of project.scenes) {
+    const counts = new Map<string | null, number>();
+    for (const image of scene.images) {
+      const id = image.meta.context?.shot_id ?? null;
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const ids = named ? (scene.shots ?? []).map(shot => shot.id) : [scene.active_shot ?? null];
+    for (const id of ids) {
+      const needed = project.settings.image_options - (counts.get(id) ?? 0) - (scene.unresolved_images?.[id ?? ""] ?? 0);
+      if (needed > 0) targets.push([scene.id, id, needed]);
+    }
+  }
+  return targets;
+}
 
 function CharacterPicker({ characters, value, onChange }: {
   characters: Character[]; value: string; onChange: (v: string) => void;
@@ -30,24 +59,38 @@ function CharacterPicker({ characters, value, onChange }: {
   );
 }
 
+function useStudioDialog() {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, []);
+  return ref;
+}
+
 function SettingsDialog({ prof, slug, project, onClose, refresh }: {
   prof: string; slug: string; project: Project; onClose: () => void; refresh: () => void;
 }) {
+  const dialog = useStudioDialog();
+  const [common, setCommon] = useState(project.direction ?? inherited);
   const [imageModel, setImageModel] = useState(project.settings.image_model);
   const [videoModel, setVideoModel] = useState(project.settings.video_model);
   const [options, setOptions] = useState(project.settings.image_options);
   const [anchor, setAnchor] = useState(project.style.anchor);
-  const [budget, setBudget] = useState(project.budget_usd ?? 0);
+  const [budget, setBudget] = useState(String(project.budget_usd ?? 0));
+  const validBudget = budget !== "" && Number.isFinite(Number(budget)) && Number(budget) >= 0;
   const [autoEnhance, setAutoEnhance] = useState(project.settings.auto_enhance ?? false);
 
   const save = useMutation({
     mutationFn: () =>
       api.patchProject(prof, slug, {
+        direction: common,
         image_model: imageModel,
         video_model: videoModel,
         image_options: options,
         anchor,
-        budget_usd: budget,
+        budget_usd: Number(budget),
         auto_enhance: autoEnhance,
       }),
     onSuccess: () => { toastOk("settings saved"); onClose(); refresh(); },
@@ -55,8 +98,11 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
   });
 
   return (
-    <dialog open>
+    <dialog ref={dialog} onCancel={onClose}>
       <h2 style={{ marginTop: 0 }}>Project settings</h2>
+      {project.profile_direction?.text && <p>{project.saved_profile_direction ? "Saved profile" : "Profile"} · {project.profile_direction.text}</p>}
+      <DirectionField label="Project direction" value={common} onChange={setCommon}
+        placeholder="Shared instructions for every scene" />
       <label>Style anchor</label>
       <input value={anchor} onChange={(e) => setAnchor(e.target.value)} style={{ width: "100%" }} />
       <label>Default image model</label>
@@ -66,9 +112,12 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
       <label>Image options per scene</label>
       <input type="number" min={1} max={6} value={options}
              onChange={(e) => setOptions(Number(e.target.value))} style={{ width: 60 }} />
-      <label>Budget (USD, 0 = unlimited)</label>
-      <input type="number" min={0} step={1} value={budget}
-             onChange={(e) => setBudget(Number(e.target.value))} style={{ width: 80 }} />
+      <label htmlFor="media-budget">Media budget (USD, 0 = unlimited)</label>
+      <input id="media-budget" type="number" min={0} step="any" value={budget}
+             onChange={e => setBudget(e.target.value)} style={{ width: 100 }} />
+      {!validBudget && <span role="alert">Enter zero or a positive amount.</span>}
+      <p className="muted">Studio checks estimated image and video costs, including possible fallback models.
+        Text requests are separate. Actual provider charges can differ.</p>
       <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
         <input type="checkbox" checked={autoEnhance}
                onChange={(e) => setAutoEnhance(e.target.checked)} />
@@ -78,7 +127,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
         Uses LLM to expand scene descriptions before image generation
       </span>
       <div className="row" style={{ marginTop: 14 }}>
-        <button onClick={() => save.mutate()} disabled={save.isPending}>save</button>
+        <button onClick={() => save.mutate()} disabled={save.isPending || !validBudget}>save</button>
         <button className="ghost" onClick={onClose}>cancel</button>
       </div>
     </dialog>
@@ -95,20 +144,43 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const [model, setModel] = useState(project.settings.image_model);
   const [options, setOptions] = useState(1);
   const { data: models } = useModels();
-  const price = (models?.[model]?.price ?? 0) * options;
+  const price = (models?.[model]?.estimates[5] ?? 0) * options;
 
+  const dialog = useStudioDialog();
+  const [direction, setDirection] = useState(scene.direction ?? inherited);
+  const [shots, setShots] = useState(scene.shots ?? []);
+  const previousShots = useRef(scene.shots ?? []);
+  const [active, setActive] = useState(scene.active_shot ?? null);
+  const shot = shots.find(item => item.id === active);
+  const [locks, setLocks] = useState(new Map<string, boolean>());
+  const savedLocks = new Map(scene.shots?.map(item => [item.id, item.locked_layers]));
+  const locked = shot && (locks.get(shot.id) ?? (savedLocks.get(shot.id) != null));
+  const editedShots = shots.map(({ locked_layers, ...item }) => {
+    const lock = locks.get(item.id);
+    return lock === undefined || lock === (savedLocks.get(item.id) != null)
+      ? item : { ...item, lock_direction: lock };
+  });
+  const changes = {
+    description, pose: pose || null, style_override: styleOverride || null,
+    direction, shots: editedShots, active_shot: active,
+  };
   const dirty =
+    direction.text !== (scene.direction?.text ?? "") ||
+    direction.mode !== (scene.direction?.mode ?? "extend") ||
+    JSON.stringify(editedShots) !== JSON.stringify((scene.shots ?? []).map(({ locked_layers, ...item }) => item)) ||
+    active !== (scene.active_shot ?? null) ||
     description !== scene.description ||
     pose !== (scene.pose ?? "") ||
     styleOverride !== (scene.style_override ?? "");
 
+  const saveChanges = async () => {
+    const saved = await api.patchScene(prof, slug, scene.id, {
+      ...changes, previous_shots: previousShots.current,
+    });
+    previousShots.current = saved.shots ?? [];
+  };
   const save = useMutation({
-    mutationFn: () =>
-      api.patchScene(prof, slug, scene.id, {
-        description,
-        pose: pose || null,
-        style_override: styleOverride || null,
-      }),
+    mutationFn: saveChanges,
     onSuccess: () => { toastOk("scene updated"); refresh(); },
     onError: (e) => toastError(String(e)),
   });
@@ -116,11 +188,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const enhance = useMutation({
     mutationFn: async () => {
       if (dirty) {
-        await api.patchScene(prof, slug, scene.id, {
-          description,
-          pose: pose || null,
-          style_override: styleOverride || null,
-        });
+        await saveChanges();
       }
       return api.enhancePrompt(prof, slug, scene.id);
     },
@@ -134,11 +202,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const regen = useMutation({
     mutationFn: async () => {
       if (dirty) {
-        await api.patchScene(prof, slug, scene.id, {
-          description,
-          pose: pose || null,
-          style_override: styleOverride || null,
-        });
+        await saveChanges();
       }
       return api.regenerateImage(prof, slug, scene.id, { model, options });
     },
@@ -147,8 +211,55 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   });
 
   return (
-    <dialog open className="side-panel">
+    <dialog ref={dialog} onCancel={onClose} className="side-panel">
       <h2 style={{ marginTop: 0 }}>Refine {scene.id}</h2>
+      {project.profile_direction?.text && <p>{project.saved_profile_direction ? "Saved profile" : "Profile"} · {project.profile_direction.text}</p>}
+      {project.direction?.text && <p>Project ({project.direction.mode}) · {project.direction.text}</p>}
+      <DirectionField label="Scene direction" value={direction} onChange={setDirection}
+        placeholder="Location, time of day, continuity" />
+      <div className="shot-controls">
+        <div className="row">
+          <select aria-label="Active shot" value={active ?? ""} onChange={e => setActive(e.target.value || null)}>
+            <option value="">Scene only</option>
+            {shots.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          <button className="ghost" disabled={shots.length >= 100} onClick={() => {
+            const id = crypto.randomUUID();
+            setShots([...shots, { id, name: "Shot " + (shots.length + 1), direction: inherited }]);
+            setActive(id);
+          }}>+ Shot</button>
+        </div>
+        {shot && <>
+          <input aria-label="Shot name" value={shot.name} maxLength={100}
+            onChange={e => setShots(shots.map(item => item === shot ? { ...item, name: e.target.value } : item))} />
+          <button className="ghost" aria-pressed={locked} onClick={() => {
+            setLocks(new Map(locks).set(shot.id, !locked));
+          }}>{locked ? "Unlock shared direction" : "Lock shared direction"}</button>
+          <p className="muted">
+            {shot.direction.mode === "replace"
+              ? "Replace ignores shared direction, including any locked instructions."
+              : locked
+                ? "Saving the lock keeps the current profile, project and scene direction for this shot."
+                : "This shot follows changes to profile, project and scene direction."}
+          </p>
+          {locked && savedLocks.get(shot.id) && (
+            <details>
+              <summary>Locked instructions</summary>
+              <div className="prompt-preview">
+                {Object.values(savedLocks.get(shot.id) ?? {}).join("\n") || "No shared instructions"}
+              </div>
+            </details>
+          )}
+          <DirectionField label="Shot direction" value={shot.direction}
+            placeholder="Framing, camera movement, action"
+            onChange={value => setShots(shots.map(item => item === shot ? { ...item, direction: value } : item))} />
+          <button className="ghost" onClick={() => {
+            setShots(shots.filter(item => item !== shot));
+            setActive(null);
+          }}>Remove shot · keep images</button>
+        </>}
+      </div>
+      <p className="muted">Generate here for the active shot. Use “Fill missing shot images” on the project board to include other named shots. Scene description and style still apply.</p>
       <label>Scene description</label>
       <textarea
         value={description}
@@ -186,7 +297,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
       />
       {scene.prompt_preview && (
         <>
-          <label>Current full prompt</label>
+          <label>{dirty ? "Saved prompt · save to refresh" : "Prompt before optional enhancement"}</label>
           <div className="prompt-preview">{scene.prompt_preview}</div>
         </>
       )}
@@ -289,13 +400,14 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   const imgImportRef = useRef<HTMLInputElement>(null);
 
   const select = useMutation({
-    mutationFn: (index: number) => api.select(prof, slug, scene.id, index),
+    mutationFn: (index: number) => api.select(prof, slug, scene.id, index, imageShot(index), selectionFor(index)),
     onSuccess: () => { toastOk("selected"); refresh(); },
-    onError: (e) => toastError(String(e)),
+    onError: (e) => { toastError(String(e)); refresh(); },
   });
   const importImg = useMutation({
     mutationFn: (file: File) => {
       const form = new FormData();
+      form.set("active_shot", scene.active_shot ?? "");
       form.set("file", file);
       return api.importImage(prof, slug, scene.id, form);
     },
@@ -323,25 +435,14 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   });
   const { data: sceneModels } = useModels();
   const [sceneModel, setSceneModel] = useState(project.settings.image_model);
-  const upgradeScene = useMutation({
-    mutationFn: () => api.generateImages(prof, slug, {
-      model: "nano-banana-pro",
-      options: 1,
-      scene_ids: [scene.id],
-      force: true,
-    }),
-    onSuccess: () => { toastOk("upgrading to premium"); refresh(); },
-    onError: (e) => toastError(String(e)),
-  });
-  const generateScene = useMutation({
-    mutationFn: () => api.generateImages(prof, slug, {
-      model: sceneModel,
-      options: project.settings.image_options,
-      scene_ids: [scene.id],
-    }),
-    onSuccess: refresh,
-    onError: (e) => toastError(String(e)),
-  });
+  const [request, setRequest] = useState<ImageBatch | null>(null);
+  const active = scene.active_shot ?? null;
+  const outstanding = scene.unresolved_images?.[active ?? ""] ?? 0;
+  const completed = scene.images.filter(image => (image.meta.context?.shot_id ?? null) === active).length;
+  const missing = Math.max(0, project.settings.image_options - completed - outstanding);
+  function reviewImages(model: string, additional: boolean) {
+    setRequest({ scene_id: scene.id, active_shot: active, model, additional });
+  }
 
   useEffect(() => {
     if (!comparing) return;
@@ -354,6 +455,17 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   }, [comparing, scene.images.length]);
 
   const completedTakes = scene.clips.filter((c) => c.status === "completed").length;
+  function imageShot(index: number) {
+    return scene.images[index].meta.context?.shot_id ?? null;
+  }
+  function selectionFor(index: number) {
+    const id = imageShot(index);
+    return id === (scene.active_shot ?? null)
+      ? scene.selected_image : scene.shot_selections?.[id ?? ""] ?? null;
+  }
+  function isSelected(index: number) {
+    return selectionFor(index) === index;
+  }
   const viewingImage = viewing !== null ? scene.images[viewing] : null;
   const hasRefUrls = scene.refs.some((r) => r.url);
 
@@ -364,6 +476,9 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           <div className="row" style={{ marginBottom: 4 }}>
             <b>{scene.id}</b>
             {scene.character_id && <span className="pill">{scene.character_id}</span>}
+            {!!scene.shots?.length && (
+              <span className="pill">{scene.shots.length} {scene.shots.length === 1 ? "shot" : "shots"} · {scene.shots.find(s => s.id === scene.active_shot)?.name ?? "Scene only"}</span>
+            )}
             <span className="pill">{scene.refs.length} refs</span>
             <span className="pill">{scene.images.length} images</span>
           </div>
@@ -371,7 +486,10 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           {scene.pose && <div className="mono muted" style={{ fontSize: "0.72rem" }}>{scene.pose}</div>}
         </div>
         <div className="row">
-          <button className="ghost" onClick={() => setRefineOpen(true)}>refine</button>
+          <Link to={`/${prof}/p/${slug}/scenes/${scene.id}/takes`}>
+            Takes ({completedTakes})
+          </Link>
+          <button className="ghost" onClick={() => setRefineOpen(true)}>Shots &amp; direction</button>
           {!isFirst && <button className="ghost" onClick={() => onMove(-1)} title="move up">↑</button>}
           {!isLast && <button className="ghost" onClick={() => onMove(1)} title="move down">↓</button>}
           <button
@@ -475,21 +593,27 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
 
       <div className="row" style={{ margin: "8px 0" }}>
         <ModelPills kind="image" value={sceneModel} onChange={setSceneModel} />
-        <button
-          onClick={() => generateScene.mutate()}
-          disabled={busy || generateScene.isPending}
-          style={{ fontSize: "0.78rem" }}
-        >
-          Generate {project.settings.image_options} images
-          {" "}(~${((sceneModels?.[sceneModel]?.price ?? 0) * project.settings.image_options).toFixed(2)})
+        <button onClick={() => reviewImages(sceneModel, !missing)}
+          disabled={busy || !sceneModels?.[sceneModel]} style={{ fontSize: "0.78rem" }}>
+          {missing ? `Review ${missing} missing image${missing === 1 ? "" : "s"}` : "Request another image"}
+        </button>
+        {request && <ImageBatchDialog project={project} batch={request}
+          onClose={() => setRequest(null)} refresh={refresh} />}
+        <input ref={imgImportRef} type="file" hidden accept="image/png,image/jpeg,image/webp"
+          aria-label={`Import image for ${scene.id}`} onChange={event => {
+            const file = event.target.files?.[0];
+            if (file) importImg.mutate(file);
+            event.target.value = "";
+          }} />
+        <button className="ghost" disabled={busy || importImg.isPending}
+          onClick={() => imgImportRef.current?.click()}>
+          {importImg.isPending ? "Importing…" : "Import image"}
         </button>
         {scene.images.length > 0 && scene.images.every((img) => img.model !== "nano-banana-pro") && (
           <button className="ghost" style={{ fontSize: "0.72rem" }}
-            onClick={() => upgradeScene.mutate()}
-            disabled={busy || upgradeScene.isPending}
-            title="Regenerate with nano-banana-pro ($0.134) for highest quality"
-          >
-            ↑ premium (~$0.13)
+            onClick={() => reviewImages("nano-banana-pro", true)}
+            disabled={busy || !sceneModels?.["nano-banana-pro"]}>
+            Review premium image
           </button>
         )}
         <span className="mono muted" style={{ fontSize: "0.68rem" }}>
@@ -497,14 +621,18 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
         </span>
       </div>
 
+      {outstanding > 0 && <p role="status">
+        {outstanding} image {outstanding === 1 ? "request has" : "requests have"} no saved result for this shot.
+        Check job history before requesting more. Automatic generation counts these requests toward the image total.
+      </p>}
       {scene.images.length === 0 ? (
         <p className="muted" style={{ margin: "4px 0" }}>
-          Add reference images above, then generate.
+          {outstanding ? "You can also import an image." : "Add reference images above, then generate."}
         </p>
       ) : (() => {
         const lanes = new Map<string, { images: typeof scene.images; indices: number[] }>();
         scene.images.forEach((img, i) => {
-          const gid = img.generation_id || "initial";
+          const gid = JSON.stringify([img.generation_id, img.model, img.prompt, img.meta.context]);
           if (!lanes.has(gid)) lanes.set(gid, { images: [], indices: [] });
           lanes.get(gid)!.images.push(img);
           lanes.get(gid)!.indices.push(i);
@@ -512,10 +640,24 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
         const laneEntries = [...lanes.entries()].reverse();
         return laneEntries.map(([gid, lane]) => (
           <div key={gid} style={{ marginBottom: 8 }}>
+            {lane.images[0].meta.context?.shot_name && <strong>{lane.images[0].meta.context.shot_name}</strong>}
+            <DirectionChanges changes={lane.images[0].direction_changes} />
             {laneEntries.length > 1 && (
               <div className="mono muted" style={{ fontSize: "0.65rem", marginBottom: 4 }}>
-                {gid === "initial" ? "initial generation" : gid} · {lane.images[0].model}
+                {lane.images[0].generation_id || "initial generation"} · {lane.images[0].model}
               </div>
+            )}
+            {lane.images[0].meta.context && (
+              <details className="generation-context">
+                <summary>Generation context</summary>
+                {Object.entries(lane.images[0].meta.context.layers).map(([scope, text]) => (
+                  <div key={scope}><strong>{scope}</strong> · {text}</div>
+                ))}
+                {lane.images[0].model !== "import" && <>
+                  <label>Submitted prompt</label>
+                  <div className="prompt-preview">{lane.images[0].prompt}</div>
+                </>}
+              </details>
             )}
             <div className="gallery">
               {lane.images.map((img, j) => {
@@ -523,7 +665,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
                 return (
                   <div
                     key={j}
-                    className={`thumb${scene.selected_image === globalIdx ? " selected" : ""}${busy ? " busy" : ""}`}
+                    className={`thumb${isSelected(globalIdx) ? " selected" : ""}${busy ? " busy" : ""}`}
                     onClick={() => setViewing(globalIdx)}
                     role="button"
                     tabIndex={0}
@@ -531,7 +673,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
                   >
                     <img src={media(prof, slug, img.file)} alt={`option ${globalIdx + 1}`} loading="lazy" />
                     <div className="cap">
-                      {scene.selected_image === globalIdx ? "✓ " : ""}opt {globalIdx + 1} · {img.model}
+                      {isSelected(globalIdx) ? "✓ " : ""}opt {globalIdx + 1} · {img.model}
                       {img.enhanced_prompt && <span style={{ color: "var(--gold)", fontSize: "0.55rem" }}> ✦</span>}
                       <a
                         href={media(prof, slug, img.file)}
@@ -588,12 +730,13 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           onClose={() => setViewing(null)}
           actions={
             <>
-              <button onClick={() => { select.mutate(viewing); setViewing(null); }}>
-                {scene.selected_image === viewing ? "✓ selected" : "select this"}
+              <button disabled={busy || select.isPending || viewingImage.direction_changes?.includes("removed shot")}
+                onClick={() => { select.mutate(viewing); setViewing(null); }}>
+                {isSelected(viewing) ? "✓ selected" : "select this"}
               </button>
-              {scene.selected_image === viewing && (
+              {isSelected(viewing) && (
                 <button className="ghost" onClick={() => {
-                  api.select(prof, slug, scene.id, null).then(refresh);
+                  api.select(prof, slug, scene.id, null, imageShot(viewing), viewing).then(refresh).catch(e => { toastError(String(e)); refresh(); });
                   setViewing(null);
                 }}>
                   deselect
@@ -614,7 +757,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
               }}>
                 + clip
               </button>
-              {viewingImage.model !== "nano-banana-pro" && viewingImage.model !== "import" && (
+              {viewingImage.model !== "nano-banana-pro" && viewingImage.model !== "import" && !viewingImage.inpainted_from && !viewingImage.direction_changes?.includes("removed shot") && (
                 <button className="ghost" onClick={() => {
                   api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-pro" })
                     .then(() => { toastOk("upgrading to premium"); refresh(); setViewing(null); })
@@ -694,6 +837,324 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   );
 }
 
+type ImageBatch = { scene_id: string; active_shot: string | null; model: string; additional: boolean } | {
+  model: string; options: number; named_shots: boolean; targets: ImageTarget[]; unit_price: number;
+};
+
+function ImageBatchDialog({ project, batch, onClose, refresh }: {
+  project: Project; batch: ImageBatch; onClose: () => void; refresh: () => void;
+}) {
+  const dialog = useStudioDialog();
+  const { profile, slug } = project;
+  const quote = useQuery({
+    queryKey: ["image-batch", profile, slug, batch],
+    queryFn: () => api.imageBatchEstimate(profile, slug, batch),
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
+  });
+  const estimate = quote.data;
+  const start = useMutation({
+    mutationFn: () => api.generateAllScenes(profile, slug, { ...batch, confirmation: estimate?.confirmation }),
+    onSuccess: data => { toastOk(data.note ?? "Image generation started"); refresh(); onClose(); },
+    onError: () => { refresh(); quote.refetch(); },
+  });
+  return (
+    <dialog ref={dialog} aria-labelledby="batch-title" onCancel={event => {
+      if (start.isPending) event.preventDefault();
+      else onClose();
+    }}>
+      <h2 id="batch-title">{"scene_id" in batch ? "Review scene images" : "Review image batch"}</h2>
+      {quote.isFetching ? <p role="status">Checking the batch…</p> : quote.error ? (
+        <p role="alert">{quote.error.message}</p>
+      ) : estimate && <>
+        <p>{estimate.images} {estimate.images === 1 ? "image" : "images"} with {estimate.models.join(" or ")}.
+          Existing images and selections stay in place.</p>
+        {!estimate.images && <p>There are no missing images. Check the board for outstanding requests.</p>}
+        {estimate.rows.some(row => row.unresolved > 0) && <p role="alert">
+          Earlier image requests may still finish or incur charges. Check job history before paying for more.
+        </p>}
+        {estimate.enhancement && <p>
+          {estimate.enhancement.provider} ({estimate.enhancement.model}) will expand the base prompts before generation.
+          {estimate.enhancement.provider !== "ollama" && " Text charges are separate."}
+        </p>}
+        {estimate.rows.map((row, index) => (
+          <details key={index} open={"scene_id" in batch} style={{ marginBottom: 10, overflowWrap: "anywhere" }}>
+            <summary>{row.scene}{row.shot && ` · ${row.shot}`} · {row.images} {row.images === 1 ? "image" : "images"}</summary>
+            <p style={{ whiteSpace: "pre-wrap" }}>{row.prompt}</p>
+            {row.references.length > 0 && <p>References included — {row.references.join(", ")}</p>}
+            {row.omitted_references.length > 0 && <p>Skipped — {row.omitted_references.join(", ")}</p>}
+          </details>
+        ))}
+        {estimate.rows.some(row => row.omitted_references.length > 0) && <p>
+          The model’s reference limit excludes some files. Expand each entry to review the included references.
+        </p>}
+        <b>Estimated image cost ${estimate.cost_usd.toFixed(4)}</b>
+        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+      </>}
+      {start.error && <p role="alert">{start.error.message}</p>}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button disabled={!estimate?.images || !!quote.error || quote.isFetching || start.isPending}
+          onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Generate images"}</button>
+        <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
+}
+
+type VideoBatch = { cid: string; action: "generate" | "upgrade"; model?: string } | { pending: true } | {
+  pending: false; model: string; seconds: number; named_shots: boolean; targets: ClipTarget[]; unit_price: number;
+};
+
+function VideoBatchDialog({ project, batch, onClose, refresh }: {
+  project: Project; batch: VideoBatch; onClose: () => void; refresh: () => void;
+}) {
+  const dialog = useStudioDialog();
+  const { profile, slug } = project;
+  const single = "cid" in batch;
+  const upgrade = single && batch.action === "upgrade";
+  const quote = useQuery({
+    queryKey: ["video-batch", profile, slug, batch],
+    queryFn: () => api.videoBatchEstimate(profile, slug, batch, batch),
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
+  });
+  const estimate = quote.data;
+  const start = useMutation({
+    mutationFn: () => api.startVideoBatch(profile, slug, batch, { ...batch, confirmation: estimate?.confirmation }),
+    onSuccess: data => { toastOk(data.note ?? "Video generation started"); refresh(); onClose(); },
+    onError: () => { refresh(); quote.refetch(); },
+  });
+  return (
+    <dialog ref={dialog} aria-labelledby="video-title" onCancel={event => {
+      if (start.isPending) event.preventDefault();
+      else onClose();
+    }}>
+      <h2 id="video-title">{upgrade ? "Review clip upgrade" : single ? "Review clip" : "Review video batch"}</h2>
+      {quote.isFetching ? <p role="status">Checking the batch…</p> : quote.error ? (
+        <p role="alert">{quote.error.message}</p>
+      ) : estimate && <>
+        {!estimate.rows.length && <p>No clips are waiting for generation.</p>}
+        {estimate.rows.map(row => (
+          <div key={row.clip_id} style={{ display: "flex", gap: 12, marginBottom: 16, overflowWrap: "anywhere" }}>
+            {row.source && <img alt={`Starting image for ${row.clip_id}`}
+              src={media(profile, slug, row.source)}
+              style={{ width: 76, height: 92, objectFit: "contain", background: "#08090c", borderRadius: 6 }} />}
+            <div style={{ minWidth: 0 }}>
+              <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
+              <div>{row.seconds}s · {row.models.join(" or ")} · ${row.unit_usd.toFixed(4)}</div>
+              {row.extra_sources && <p>Only the starting image will be sent. The end image won’t be used.</p>}
+              {row.original && <p>This creates a separate version. {row.original} stays in place.</p>}
+              {row.previous_attempt && <p role="alert">The previous request may still finish or incur a charge.
+                Check job history before paying for another generation.</p>}
+              <details open={single}><summary>Motion prompt</summary>
+                <p style={{ whiteSpace: "pre-wrap" }}>{row.prompt}</p>
+              </details>
+            </div>
+          </div>
+        ))}
+        <b>Estimated video cost ${estimate.cost_usd.toFixed(4)}</b>
+        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+      </>}
+      {start.error && <p role="alert">{start.error.message}</p>}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button disabled={!estimate?.rows.length || !!quote.error || quote.isFetching || start.isPending}
+          onClick={() => start.mutate()}>{start.isPending ? "Starting…" : single ? "Generate clip" : "Generate clips"}</button>
+        <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
+}
+
+function ProductionDialog({ project, onClose, refresh }: {
+  project: Project; onClose: () => void; refresh: () => void;
+}) {
+  const dialog = useStudioDialog();
+  const { profile, slug } = project;
+  const quote = useQuery({
+    queryKey: ["production", profile, slug],
+    queryFn: () => api.productionEstimate(profile, slug),
+    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
+  });
+  const plan = quote.data;
+  const start = useMutation({
+    mutationFn: () => api.produce(profile, slug, { confirmation: plan?.confirmation }),
+    onSuccess: data => { toastOk(data.note ?? "Production started"); refresh(); onClose(); },
+    onError: () => { refresh(); quote.refetch(); },
+  });
+  const changes = plan && (plan.images || plan.clips || plan.rows.some(row => row.auto_select));
+  return (
+    <dialog ref={dialog} aria-labelledby="production-title" onCancel={event => {
+      if (start.isPending) event.preventDefault();
+      else onClose();
+    }}>
+      <h2 id="production-title">Review production</h2>
+      {quote.isFetching ? <p role="status">Checking selections and prices…</p> : quote.error ? (
+        <p role="alert">{quote.error.message}</p>
+      ) : plan && <>
+        {!changes && <p>No new requests are needed. Review existing clips and job history.</p>}
+        {plan.images > 0 && <p>{plan.images} new {plan.images === 1 ? "image" : "images"} with {plan.image.models.join(" or ")}
+          {" "}at ${plan.image.unit_usd.toFixed(4)} each.</p>}
+        {plan.images > 0 && plan.image.enhancement && <p>
+          {plan.image.enhancement.provider} ({plan.image.enhancement.model}) will expand the base prompts.
+          {plan.image.enhancement.provider !== "ollama" && " Text charges are separate."}
+        </p>}
+        {plan.clips > 0 && <p>{plan.clips} new {plan.clips === 1 ? "clip" : "clips"} of {plan.seconds} seconds
+          {" "}with {plan.video.models.join(" or ")} at ${plan.video.unit_usd.toFixed(4)} each.</p>}
+        {plan.rows.map(row => {
+          const image = plan.image.rows.find(item => item.scene === row.scene_id);
+          return <div key={row.scene_id} style={{ display: "flex", gap: 12, marginBottom: 16, overflowWrap: "anywhere" }}>
+            {row.source && <img alt={`Starting image for ${row.scene_id}`} src={media(profile, slug, row.source)}
+              style={{ width: 76, height: 92, objectFit: "contain", background: "#08090c", borderRadius: 6 }} />}
+            <div style={{ minWidth: 0 }}>
+              <b>{[row.scene_id, row.shot].filter(Boolean).join(" · ")}</b>
+              {row.unresolved > 0 && <p>{row.unresolved} outstanding image {row.unresolved === 1 ? "request" : "requests"}.
+                Check job history for results and charges.</p>}
+              {!row.source && !row.auto_select ? <div>Skip this shot until an image is available.</div> : <>
+                <div>{!row.source ? "Select the first new image" : row.auto_select ? "Select the first existing image" : "Keep the selected image"}</div>
+                <div>{row.generate ? "Generate a clip" : "Skip video generation. A clip or draft already exists."}</div>
+              </>}
+              {image && <details>
+                <summary>{image.images} new {image.images === 1 ? "image" : "images"} · base prompt</summary>
+                <p style={{ whiteSpace: "pre-wrap" }}>{image.prompt}</p>
+                {!!image.references.length && <p>References included — {image.references.join(", ")}</p>}
+                {!!image.omitted_references.length && <p>Skipped — {image.omitted_references.join(", ")}</p>}
+              </details>}
+              {row.generate && <details><summary>Motion prompt</summary>
+                <p style={{ whiteSpace: "pre-wrap" }}>{row.prompt}</p>
+              </details>}
+            </div>
+          </div>;
+        })}
+        <b>Estimated media cost ${plan.cost_usd.toFixed(4)}</b>
+        {plan.image.budget_usd > 0 && <p>Already spent ${plan.image.spent_usd.toFixed(4)} of ${plan.image.budget_usd.toFixed(2)}</p>}
+      </>}
+      {start.error && <p role="alert">{start.error.message}</p>}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button disabled={!changes || !!quote.error || quote.isFetching || start.isPending}
+          onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Start production"}</button>
+        <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
+}
+
+function DirectorDialog({ project, character, onClose, refresh }: {
+  project: Project; character?: string; onClose: () => void; refresh: () => void;
+}) {
+  const dialog = useStudioDialog();
+  const [count, setCount] = useState(8);
+  const { profile, slug, settings } = project;
+  const plan = {
+    num_scenes: count, seconds: 5, image_model: settings.image_model,
+    video_model: settings.video_model, character_id: character || undefined,
+  };
+  const quote = useQuery({
+    queryKey: ["director-estimate", profile, slug, plan, project.concept, settings.image_options],
+    queryFn: () => api.directorEstimate(profile, slug, plan),
+    retry: false,
+  });
+  const estimate = quote.data;
+  const start = useMutation({
+    mutationFn: () => api.direct(profile, slug, { ...plan, confirmation: estimate?.confirmation }),
+    onSuccess: () => { toastOk("Director started"); refresh(); onClose(); },
+    onError: () => { refresh(); quote.refetch(); },
+  });
+  return (
+    <dialog ref={dialog} aria-labelledby="director-title" onCancel={event => {
+      if (start.isPending) event.preventDefault();
+      else onClose();
+    }}>
+      <h2 id="director-title">Review AI Director</h2>
+      <label htmlFor="director-count">Scenes</label>
+      <select id="director-count" value={count} disabled={start.isPending}
+        onChange={event => { start.reset(); setCount(Number(event.target.value)); }}>
+        {Array.from({ length: 20 }, (_, i) => <option key={i + 1}>{i + 1}</option>)}
+      </select>
+      {quote.isFetching ? <p role="status">Checking estimate…</p> : quote.error ? (
+        <p role="alert">{quote.error.message}</p>
+      ) : estimate && <>
+        <details>
+          <summary>Brief and direction sent to the planner</summary>
+          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{estimate.brief}</p>
+          {estimate.style && <p>Visual style — {estimate.style}</p>}
+          {estimate.character && <p>Character — {estimate.character}</p>}
+        </details>
+        {estimate.references.length > 0 && <p style={{ overflowWrap: "anywhere" }}>
+          Each image request includes {estimate.references.length} reference{estimate.references.length === 1 ? "" : "s"}
+          {" "}({estimate.references.join(", ")}).
+        </p>}
+        {estimate.omitted_references.length > 0 && <p style={{ overflowWrap: "anywhere" }}>
+          The selected model will skip {estimate.omitted_references.join(", ")} because of its reference limit.
+        </p>}
+        <p>Generate up to {estimate.images} images with {estimate.image.models.join(" or ")}.
+          Use the first image in each scene for up to {estimate.clips} clips of {estimate.seconds} seconds
+          each with {estimate.video.models.join(" or ")}.</p>
+        <b>Estimated media cost ${estimate.cost_usd.toFixed(4)}</b>
+        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        <p className="muted">Includes the higher price when a fallback is available.
+          {estimate.text_provider === "ollama" ? (
+            <> Planning runs on the Studio server with Ollama ({estimate.planner}). Media providers may still receive prompts and charge for generation.</>
+          ) : (
+            <> Planning via {estimate.text_provider === "openrouter" ? "OpenRouter" : "Together AI"} with {estimate.planner} (up to two requests){estimate.auto_enhance ? " and prompt enhancement" : ""} may incur additional charges.</>
+          )} Actual provider prices may vary.</p>
+      </>}
+      {start.error && <p role="alert">{start.error.message}</p>}
+      <div className="row">
+        <button disabled={!estimate || !!quote.error || quote.isFetching || start.isPending}
+          onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Plan and generate"}</button>
+        <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
+}
+
+function DuplicateDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const dialog = useStudioDialog();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [includeMedia, setIncludeMedia] = useState(false);
+  const duplicate = useMutation({
+    mutationFn: (name: string) => api.duplicateProject(project.profile, project.slug, {
+      name, include_media: includeMedia,
+    }),
+    onSuccess: (copy) => {
+      for (const key of ["dashboard", "profiles", "projects", "stats"]) {
+        client.invalidateQueries({ queryKey: [key] });
+      }
+      onClose();
+      navigate(`/${copy.profile}/p/${copy.slug}`);
+    },
+  });
+  return (
+    <dialog ref={dialog} aria-labelledby="copy-title" onCancel={event => {
+      if (duplicate.isPending) event.preventDefault();
+      else onClose();
+    }}>
+      <form onSubmit={event => {
+        event.preventDefault();
+        duplicate.mutate(String(new FormData(event.currentTarget).get("name")).trim());
+      }}>
+        <h2 id="copy-title">Duplicate project</h2>
+        <label htmlFor="copy-name">Project name</label>
+        <input id="copy-name" name="name" autoFocus required maxLength={100} style={{ width: "100%" }}
+          defaultValue={`${project.name.slice(0, 95)} copy`} />
+        <p>Copy scenes, shots, direction and project references. Shared profile resources stay linked.</p>
+        <label>
+          <input type="checkbox" checked={includeMedia} onChange={e => setIncludeMedia(e.target.checked)} />
+          {" "}Include takes, audio and sequence edits
+        </label>
+        <p className="muted">
+          {includeMedia ? "This uses additional storage. Render the copy to export it." : "The copy starts without generated media."}
+          {" "}Jobs and previous spending stay with the original.
+        </p>
+        {duplicate.error && <p role="alert">{duplicate.error.message}</p>}
+        <div className="row">
+          <button disabled={duplicate.isPending}>{duplicate.isPending ? "Copying…" : "Create copy"}</button>
+          <button type="button" className="ghost" disabled={duplicate.isPending} onClick={onClose}>Cancel</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
 export default function ProjectBoard() {
   const { prof = "", slug = "" } = useParams();
   const isDemo = useIsDemo();
@@ -703,7 +1164,26 @@ export default function ProjectBoard() {
   const [imageModel, setImageModel] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const [addingScene, setAddingScene] = useState(false);
-  const [activeTab, setActiveTab] = useState<"scenes" | "clips" | "sequence">("scenes");
+  const [savingScene, setSavingScene] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab");
+  const activeTab = tab === "clips" || tab === "sequence" ? tab : "scenes";
+  const setActiveTab = (next: string) => {
+    const query = new URLSearchParams(params);
+    if (next === "scenes") query.delete("tab");
+    else query.set("tab", next);
+    setParams(query, { replace: true });
+  };
+  const footageInput = useRef<HTMLInputElement>(null);
+  const importFootage = useMutation({
+    mutationFn: (file: File) => api.importFootage(prof, slug, file),
+    onSuccess: async () => {
+      await refresh();
+      setActiveTab("sequence");
+      toastOk("Footage added to the end of the sequence");
+    },
+    onError: error => toastError(String(error)),
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sceneCharacter, setSceneCharacter] = useState("");
   const [promptLibOpen, setPromptLibOpen] = useState(false);
@@ -716,11 +1196,12 @@ export default function ProjectBoard() {
   const [consistencyScore, setConsistencyScore] = useState<{score: number; outliers: {scene_id: string; similarity: number}[]} | null>(null);
   const [scoringBusy, setScoringBusy] = useState(false);
   const [brainstormResults, setBrainstormResults] = useState<string[] | null>(null);
+  const [planScene, setPlanScene] = useState("");
+  const [planCount, setPlanCount] = useState(3);
   const [shotListResults, setShotListResults] = useState<ShotListItem[] | null>(null);
   const [clipCount, setClipCount] = useState(2);
   const [creatingClip, setCreatingClip] = useState(false);
   const [clipStartImage, setClipStartImage] = useState("");
-  const [clipEndImage, setClipEndImage] = useState("");
   const [clipPrompt, setClipPrompt] = useState("");
   const [clipModel, setClipModel] = useState("");
   const [clipSeconds, setClipSeconds] = useState(5);
@@ -728,34 +1209,8 @@ export default function ProjectBoard() {
   const { data: models } = useModels();
   const { data: shotTypes } = useQuery({ queryKey: ["shot-types"], queryFn: api.shotTypes, staleTime: Infinity });
 
-  const generateAll = useMutation({
-    mutationFn: () =>
-      api.generateImages(prof, slug, {
-        model: imageModel ?? project?.settings.image_model,
-        options: project?.settings.image_options,
-      }),
-    onSuccess: refresh,
-    onError: (e) => toastError(String(e)),
-  });
-  const batchScenes = useMutation({
-    mutationFn: () => {
-      const model = imageModel ?? project?.settings.image_model ?? "";
-      const price = models?.[model]?.price ?? 0;
-      const needed = (project?.scenes ?? []).reduce((sum, s) =>
-        sum + Math.max(0, (project?.settings.image_options ?? 1) - s.images.length), 0);
-      const est = needed * price;
-      if (!window.confirm(
-        `Generate images for ${needed > 0 ? `${(project?.scenes ?? []).filter(s => s.images.length < (project?.settings.image_options ?? 1)).length} scenes` : "0 scenes"}. ` +
-        `Estimated cost: $${est.toFixed(2)}. Continue?`
-      )) throw new Error("cancelled");
-      return api.generateAllScenes(prof, slug, {
-        model,
-        options: project?.settings.image_options,
-      });
-    },
-    onSuccess: () => { toastOk("batch generation started"); refresh(); },
-    onError: (e) => { if (String(e) !== "Error: cancelled") toastError(String(e)); },
-  });
+  const [videoBatch, setVideoBatch] = useState<VideoBatch | null>(null);
+  const [imageBatch, setImageBatch] = useState<ImageBatch | null>(null);
   const addRef = useMutation({
     mutationFn: (form: FormData) => api.addProjectRef(prof, slug, form),
     onSuccess: () => { toastOk("reference added"); refresh(); },
@@ -783,26 +1238,26 @@ export default function ProjectBoard() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["stats", prof] });
       queryClient.invalidateQueries({ queryKey: ["projects", prof] });
-      navigate(`/${prof}`);
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      navigate(prof.startsWith("_personal-") ? "/app" : `/${prof}`);
     },
     onError: (e) => toastError(String(e)),
   });
-  const duplicateProject = useMutation({
-    mutationFn: () => {
-      const name = prompt("Name for the copy?", `${project?.name ?? ""} copy`);
-      if (!name) throw new Error("cancelled");
-      return api.duplicateProject(prof, slug, { name });
-    },
-    onSuccess: (p: Project) => navigate(`/${prof}/p/${p.slug}`),
-    onError: (e) => { if (String(e) !== "Error: cancelled") toastError(String(e)); },
-  });
+  const [producing, setProducing] = useState(false);
+  const [directing, setDirecting] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
   const saveAsTemplate = useMutation({
     mutationFn: () => {
-      const name = prompt("Template name?", project?.name ?? "");
+      const audience = prof.startsWith("_personal-") ? "Only you can use this template." : "Everyone with access to this profile can use this template.";
+      const name = prompt(`${audience} Save the brief, style, aspect ratio, scenes, shots and direction. New shots start unlocked. Media, notes and jobs stay here.\n\nTemplate name`, project?.name ?? "");
       if (!name) throw new Error("cancelled");
       return api.saveAsTemplate(prof, slug, name);
     },
-    onSuccess: (r) => toastOk(`saved template "${r.name}" (${r.scenes} scenes)`),
+    onSuccess: (r) => {
+      queryClient.invalidateQueries({ queryKey: ["templates", prof] });
+      queryClient.invalidateQueries({ queryKey: ["personal-templates"] });
+      toastOk(`Saved template "${r.name}" (${r.scenes} scenes)`);
+    },
     onError: (e) => { if (String(e) !== "Error: cancelled") toastError(String(e)); },
   });
   const brainstorm = useMutation({
@@ -817,17 +1272,25 @@ export default function ProjectBoard() {
     onError: (e) => toastError(String(e)),
   });
   const shotList = useMutation({
-    mutationFn: () => api.generateShotList(prof, slug, { num_scenes: 8 }),
+    mutationFn: () => api.generateShotList(prof, slug, {
+      scene_id: planScene || undefined, num_scenes: planCount,
+      character_id: planScene ? undefined : defaultChar || undefined,
+    }),
+    retry: false,
     onSuccess: (data) => setShotListResults(data.shots),
     onError: (e) => toastError(String(e)),
   });
   const applyShotList = useMutation({
     mutationFn: (shots: ShotListItem[]) =>
       api.applyShotList(prof, slug, {
-        shots,
-        character_id: defaultChar || undefined,
+        shots, revision: shotList.data?.revision, scene_id: planScene || undefined,
+        character_id: planScene ? undefined : defaultChar || undefined,
       }),
-    onSuccess: () => { setShotListResults(null); toastOk("scenes added from shot list"); refresh(); },
+    onSuccess: async () => {
+      await refresh();
+      setShotListResults(null);
+      toastOk(planScene ? "Shots added to " + planScene : "Scenes added from shot list");
+    },
     onError: (e) => toastError(String(e)),
   });
   const selectAll = useMutation({
@@ -862,7 +1325,7 @@ export default function ProjectBoard() {
         </div>
         <p className="muted">
           {dp.concept} · <span className="mono">{dp.style.anchor}</span>
-          · <span className="mono">${dp.spent_usd.toFixed(2)} GPU spend</span>
+          · <span className="mono">${dp.spent_usd.toFixed(2)} estimated cost</span>
         </p>
 
         <div className="row">
@@ -929,30 +1392,69 @@ export default function ProjectBoard() {
   }
 
   const proj = project!;
-  const busy = proj.job?.status === "running";
+  const busy = proj.job?.status === "running" || importFootage.isPending;
   const keptCount = proj.scenes.flatMap((s) => s.clips).filter((c) => c.kept).length;
   const allClipsReady = proj.scenes.length > 0 &&
     proj.scenes.every((s) => s.clips.some((c) => c.status === "completed"));
-  const allChars = proj.profile_characters;
+  const allChars = [...proj.characters, ...proj.profile_characters];
   const defaultChar = allChars.find((c) => c.main)?.id ?? allChars[0]?.id ?? "";
   const selectedCount = proj.scenes.filter((s) => s.selected_image !== null).length;
   const unselectedWithImages = proj.scenes.filter((s) => s.selected_image === null && s.images.length > 0).length;
   const imgModelKey = imageModel ?? proj.settings.image_model;
-  const imgPrice = models?.[imgModelKey]?.price ?? 0;
-  const imagesNeeded = proj.scenes.reduce((sum, s) =>
-    sum + Math.max(0, proj.settings.image_options - s.images.length), 0);
-  const imgCost = imagesNeeded * imgPrice;
-  const vidPrice = models?.[proj.settings.video_model]?.price ?? 0;
+  const imgPrice = models?.[imgModelKey]?.estimates[5] ?? 0;
+  const activeTargets = missingImages(proj, false);
+  const shotTargets = missingImages(proj, true);
+  const hasShots = proj.scenes.some(s => s.shots?.length);
+  function batchButton(named: boolean, targets: ImageTarget[]) {
+    if (!targets.length) return null;
+    const count = targets.reduce((sum, target) => sum + target[2], 0);
+    const estimate = (count * imgPrice).toFixed(2);
+    const label = named ? "Fill missing shot images" : hasShots ? "Fill active shots" : "Generate all scenes";
+    return (
+      <button disabled={busy || !models?.[imgModelKey]}
+        onClick={() => setImageBatch({
+          model: imgModelKey, options: proj.settings.image_options,
+          named_shots: named, targets, unit_price: imgPrice,
+        })}>
+        {label} · {count} (~${estimate})
+      </button>
+    );
+  }
+  const vidPrice = models?.[proj.settings.video_model]?.estimates[5] ?? 0;
+  function videoBatchButton(named: boolean, targets: ClipTarget[] = []) {
+    if (!targets.length) return null;
+    const estimate = (targets.length * vidPrice).toFixed(2);
+    const label = named ? "Generate selected shots" : hasShots ? "Generate active selections" : "Generate scene clips";
+    const model = proj.settings.video_model;
+    return (
+      <button disabled={busy || !models?.[model]}
+        onClick={() => setVideoBatch({
+          pending: false, model, seconds: 5, named_shots: named, targets, unit_price: vidPrice,
+        })}>
+        {label} · {targets.length} (~${estimate})
+      </button>
+    );
+  }
+  const clipRates = models?.[clipModel || proj.settings.video_model]?.estimates;
+  const pending = proj.clips.filter(c => c.status === "pending" && !c.meta.attempt);
+  const ratesFor = (model: string) => models?.[model || proj.settings.video_model]?.estimates;
+  const pendingRates = pending.map(c => ratesFor(c.model)?.[c.seconds]);
+  const pendingTotal = pendingRates.every(rate => rate !== undefined)
+    ? pendingRates.reduce((sum, rate) => sum + rate, 0) : undefined;
   const takesCost = selectedCount * clipCount * vidPrice;
 
   return (
     <>
       <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
         <h1>{proj.name}</h1>
+        {profileDoc?.owned === false && <span className="pill">
+          {profileDoc.can_generate ? "Shared · Provider use allowed" : "Shared · Editing and export only"}
+        </span>}
         <div className="row">
           <button className="ghost" onClick={() => setSettingsOpen(true)}>settings</button>
           <button className="ghost" onClick={() => saveAsTemplate.mutate()}>save as template</button>
-          <button className="ghost" onClick={() => duplicateProject.mutate()}>duplicate</button>
+          <button className="ghost" disabled={busy || isDemo} onClick={() => setDuplicating(true)}>duplicate</button>
+          {duplicating && <DuplicateDialog project={proj} onClose={() => setDuplicating(false)} />}
           <button className="ghost" onClick={() => api.backupProject(prof, slug).then(() => toastOk("Backup downloaded")).catch(e => toastError(String(e)))}>backup zip</button>
           <button
             className="ghost"
@@ -967,8 +1469,9 @@ export default function ProjectBoard() {
         </div>
       </div>
       <p className="muted">
-        {proj.concept} · <span className="mono">{proj.style.anchor}</span>
-        {" · "}<span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(2)} spent{proj.budget_usd > 0 ? ` / $${proj.budget_usd.toFixed(0)} budget` : ""}</span>
+        {proj.concept && <>{proj.concept} · </>}
+        {proj.style.anchor && <span className="mono">{proj.style.anchor} · </span>}
+        <span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(2)} estimated{proj.budget_usd > 0 ? ` / $${proj.budget_usd.toFixed(2)} budget` : ""}</span>
         {consistencyScore && (() => {
           const s = consistencyScore.score;
           const color = s > 0.8 ? "var(--green, #4a4)" : s > 0.6 ? "var(--gold, #daa520)" : "var(--danger, #c44)";
@@ -1008,14 +1511,17 @@ export default function ProjectBoard() {
           </button>
         )}
       </div>
-      <JobBanner job={proj.job} onRetry={() => generateAll.mutate()} />
+      <JobBanner job={proj.job} />
 
       {profileDoc && !profileDoc.has_keys && (
         <div className="card" style={{ borderColor: "var(--danger)", padding: "12px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div>
-            <b style={{ color: "var(--danger)" }}>API key required</b>
+            <b style={{ color: "var(--danger)" }}>
+              {profileDoc.text_provider === "ollama" ? "Local model unavailable" :
+                profileDoc.text_provider === "openrouter" ? "OpenRouter key missing" : "Together AI key missing"}
+            </b>
             <p className="muted" style={{ margin: "4px 0 0", fontSize: "0.82rem" }}>
-              Add a Together AI key in Settings before generating images or clips.
+              Check your text provider in Settings to use AI Director and prompt enhancement.
             </p>
           </div>
           <Link to={`/${prof}/settings`} style={{ flexShrink: 0 }}>
@@ -1024,9 +1530,9 @@ export default function ProjectBoard() {
         </div>
       )}
 
-      {proj.concept && proj.scenes.length === 0 && (
+      {proj.concept && proj.scenes.length === 0 && proj.clips.every(clip => clip.meta?.imported) && (
         <div style={{
-          display: "flex", alignItems: "center", gap: 10,
+          display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10,
           padding: "10px 14px", borderRadius: 8,
           background: "var(--bg-raised, #2a2520)",
           border: "1px solid var(--gold-dim, #665c3a)",
@@ -1035,30 +1541,15 @@ export default function ProjectBoard() {
           <button
             style={{ fontWeight: 600, fontSize: "0.9rem" }}
             disabled={busy}
-            onClick={() => {
-              const numScenes = 8;
-              const opts = proj.settings.image_options;
-              const estImgCost = numScenes * opts * (models?.[proj.settings.image_model]?.price ?? 0);
-              const estVidCost = numScenes * (models?.[proj.settings.video_model]?.price ?? 0);
-              const estTotal = estImgCost + estVidCost;
-              if (!window.confirm(
-                `AI Director will:\n` +
-                `  - Plan ${numScenes} scenes from your concept\n` +
-                `  - Generate ${numScenes * opts} image(s)\n` +
-                `  - Auto-select and generate ${numScenes} clip(s)\n\n` +
-                `Estimated cost: ~$${estTotal.toFixed(2)}\n\nContinue?`
-              )) return;
-              api.direct(prof, slug, {
-                num_scenes: numScenes,
-                image_model: proj.settings.image_model,
-                video_model: proj.settings.video_model,
-                seconds: 5,
-                character_id: defaultChar || undefined,
-              }).then(() => { toastOk("director started"); refresh(); })
-                .catch((e) => toastError(String(e)));
-            }}
+            onClick={() => setDirecting(true)}
           >
-            Direct
+            AI Director
+          </button>
+          {directing && <DirectorDialog project={proj} character={defaultChar}
+            refresh={refresh} onClose={() => setDirecting(false)} />}
+          <button className="ghost" disabled={busy || addScene.isPending}
+            onClick={() => addScene.mutate({ description: proj.concept })}>
+            Use brief as first scene
           </button>
           <span className="mono muted" style={{ fontSize: "0.72rem" }}>
             AI plans scenes, generates images &amp; clips from your concept
@@ -1066,56 +1557,11 @@ export default function ProjectBoard() {
         </div>
       )}
 
-      {proj.scenes.length > 0 && (() => {
-        const imgNeeded = proj.scenes.reduce((sum, s) =>
-          sum + Math.max(0, proj.settings.image_options - s.images.length), 0);
-        const completedSources = new Set(
-          proj.clips.filter((c) => c.status === "completed").flatMap((c) => c.source_images)
-        );
-        const clipsNeeded = proj.scenes.filter((s) => {
-          const selImg = s.selected_image !== null ? s.images[s.selected_image!]?.file : s.images[0]?.file;
-          return selImg ? !completedSources.has(selImg) : imgNeeded > 0;
-        }).length;
-        const estImgCost = imgNeeded * (models?.[proj.settings.image_model]?.price ?? 0);
-        const estVidCost = clipsNeeded * (models?.[proj.settings.video_model]?.price ?? 0);
-        const estTotal = estImgCost + estVidCost;
-        return (
-          <div style={{
-            display: "flex", alignItems: "center", gap: 10,
-            padding: "10px 14px", borderRadius: 8,
-            background: "var(--bg-raised, #2a2520)",
-            border: "1px solid var(--gold-dim, #665c3a)",
-            marginBottom: 12,
-          }}>
-            <button
-              style={{ fontWeight: 600, fontSize: "0.9rem" }}
-              disabled={busy}
-              onClick={() => {
-                if (!window.confirm(
-                  `Produce full pipeline:\n` +
-                  `  - Generate ${imgNeeded} image(s)\n` +
-                  `  - Auto-select unselected scenes\n` +
-                  `  - Generate ~${clipsNeeded} clip(s)\n\n` +
-                  `Estimated cost: ~$${estTotal.toFixed(2)}\n\nContinue?`
-                )) return;
-                api.produce(prof, slug, {
-                  image_model: proj.settings.image_model,
-                  video_model: proj.settings.video_model,
-                  seconds: 5,
-                }).then(() => { toastOk("produce started"); refresh(); })
-                  .catch((e) => toastError(String(e)));
-              }}
-            >
-              Produce (~${estTotal.toFixed(2)})
-            </button>
-            <span className="mono muted" style={{ fontSize: "0.72rem" }}>
-              {imgNeeded > 0 ? `${imgNeeded} images` : "images done"}
-              {" + "}
-              {clipsNeeded > 0 ? `${clipsNeeded} clips` : "clips done"}
-            </span>
-          </div>
-        );
-      })()}
+      {proj.scenes.length > 0 && <div className="row" style={{ marginBottom: 12 }}>
+        <button disabled={busy} onClick={() => setProducing(true)}>Review production</button>
+        <span className="muted">Fill missing images and create clips for active shots.</span>
+        {producing && <ProductionDialog project={proj} onClose={() => setProducing(false)} refresh={refresh} />}
+      </div>}
 
       {(proj.notes || null) && (
         <div className="mono muted" style={{ fontSize: "0.75rem", margin: "6px 0", whiteSpace: "pre-wrap" }}>
@@ -1144,7 +1590,7 @@ export default function ProjectBoard() {
         />
       )}
 
-      <div className="tab-bar">
+      <div className="tab-bar" style={{ flexWrap: "wrap" }}>
         <button
           className={activeTab === "scenes" ? "active" : ""}
           onClick={() => setActiveTab("scenes")}
@@ -1163,6 +1609,20 @@ export default function ProjectBoard() {
         >
           Sequence ({proj.sequence.length})
         </button>
+        <input type="file" hidden aria-label="Import footage file" ref={footageInput}
+          accept="video/mp4,video/quicktime,.mp4,.mov" disabled={busy}
+          onChange={event => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (!file) return;
+            if (file.size > 200 * 1024 * 1024) return toastError("Choose a video up to 200 MB.");
+            importFootage.mutate(file);
+          }} />
+        <button style={{ marginLeft: "auto" }} disabled={busy}
+          title="Append an MP4 or MOV to the sequence (up to 200 MB)"
+          onClick={() => footageInput.current?.click()}>
+          {importFootage.isPending ? "Processing footage…" : "+ Import footage"}
+        </button>
       </div>
 
       {activeTab === "scenes" && <>
@@ -1174,19 +1634,11 @@ export default function ProjectBoard() {
             {brainstorm.isPending ? "thinking…" : "brainstorm"}
           </button>
         )}
-        {proj.concept && (
-          <button className="ghost" onClick={() => shotList.mutate()} disabled={busy || shotList.isPending}>
-            {shotList.isPending ? "generating…" : "shot list"}
-          </button>
-        )}
-        {imagesNeeded > 0 && (
-          <button
-            onClick={() => batchScenes.mutate()}
-            disabled={busy || batchScenes.isPending}
-          >
-            Generate all scenes (~${imgCost.toFixed(2)})
-          </button>
-        )}
+
+        {batchButton(false, activeTargets)}
+        {batchButton(true, shotTargets)}
+        {imageBatch && <ImageBatchDialog project={proj} batch={imageBatch}
+          onClose={() => setImageBatch(null)} refresh={refresh} />}
         <button className="ghost" onClick={() => setPromptLibOpen(!promptLibOpen)}>
           {promptLibOpen ? "close prompts" : "prompt library"}
         </button>
@@ -1235,13 +1687,49 @@ export default function ProjectBoard() {
         </div>
       )}
 
+      {(proj.concept || proj.scenes.length > 0) && (
+        <div className="card">
+          <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+            <label>Plan shots for{" "}
+              <select aria-label="Shot destination" style={{ maxWidth: "min(320px, 65vw)" }}
+                value={planScene} disabled={shotList.isPending || !!shotListResults}
+                onChange={e => setPlanScene(e.target.value)}>
+                <option value="" disabled={!proj.concept}>New scenes</option>
+                {proj.scenes.map(scene => (
+                  <option key={scene.id} value={scene.id}>{scene.id} · {scene.description.slice(0, 50)}</option>
+                ))}
+              </select>
+            </label>
+            <label>Shots{" "}
+              <select aria-label="Number of shots" value={planCount}
+                disabled={shotList.isPending || !!shotListResults}
+                onChange={e => setPlanCount(Number(e.target.value))}>
+                {Array.from({ length: 20 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+              </select>
+            </label>
+            <button className="ghost" onClick={() => shotList.mutate()}
+              disabled={busy || shotList.isPending || !!shotListResults ||
+                (planScene ? !proj.scenes.some(s => s.id === planScene) : !proj.concept)}>
+              {shotList.isPending ? "Planning…" : "Plan shots"}
+            </button>
+          </div>
+          <div className="muted" style={{ marginTop: 6 }}>
+            {profileDoc?.text_provider === "ollama" ? "Uses your local model." :
+              "Your text provider may charge for up to two requests."} Review the plan before adding shots. No images or clips are generated.
+          </div>
+        </div>
+      )}
+
       {shotListResults && (
         <div className="card">
           <div className="row" style={{ justifyContent: "space-between" }}>
             <b>Shot list ({shotListResults.length} shots)</b>
-            <button className="ghost" onClick={() => setShotListResults(null)}>dismiss</button>
+            <button className="ghost" disabled={applyShotList.isPending} onClick={() => setShotListResults(null)}>dismiss</button>
           </div>
-          <p className="muted">Review, edit, reorder, or remove shots. Click "apply" to create scenes.</p>
+          <p className="muted">{planScene
+            ? `Add these shots to ${planScene} with its shared direction. Existing selections stay in place.`
+            : "Each shot creates a new scene with its own framing and shot type."}</p>
+          <fieldset disabled={applyShotList.isPending} style={{ border: 0, padding: 0, minWidth: 0 }}>
           {shotListResults.map((shot, i) => (
             <div key={i} className="card" style={{ marginBottom: 8, padding: "8px 12px" }}>
               <div className="row" style={{ justifyContent: "space-between", marginBottom: 4 }}>
@@ -1279,6 +1767,7 @@ export default function ProjectBoard() {
                 </button>
               </div>
               <input
+                aria-label={`Shot ${i + 1} description`}
                 value={shot.description}
                 onChange={(e) => {
                   const next = [...shotListResults];
@@ -1290,6 +1779,7 @@ export default function ProjectBoard() {
               />
               <div className="row" style={{ gap: 8 }}>
                 <input
+                  aria-label={`Shot ${i + 1} composition`}
                   value={shot.composition}
                   onChange={(e) => {
                     const next = [...shotListResults];
@@ -1300,6 +1790,7 @@ export default function ProjectBoard() {
                   placeholder="Composition"
                 />
                 <select
+                  aria-label={`Shot ${i + 1} type`}
                   value={shot.shot_type}
                   onChange={(e) => {
                     const next = [...shotListResults];
@@ -1317,13 +1808,14 @@ export default function ProjectBoard() {
           ))}
           <div className="row" style={{ marginTop: 10 }}>
             <button
-              onClick={() => applyShotList.mutate(shotListResults.filter((s) => s.description.trim()))}
-              disabled={applyShotList.isPending}
+              onClick={() => applyShotList.mutate(shotListResults)}
+              disabled={busy || !shotListResults.length || shotListResults.some(s => !s.description.trim())}
             >
-              apply {shotListResults.filter((s) => s.description.trim()).length} shots
+              {planScene ? "Add shots to " + planScene : "Create scenes"}
             </button>
             <button className="ghost" onClick={() => setShotListResults(null)}>cancel</button>
           </div>
+          </fieldset>
         </div>
       )}
 
@@ -1338,17 +1830,21 @@ export default function ProjectBoard() {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               const description = String(data.get("description") ?? "").trim();
-              if (!description) return;
+              if (!description || busy || savingScene) return;
               const files = (e.currentTarget.querySelector('input[type="file"]') as HTMLInputElement)?.files;
               const checked = e.currentTarget.querySelectorAll<HTMLInputElement>('input[name="existing_ref"]:checked');
+              setSavingScene(true);
+              let created = false;
               try {
                 const scene = await api.addScene(prof, slug, {
                   description,
                   pose: String(data.get("pose") ?? "") || undefined,
                   character_id: sceneCharacter || undefined,
                 }) as { id: string };
+                created = true;
                 if (files?.length) {
                   const refForm = new FormData();
+                  refForm.set("role", String(data.get("reference_role") ?? "other"));
                   for (const f of files) refForm.append("files", f);
                   await api.addSceneRefsBulk(prof, slug, scene.id, refForm);
                 }
@@ -1361,25 +1857,37 @@ export default function ProjectBoard() {
                   refForm.set("file", blob, cb.value.split("/").pop() || "ref.png");
                   await api.addSceneRef(prof, slug, scene.id, refForm);
                 }
-                setAddingScene(false);
-                refresh();
               } catch (err) {
-                toastError(String(err));
+                toastError(created ? "Scene saved. Check its references before adding more. " + String(err) : String(err));
+              } finally {
+                if (created) {
+                  setAddingScene(false);
+                  await refresh();
+                }
+                setSavingScene(false);
               }
             }}
           >
             <label>Scene description</label>
             <input name="description" required style={{ width: "100%" }}
-                   placeholder="what is this scene? e.g. standing in a sunlit cafe, full outfit visible" />
+                   placeholder="A train crosses a bridge at sunrise" />
             <label>Pose / framing (optional)</label>
             <input name="pose" style={{ width: "100%" }}
-                   placeholder="e.g. standing, facing camera, head to toe" />
+                   placeholder="Wide shot from the riverbank" />
             {allChars.length > 0 && (
               <>
                 <label>Character</label>
                 <CharacterPicker characters={allChars} value={sceneCharacter} onChange={setSceneCharacter} />
               </>
             )}
+            <label htmlFor="reference-role">Reference type</label>
+            <select id="reference-role" name="reference_role">
+              <option value="other">General</option>
+              <option value="style">Style</option>
+              <option value="background">Background</option>
+              <option value="prop">Prop</option>
+              <option value="garment">Garment</option>
+            </select>
             <label>Upload new reference images</label>
             <input type="file" accept="image/*" multiple className="mono" style={{ width: "100%" }} />
 
@@ -1402,8 +1910,9 @@ export default function ProjectBoard() {
               </>
             )}
             <div className="row" style={{ marginTop: 10 }}>
-              <button type="submit" disabled={addScene.isPending}>add scene</button>
-              <button type="button" className="ghost" onClick={() => setAddingScene(false)}>cancel</button>
+              <button type="submit" disabled={busy || savingScene}>{savingScene ? "Saving…" : "add scene"}</button>
+              {busy && <span className="muted">You can save this scene when the current job finishes.</span>}
+              <button type="button" className="ghost" disabled={savingScene} onClick={() => setAddingScene(false)}>cancel</button>
             </div>
           </form>
         );
@@ -1447,7 +1956,7 @@ export default function ProjectBoard() {
       {proj.scenes.length === 0 && (
         <EmptyState
           title="Add your first scene"
-          description="Each scene is a visual moment. Add reference images (garment photos, props), write a description, and generate AI images."
+          description="Describe a scene, add optional visual references and generate your first takes."
           action="+ scene"
           onAction={() => setAddingScene(true)}
         />
@@ -1477,39 +1986,14 @@ export default function ProjectBoard() {
       {activeTab === "clips" && <>
       <div className="row" style={{ marginBottom: 10 }}>
         <button className="ghost" onClick={() => setCreatingClip(true)}>+ clip</button>
-        <button className="ghost" onClick={() => {
-          api.generateAllClips(prof, slug).then(refresh).catch((e) => toastError(String(e)));
-        }} disabled={busy || proj.clips.filter((c) => c.status === "pending").length === 0}>
-          Generate {proj.clips.filter((c) => c.status === "pending").length} pending
+        {videoBatch && <VideoBatchDialog project={proj} batch={videoBatch}
+          onClose={() => setVideoBatch(null)} refresh={refresh} />}
+        <button className="ghost" onClick={() => setVideoBatch({ pending: true })}
+          disabled={busy || pending.length === 0 || !models || pending.some(c => ratesFor(c.model) && ratesFor(c.model)?.[c.seconds] === undefined)}>
+          Generate {pending.length} pending{pending.length > 0 && pendingTotal !== undefined && ` (~$${pendingTotal.toFixed(3)})`}
         </button>
-        {(() => {
-          const completedSources = new Set(
-            proj.clips.filter((c) => c.status === "completed").flatMap((c) => c.source_images)
-          );
-          const eligible = proj.scenes.filter(
-            (s) => s.selected_image !== null && s.images[s.selected_image!] &&
-              !completedSources.has(s.images[s.selected_image!].file)
-          );
-          const batchCost = eligible.length * vidPrice;
-          return eligible.length > 0 ? (
-            <button
-              onClick={() => {
-                if (!window.confirm(
-                  `Create and generate clips for ${eligible.length} scene(s). ` +
-                  `Estimated cost: ~$${batchCost.toFixed(2)}. Continue?`
-                )) return;
-                api.generateAllClipsBatch(prof, slug, {
-                  model: proj.settings.video_model,
-                  seconds: 5,
-                }).then(() => { toastOk("batch clip generation started"); refresh(); })
-                  .catch((e) => toastError(String(e)));
-              }}
-              disabled={busy}
-            >
-              Generate clips for {eligible.length} scenes (~${batchCost.toFixed(2)})
-            </button>
-          ) : null;
-        })()}
+        {videoBatchButton(false, proj.clip_targets)}
+        {videoBatchButton(true, proj.shot_clip_targets)}
       </div>
 
       {creatingClip && (() => {
@@ -1526,23 +2010,6 @@ export default function ProjectBoard() {
                   className={`thumb${clipStartImage === img.file ? " selected" : ""}`}
                   style={{ width: 80, cursor: "pointer" }}
                   onClick={() => setClipStartImage(img.file)}>
-                  <img src={media(prof, slug, img.file)} alt={img.scene} loading="lazy" />
-                  <div className="cap">{img.scene}</div>
-                </div>
-              ))}
-            </div>
-            <label>End image (optional — AI interpolates between start and end)</label>
-            <div className="gallery" style={{ maxHeight: 160, overflowY: "auto" }}>
-              <div className={`thumb${!clipEndImage ? " selected" : ""}`}
-                   style={{ width: 80, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", height: 100 }}
-                   onClick={() => setClipEndImage("")}>
-                <span className="muted" style={{ fontSize: "0.7rem" }}>none</span>
-              </div>
-              {allImages.map((img, i) => (
-                <div key={i}
-                  className={`thumb${clipEndImage === img.file ? " selected" : ""}`}
-                  style={{ width: 80, cursor: "pointer" }}
-                  onClick={() => setClipEndImage(img.file)}>
                   <img src={media(prof, slug, img.file)} alt={img.scene} loading="lazy" />
                   <div className="cap">{img.scene}</div>
                 </div>
@@ -1567,27 +2034,29 @@ export default function ProjectBoard() {
             )}
             <label>Video model</label>
             <div className="row">
-              <ModelPills kind="video" value={clipModel || proj.settings.video_model} onChange={setClipModel} />
+              <ModelPills kind="video" value={clipModel || proj.settings.video_model} onChange={key => {
+                setClipModel(key);
+                if (models?.[key]?.estimates[clipSeconds] === undefined) setClipSeconds(5);
+              }} />
               {(clipModel || proj.settings.video_model) === "auto" && clipShotType && shotTypes?.[clipShotType] && (
                 <span className="mono muted" style={{ fontSize: "0.68rem" }}>
                   → {shotTypes[clipShotType].recommended_video}
                 </span>
               )}
               <label style={{ margin: 0 }}>Length</label>
-              <select value={clipSeconds} onChange={(e) => setClipSeconds(Number(e.target.value))}>
-                <option value={3}>3s</option>
-                <option value={5}>5s</option>
-                <option value={7}>7s</option>
-                <option value={10}>10s</option>
+              <select aria-label="Clip length" value={clipSeconds} onChange={e => setClipSeconds(Number(e.target.value))}>
+                {Object.keys(clipRates ?? {}).map(seconds =>
+                  <option key={seconds} value={seconds}>{seconds}s</option>)}
               </select>
-              <span className="mono muted" style={{ fontSize: "0.72rem" }}>
-                ~${((models?.[clipModel || proj.settings.video_model]?.price ?? 0) * (clipSeconds / 5)).toFixed(2)}
-              </span>
+              {clipRates?.[clipSeconds] !== undefined && (
+                <span className="mono muted" style={{ fontSize: "0.72rem" }}>
+                  ~${clipRates[clipSeconds].toFixed(3)}
+                </span>
+              )}
             </div>
             <div className="row" style={{ marginTop: 10 }}>
-              <button disabled={!clipStartImage} onClick={() => {
+              <button disabled={!clipStartImage || clipRates?.[clipSeconds] === undefined} onClick={() => {
                 const sources = [clipStartImage];
-                if (clipEndImage) sources.push(clipEndImage);
                 api.createClip(prof, slug, {
                   source_images: sources,
                   prompt: clipPrompt,
@@ -1597,7 +2066,6 @@ export default function ProjectBoard() {
                 }).then(() => {
                   setCreatingClip(false);
                   setClipStartImage("");
-                  setClipEndImage("");
                   setClipPrompt("");
                   setClipModel("");
                   setClipSeconds(5);
@@ -1620,16 +2088,26 @@ export default function ProjectBoard() {
             <div style={{ flex: 1 }}>
               <div className="row" style={{ marginBottom: 6 }}>
                 <b>{clip.id}</b>
+                {clip.context?.shot_name && <span className="pill">{clip.context.shot_name}</span>}
+                <DirectionChanges changes={clip.direction_changes} />
                 {clip.shot_type && shotTypes?.[clip.shot_type] && (
                   <span className="pill" style={{
                     borderColor: shotTypes[clip.shot_type].color,
                     color: shotTypes[clip.shot_type].color,
                   }}>{shotTypes[clip.shot_type].label}</span>
                 )}
-                <span className="pill">{clip.model}</span>
-                <span className="pill">{clip.seconds}s</span>
-                {clip.source_images.length > 1 && <span className="pill gold">start + end</span>}
-                {clip.status === "pending" && <span className="pill">pending</span>}
+                <span className="pill">{typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model}</span>
+                <span className="pill">{clip.duration_s?.toFixed(2) ?? clip.seconds}s</span>
+                {clip.source_images.length > 1 && <span className="pill gold">Only the first image is used</span>}
+                {clip.status === "pending" && <span className="pill">{clip.meta.attempt ? "Previously started" : "pending"}</span>}
+                {typeof clip.meta.refined_from === "string" && <span className="pill">Version of {clip.meta.refined_from}</span>}
+                {clip.status === "pending" && !clip.meta.attempt && ratesFor(clip.model) && ratesFor(clip.model)?.[clip.seconds] === undefined && (
+                  <span role="alert">No estimate for this length.{" "}
+                    <button className="ghost" disabled={busy}
+                      onClick={() => api.patchClip(prof, slug, clip.id, { seconds: 5 }).then(refresh)
+                        .catch(e => toastError(String(e)))}>Use 5 seconds</button>
+                  </span>
+                )}
                 {clip.status === "failed" && <span className="pill" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>failed</span>}
                 {clip.kept && <span className="pill gold">✓ kept</span>}
                 {clip.upgraded_from && (
@@ -1640,7 +2118,9 @@ export default function ProjectBoard() {
                 )}
               </div>
 
-              {clip.status === "pending" ? (
+              {!!clip.meta.attempt && !busy && <p>Check job history for a result before starting another version.
+                Refine creates a separate draft and keeps this request available for recovery.</p>}
+              {clip.status === "pending" && !clip.meta.attempt ? (
                 <input
                   className="mono"
                   defaultValue={clip.prompt}
@@ -1648,7 +2128,7 @@ export default function ProjectBoard() {
                   style={{ width: "100%", fontSize: "0.8rem", marginBottom: 6 }}
                   onBlur={(e) => {
                     if (e.target.value !== clip.prompt)
-                      api.patchClip(prof, slug, clip.id, { prompt: e.target.value }).then(refresh);
+                      api.patchClip(prof, slug, clip.id, { prompt: e.target.value }).then(refresh).catch(e => toastError(String(e)));
                   }}
                 />
               ) : clip.prompt ? (
@@ -1673,6 +2153,7 @@ export default function ProjectBoard() {
                 <select
                   className="mono"
                   style={{ fontSize: "0.68rem", padding: "3px 6px", width: "auto" }}
+                  disabled={busy || !!clip.meta.attempt}
                   value={clip.shot_type || ""}
                   onChange={(e) => api.patchClip(prof, slug, clip.id, { shot_type: e.target.value }).then(refresh).catch((err) => toastError(String(err)))}
                 >
@@ -1695,28 +2176,37 @@ export default function ProjectBoard() {
                     </a>
                   </>
                 )}
-                {(clip.status === "completed" || clip.status === "failed") && (
-                  <button className="ghost"
-                    onClick={() => api.resetClip(prof, slug, clip.id).then(refresh).catch((e) => toastError(String(e)))}>
-                    refine
+                {!clip.meta?.take_source && !clip.meta?.imported && (clip.status === "completed" || clip.status === "failed" || !!clip.meta.attempt) && (
+                  <button className="ghost" disabled={busy}
+                    onClick={() => api.refineClip(prof, slug, clip.id)
+                      .then(draft => { toastOk(`Created ${draft.id} from ${clip.id}`); refresh(); })
+                      .catch(e => toastError(String(e)))}>
+                    Refine in new draft
                   </button>
                 )}
-                {clip.status === "completed" && clip.model !== "seedance-2.0-or" && clip.model !== "seedance-2.0" && (
+                {!clip.meta?.take_source && !clip.meta?.imported && clip.status === "completed" && clip.model !== "seedance-2.0-or" && clip.model !== "seedance-2.0" && (
                   <button className="ghost"
-                    onClick={() => api.upgradeClip(prof, slug, clip.id, { model: "seedance-2.0-or" })
-                      .then(() => { toastOk("upgrading clip"); refresh(); })
-                      .catch((e) => toastError(String(e)))}>
+                    disabled={busy}
+                    onClick={() => setVideoBatch({ cid: clip.id, action: "upgrade", model: "seedance-2.0-or" })}>
                     ↑ upgrade
                   </button>
                 )}
-                {clip.status === "pending" && (
-                  <button onClick={() => api.generateClip(prof, slug, clip.id).then(refresh).catch((e) => toastError(String(e)))}
-                    disabled={busy}>
-                    generate
+                {clip.status === "pending" && !clip.meta.attempt && (
+                  <button onClick={() => setVideoBatch({ cid: clip.id, action: "generate" })}
+                    disabled={busy || !models || (!!ratesFor(clip.model) && ratesFor(clip.model)?.[clip.seconds] === undefined)}>
+                    generate {ratesFor(clip.model)?.[clip.seconds] !== undefined &&
+                      `(~$${ratesFor(clip.model)?.[clip.seconds].toFixed(3)})`}
                   </button>
                 )}
                 <button className="ghost" style={{ color: "var(--danger)" }}
-                  onClick={() => { if (confirm(`Delete ${clip.id}?`)) api.deleteClip(prof, slug, clip.id).then(refresh); }}>
+                  aria-label={`Delete ${clip.id}`} disabled={busy}
+                  onClick={() => {
+                    const uses = proj.sequence.filter(id => id === clip.id).length;
+                    const message = uses ? `Delete ${clip.id} and remove ${uses} use${uses === 1 ? "" : "s"} from the sequence?` :
+                      `Delete ${clip.id}?`;
+                    if (confirm(message)) api.deleteClip(prof, slug, clip.id, uses)
+                      .then(refresh).catch(error => { toastError(String(error)); refresh(); });
+                  }}>
                   ×
                 </button>
               </div>
@@ -1736,7 +2226,7 @@ export default function ProjectBoard() {
       </>}
 
       {activeTab === "sequence" && <>
-      <SequenceTab prof={prof} slug={slug} project={proj} refresh={refresh} busy={!!busy} />
+      <SequenceTab allowSuggestions={!!profileDoc?.has_keys && !!profileDoc.can_generate} prof={prof} slug={slug} project={proj} refresh={refresh} busy={!!busy} />
       </>}
 
       {/* Persistent cost bar */}
@@ -1751,8 +2241,18 @@ export default function ProjectBoard() {
         fontSize: "0.76rem",
       }}>
         <span className="mono" style={{ color: "var(--gold)" }}>
-          ${proj.spent_usd.toFixed(2)} spent
+          ${proj.spent_usd.toFixed(2)} estimated
         </span>
+        {!!proj.unresolved_usd && (
+          <div className="muted">
+            Includes ${proj.unresolved_usd.toFixed(4)} pending verification
+          </div>
+        )}
+        {!!proj.prior_cost_usd && (
+          <span className="mono muted">
+            Includes ${proj.prior_cost_usd.toFixed(2)} from earlier work
+          </span>
+        )}
         {proj.budget_usd > 0 && (
           <span className="mono muted">
             ${(proj.budget_usd - proj.spent_usd).toFixed(2)} remaining
@@ -1767,7 +2267,7 @@ export default function ProjectBoard() {
 }
 
 function ClipAudioSection({ prof, slug, clip, refresh }: {
-  prof: string; slug: string; clip: { id: string; audio_file?: string; audio_type?: string }; refresh: () => void;
+  prof: string; slug: string; clip: { id: string; audio_file?: string; audio_type?: string; original_video?: string }; refresh: () => void;
 }) {
   const [audioType, setAudioType] = useState(clip.audio_type || "ambient");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1800,7 +2300,7 @@ function ClipAudioSection({ prof, slug, clip, refresh }: {
   const handleRemove = async () => {
     try {
       await api.removeClipAudio(prof, slug, clip.id);
-      toastOk("Audio removed");
+      toastOk(clip.original_video ? "Original audio restored" : "Audio removed");
       refresh();
     } catch (e) {
       toastError(String(e));
@@ -1815,11 +2315,13 @@ function ClipAudioSection({ prof, slug, clip, refresh }: {
             <span className="pill" style={{ fontSize: "0.7rem" }}>
               {clip.audio_type}: {clip.audio_file?.split("/").pop()}
             </span>
-            <button className="ghost" style={{ fontSize: "0.72rem" }} onClick={handleMerge}>
-              Merge into clip
-            </button>
+            {!clip.original_video && (
+              <button className="ghost" style={{ fontSize: "0.72rem" }} onClick={handleMerge}>
+                Replace clip audio
+              </button>
+            )}
             <button className="ghost" style={{ fontSize: "0.72rem", color: "var(--danger, #c44)" }} onClick={handleRemove}>
-              Remove audio
+              {clip.original_video ? "Restore original audio" : "Remove audio"}
             </button>
           </>
         ) : (
@@ -1835,11 +2337,13 @@ function ClipAudioSection({ prof, slug, clip, refresh }: {
             <input
               ref={fileRef}
               type="file"
-              accept="audio/*,.mp3,.wav,.m4a,.mp4"
+              accept=".mp3,.wav,.m4a,.mp4"
+              aria-label="Audio file"
               style={{ display: "none" }}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) handleUpload(f);
+                e.target.value = "";
               }}
             />
           </>
@@ -1974,66 +2478,264 @@ function PromptLibrary({ prof }: { prof: string }) {
 }
 
 
-function SequenceTab({ prof, slug, project, refresh, busy }: {
+type SequenceItem = { id: string; volume: number; trim: [number, number] | null };
+
+function TrimDialog({ src, item, duration, onClose, onApply }: {
+  src: string; item: SequenceItem; duration: number;
+  onClose: () => void; onApply: (trim: SequenceItem["trim"]) => void;
+}) {
+  const dialog = useStudioDialog();
+  const player = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [start, setStart] = useState(String(item.trim?.[0] ?? 0));
+  const [end, setEnd] = useState(String(item.trim?.[1] ?? duration));
+  const from = Number(start);
+  const to = Number(end);
+  const valid = start !== "" && end !== "" && from >= 0 && to <= duration && to - from >= 0.1 - 1e-8;
+  useEffect(() => {
+    const video = player.current;
+    if (!video || !playing || !valid) return;
+    let frame: number;
+    const watch = () => {
+      if (video.currentTime >= to) video.pause();
+      else frame = requestAnimationFrame(watch);
+    };
+    frame = requestAnimationFrame(watch);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, to, valid]);
+  const seek = (time: number) => {
+    if (player.current && Number.isFinite(time)) {
+      player.current.pause();
+      player.current.currentTime = Math.max(0, Math.min(time, duration));
+    }
+  };
+  return (
+    <dialog ref={dialog} aria-labelledby="trim-title" onCancel={onClose}>
+      <h2 id="trim-title" style={{ marginTop: 0 }}>Trim {item.id}</h2>
+      <video ref={player} src={src} controls playsInline preload="auto"
+        style={{ width: "100%", maxHeight: "36vh", background: "black", borderRadius: 6 }}
+        onLoadedMetadata={event => { event.currentTarget.volume = item.volume / 100; seek(from); }}
+        onPause={() => setPlaying(false)}
+        onPlay={event => {
+          setPlaying(true);
+          const video = event.currentTarget;
+          if (valid && (video.currentTime < from || video.currentTime >= to)) video.currentTime = from;
+        }} />
+      <p className="muted">Only this use of the clip changes. Times are in source seconds.</p>
+      {(["Start", "End"] as const).map(label => {
+        const first = label === "Start";
+        const value = first ? start : end;
+        const change = (next: string) => {
+          (first ? setStart : setEnd)(next);
+          seek(Number(next) - (first ? 0 : 0.03));
+        };
+        return (
+          <div className="row" key={label} style={{ marginBottom: 10 }}>
+            <label htmlFor={label} style={{ width: 48 }}>{label}</label>
+            <input aria-label={label + " slider"} type="range" min={0} max={duration} step={0.01}
+              value={value || 0} onChange={event => change(event.target.value)}
+              style={{ flex: 1, minWidth: 60, accentColor: "var(--gold)" }} />
+            <input id={label} type="number" step="any" min={0} max={duration} value={value}
+              style={{ width: 85 }} onChange={event => change(event.target.value)} />
+          </div>
+        );
+      })}
+      {valid ? <p>{(to - from).toFixed(2)}s selected of {duration.toFixed(2)}s</p> :
+        <p role="alert">Choose at least 0.1 seconds within the clip.</p>}
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        <button className="ghost" disabled={!valid} onClick={() => {
+          const video = player.current;
+          if (!video) return;
+          if (playing) video.pause();
+          else {
+            video.currentTime = from;
+            video.play().catch(() => toastError("Could not play the clip."));
+          }
+        }}>{playing ? "Pause" : "Preview trim"}</button>
+        <button disabled={!valid} onClick={() => onApply(from === 0 && to === duration ? null : [from, to])}>Apply trim</button>
+        <button className="ghost" onClick={() => { setStart("0"); setEnd(String(duration)); seek(0); }}>Use full clip</button>
+        <button className="ghost" onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
+}
+
+function SequenceEditDialog({ project, original, editor, locked, onClose, onApply }: {
+  project: Project; original: SequenceItem[]; editor: NonNullable<Project["sequence_editor"]>;
+  locked: boolean; onClose: () => void; onApply: (items: SequenceItem[]) => void;
+}) {
+  const dialog = useStudioDialog();
+  const [instruction, setInstruction] = useState("");
+  const [drafts, setDrafts] = useState<{ instruction: string; items: SuggestedItem[] }[]>([]);
+  const draft = drafts.at(-1);
+  const stale = editor.revision !== project.sequence_editor?.revision;
+  const suggest = useMutation({
+    mutationFn: () => api.suggestEdit(project.profile, project.slug, editor.revision, instruction.trim(), draft?.items),
+    onSuccess: response => {
+      setDrafts(previous => [...previous, { instruction, items: response.items }]);
+      setInstruction("");
+    },
+    retry: false,
+  });
+  const local = editor.provider === "ollama";
+  const provider = local ? "Ollama" : editor.provider === "openrouter" ? "OpenRouter" : "Together AI";
+  const describe = (item: Pick<SequenceItem, "trim" | "volume">) =>
+    `${item.trim ? item.trim.join("–") + "s" : "Full clip"} · ${item.volume ? item.volume + "%" : "Muted"}`;
+  const next = draft?.items.map(({ position, trim, volume }) => ({ id: original[position - 1].id, volume, trim }));
+  const removed = original.flatMap((_, i) => draft?.items.some(item => item.position === i + 1) ? [] : [i + 1]);
+  const disabled = stale || locked || suggest.isPending;
+  return (
+    <dialog ref={dialog} aria-labelledby="edit-title" onCancel={onClose}
+      style={{ maxWidth: 590, overflowWrap: "anywhere" }}>
+      <h2 id="edit-title">Edit by instruction</h2>
+      <p className="muted">{provider} ({editor.model}) receives your instruction and numbered timeline settings.
+        {local ? " Runs locally on the Studio server." : " Each suggestion may incur a text charge."}
+        {" "}No footage is sent.</p>
+      <details open={!draft}>
+        <summary>Current sequence</summary>
+        <ol>{original.map((item, index) => <li key={index}>{item.id} · {describe(item)}</li>)}</ol>
+      </details>
+      {draft && <section aria-label="Proposed sequence">
+        <h3>Proposed sequence</h3>
+        {drafts.length > 1 && <details>
+          <summary>Earlier instructions</summary>
+          <ol>{drafts.slice(0, -1).map((entry, i) => <li key={i}>{entry.instruction}</li>)}</ol>
+        </details>}
+        <p>{draft.instruction}</p>
+        <ol>{draft.items.map((item, index) => {
+          const before = original[item.position - 1];
+          return <li key={index} style={{ marginBottom: 8 }}>
+            <b>{before.id}</b> · from #{item.position}
+            <div>{describe(before) !== describe(item) && <><del className="muted">{describe(before)}</del>{" → "}</>}{describe(item)}</div>
+          </li>;
+        })}</ol>
+        {removed.length > 0 && <p>Removed from the cut — {removed.map(i => "#" + i).join(", ")}</p>}
+        <button className="ghost" disabled={disabled} onClick={() => {
+          setDrafts(drafts.slice(0, -1)); suggest.reset(); setInstruction("");
+        }}>Undo suggestion</button>
+      </section>}
+      <label htmlFor="edit-instruction" style={{ display: "block", marginTop: 14 }}>
+        {draft ? "Adjust the proposed sequence" : "Describe your edit"}
+      </label>
+      <textarea id="edit-instruction" rows={3} maxLength={2000} style={{ width: "100%" }}
+        value={instruction} disabled={disabled} onChange={event => setInstruction(event.target.value)}
+        placeholder={draft ? "Trim the second item to its first two seconds." : "Move the last clip to the start and mute it."} />
+      <p className="muted">Use item numbers to move, repeat, remove, trim or adjust volume. Trims use source seconds.</p>
+      {stale ? <p role="alert">The sequence or text model changed. Close this review and try again.</p>
+        : suggest.error && <p role="alert">{suggest.error.message}</p>}
+      <div className="row" style={{ flexWrap: "wrap" }}>
+        <button disabled={disabled || !instruction.trim()} onClick={() => suggest.mutate()}>
+          {suggest.isPending ? "Preparing edit…" : draft ? "Revise suggestion" : "Suggest edit"}
+        </button>
+        {next && <button disabled={disabled || !!instruction.trim() || JSON.stringify(next) === JSON.stringify(original)}
+          onClick={() => onApply(next)}>Apply edit</button>}
+        <button className="ghost" onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
+}
+
+function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
+  allowSuggestions: boolean;
   prof: string; slug: string; project: Project; refresh: () => void; busy: boolean;
 }) {
-  const [localSeq, setLocalSeq] = useState<string[]>(project.sequence);
-  const [rendering, setRendering] = useState(false);
+  const localSeq: SequenceItem[] = project.sequence.map((id, index) => ({
+    id, volume: project.sequence_volumes?.[index] ?? 100, trim: project.sequence_trims?.[index] ?? null,
+  }));
+  const [editing, setEditing] = useState<{ index: number; original: SequenceItem[] } | null>(null);
   const [exporting, setExporting] = useState(false);
-  const seqQuery = useQuery({
-    queryKey: ["sequence", prof, slug],
-    queryFn: () => api.getSequence(prof, slug),
+  const history = project.sequence_history;
+  const stepHistory = useMutation({
+    mutationFn: ({ action, revision }: { action: "undo" | "redo"; revision: string }) =>
+      api.stepSequenceHistory(prof, slug, action, revision),
+    onError: error => toastError(String(error)),
+    onSettled: () => refresh(),
+    retry: false,
   });
   const platformsQuery = useQuery({
     queryKey: ["platforms"],
     queryFn: () => api.platforms(),
   });
 
-  useEffect(() => {
-    setLocalSeq(project.sequence);
-  }, [project.sequence]);
-
   const completedClips = project.clips.filter((c) => c.status === "completed");
   const clipsById = Object.fromEntries(completedClips.map((c) => [c.id, c]));
-  const inSequence = new Set(localSeq);
+  const inSequence = new Set(project.sequence);
   const available = completedClips.filter((c) => !inSequence.has(c.id));
 
-  const saveSeq = useMutation({
-    mutationFn: (ids: string[]) => api.setSequence(prof, slug, ids),
-    onSuccess: () => { toastOk("sequence saved"); refresh(); },
-    onError: (e) => toastError(String(e)),
-  });
+  const valid = localSeq.filter(({ id }) => clipsById[id]);
+  const missing = valid.length !== localSeq.length;
+  const sourceScenes = new Map(project.scenes.flatMap(scene =>
+    scene.images.map(image => [image.file, scene.id] as const)));
+  const additions: string[] = [];
+  let ambiguous = 0;
+  for (const shot of project.selected_shots ?? []) {
+    const takes = completedClips.filter(c => c.source_images[0] === shot.file);
+    if (!takes.length || takes.some(c => inSequence.has(c.id))) continue;
+    const choices = takes.length === 1 ? takes : takes.filter(c => c.kept);
+    if (choices.length === 1) additions.push(choices[0].id);
+    else ambiguous++;
+  }
+
+  const [saving, setSaving] = useState(false);
+  const [review, setReview] = useState<{
+    original: SequenceItem[]; editor: NonNullable<Project["sequence_editor"]>;
+  } | null>(null);
+  const saveSequence = async (items: SequenceItem[], revision?: string) => {
+    // Disable edits in this event, before another action can reuse the old sequence.
+    setSaving(true);
+    try {
+      await api.setSequence(prof, slug, items.map(item => item.id),
+        project.sequence, items.map(item => item.trim), project.sequence_trims ?? [],
+        items.map(item => item.volume), project.sequence_volumes ?? [], revision, history?.revision);
+      if (revision) setReview(null);
+    } catch (error) {
+      toastError(String(error));
+    } finally {
+      await refresh();
+      setSaving(false);
+    }
+  };
 
   const doRender = useMutation({
     mutationFn: () => api.renderSequence(prof, slug),
-    onSuccess: () => { toastOk("rendering started"); setRendering(true); refresh(); },
+    onSuccess: () => { toastOk("Rendering started"); return refresh(); },
     onError: (e) => toastError(String(e)),
   });
+  const speed = project.settings.clip_speed ?? 1;
+  const fade = project.settings.crossfade ?? 0;
+  const timing = useMutation({
+    mutationFn: ([clip_speed, crossfade]: [number, number]) =>
+      api.patchProject(prof, slug, { clip_speed, crossfade, previous_timing: [speed, fade], history_revision: history?.revision }),
+    onSuccess: () => refresh(),
+    onError: error => { toastError(String(error)); refresh(); },
+  });
+  const locked = busy || saving || doRender.isPending || exporting || timing.isPending || stepHistory.isPending;
+  const render = project.sequence_render;
+  const preview = render && media(prof, slug, "output/sequence.mp4") + "?v=" + render.revision;
 
   const moveItem = (index: number, dir: -1 | 1) => {
     const next = [...localSeq];
     const j = index + dir;
     [next[index], next[j]] = [next[j], next[index]];
-    setLocalSeq(next);
-    saveSeq.mutate(next);
+    saveSequence(next);
   };
 
   const addToSequence = (clipId: string) => {
-    const next = [...localSeq, clipId];
-    setLocalSeq(next);
-    saveSeq.mutate(next);
+    const next = [...localSeq, { id: clipId, volume: 100, trim: null }];
+    saveSequence(next);
   };
 
   const removeFromSequence = (index: number) => {
     const next = localSeq.filter((_, i) => i !== index);
-    setLocalSeq(next);
-    saveSeq.mutate(next);
+    saveSequence(next);
   };
 
   const handlePlatformExport = async (platform: string) => {
+    const revision = render?.revision ?? project.kept_revision;
+    if (!revision) return;
     setExporting(true);
     try {
-      await exportForPlatform(prof, slug, platform);
+      if (!await exportForPlatform(prof, slug, platform, revision)) return;
       toastOk(`exported for ${platform}`);
     } catch (e) {
       toastError(String(e));
@@ -2042,27 +2744,56 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
     }
   };
 
-  const totalDuration = localSeq.reduce((sum, cid) => {
-    const clip = clipsById[cid];
-    return sum + (clip?.duration_s ?? 0);
-  }, 0);
+  const secondsFor = ({ id, trim }: SequenceItem) =>
+    trim ? trim[1] - trim[0] : clipsById[id]?.duration_s ?? 0;
+  const totalDuration = localSeq.reduce((sum, item) => sum + secondsFor(item), 0);
+  const known = localSeq.length > 0 && !missing && localSeq.every(secondsFor);
+  const tooLong = localSeq.length > 1 && fade > 0 && localSeq.some((item, index) => {
+    const seconds = secondsFor(item);
+    if (!seconds) return false;
+    const middle = index > 0 && index < localSeq.length - 1;
+    return seconds / speed <= fade || (middle && seconds / speed < 2 * fade);
+  });
+  const estimated = totalDuration / speed - fade * (localSeq.length - 1);
 
   return (
     <>
       <div className="row" style={{ marginBottom: 10, justifyContent: "space-between" }}>
         <span className="mono muted">
-          {localSeq.length} clip{localSeq.length !== 1 ? "s" : ""} · {totalDuration.toFixed(1)}s total
+          {localSeq.length} clip{localSeq.length !== 1 ? "s" : ""}{known && <> · {totalDuration.toFixed(1)}s source footage</>}
+          {known && !tooLong && <> · {render ? `${render.duration.toFixed(1)}s rendered` : `≈ ${estimated.toFixed(1)}s after edits`}</>}
         </span>
         <div className="row" style={{ gap: 8 }}>
+          {additions.length > 0 && (
+            <button disabled={locked || missing} onClick={() => saveSequence([...localSeq, ...additions.map(id => ({ id, volume: 100, trim: null }))])}>
+              Append {additions.length} selected shot{additions.length === 1 ? "" : "s"} in order
+            </button>
+          )}
+          {known && <button className="ghost" disabled={locked || !allowSuggestions || !project.sequence_editor}
+            title={allowSuggestions ? "Preview a proposed cut" : "Enable a text model and provider access in Settings"}
+            onClick={() => project.sequence_editor && setReview({ original: localSeq, editor: project.sequence_editor })}>
+            Edit by instruction
+          </button>}
+          {review && <SequenceEditDialog project={project} original={review.original} editor={review.editor}
+            locked={locked} onClose={() => setReview(null)} onApply={items => saveSequence(items, review.editor.revision)} />}
+          {history && (["undo", "redo"] as const).map(action => history[action] > 0 && (
+            <button key={action} className="ghost" disabled={locked}
+              aria-label={action === "undo" ? "Undo last edit" : "Redo last edit"}
+              title="Sequence history is shared by project editors"
+              onClick={() => stepHistory.mutate({ action, revision: history.revision })}>
+              {action === "undo" ? "Undo" : "Redo"} · {history[action]}
+            </button>
+          ))}
           <button
             onClick={() => doRender.mutate()}
-            disabled={busy || doRender.isPending || localSeq.length === 0}
+            disabled={locked || missing || tooLong || !localSeq.length}
           >
             Render sequence
           </button>
           <select
             value=""
-            disabled={exporting || busy}
+            aria-label="Export for platform"
+            disabled={locked || !(render || project.kept_revision)}
             onChange={(e) => {
               if (e.target.value) handlePlatformExport(e.target.value);
             }}
@@ -2078,47 +2809,121 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
         </div>
       </div>
 
+      <div className="row" style={{ marginBottom: 14, gap: 12, flexWrap: "wrap" }}>
+        <label htmlFor="sequence-speed">Playback speed</label>
+        <select id="sequence-speed" value={speed} disabled={locked}
+          onChange={event => timing.mutate([Number(event.target.value), fade])}>
+          {[...new Set([0.5, 0.75, 1, 1.25, 1.5, 2, speed])].sort((a, b) => a - b).map(value =>
+            <option key={value} value={value}>{value}×{value === 1 ? " (normal)" : ""}</option>)}
+        </select>
+        <label htmlFor="sequence-transition">Transition</label>
+        <select id="sequence-transition" value={fade} disabled={locked}
+          onChange={event => timing.mutate([speed, Number(event.target.value)])}>
+          {[...new Set([0, 0.1, 0.3, 0.5, 1, fade])].sort((a, b) => a - b).map(value =>
+            <option key={value} value={value}>{value ? `${value}s crossfade` : "Straight cut"}</option>)}
+        </select>
+        {(speed !== 1 || fade !== 0) &&
+          <button className="ghost" disabled={locked} onClick={() => timing.mutate([1, 0])}>Reset timing</button>}
+      </div>
+      {tooLong && <p role="alert">The crossfade is too long for a clip at this speed. Shorten it or choose straight cuts.</p>}
+      {missing && (
+        <div className="row" role="alert">
+          Some clips are unavailable. Restore them or remove them from this sequence.
+          <button disabled={locked} onClick={() => saveSequence(valid)}>Remove unavailable clips</button>
+        </div>
+      )}
+      {ambiguous > 0 && (
+        <p className="muted">{ambiguous} shot{ambiguous === 1 ? " has" : "s have"} multiple takes. Mark one as kept or add a take manually.</p>
+      )}
+      {preview && render ? (
+        <div className="card">
+          <video controls preload="metadata" aria-label="Rendered sequence" src={preview}
+            style={{ width: "100%", maxHeight: "45vh" }} />
+          <a href={preview} download={slug + ".mp4"}>Download MP4 · {render.duration.toFixed(1)}s</a>
+        </div>
+      ) : localSeq.length > 0 && !missing && (
+        <p className="muted">Render this sequence to preview or export the current edit.</p>
+      )}
+
       {localSeq.length === 0 && (
         <p className="muted">
-          No clips in sequence yet. Add completed clips from below.
+          Import an MP4 or MOV up to 200 MB, or add completed clips from below.
         </p>
       )}
 
-      {localSeq.map((cid, idx) => {
+      {localSeq.map(({ id: cid, trim, volume }, idx) => {
         const clip = clipsById[cid];
         if (!clip) return null;
         return (
-          <div key={`${cid}-${idx}`} className="card" style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 12px" }}>
+          <div key={`${cid}-${idx}`} className="card" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12, padding: "8px 12px" }}>
             <span className="mono" style={{ width: 24, textAlign: "center", fontSize: "0.85rem", color: "var(--taupe)" }}>
               {idx + 1}
             </span>
             {clip.file && (
               <video
                 preload="metadata"
-                src={media(prof, slug, clip.file)}
+                src={media(prof, slug, clip.file) + (trim ? `#t=${trim[0]},${trim[1]}` : "")}
                 style={{ width: 100, borderRadius: 6, border: "1px solid var(--line)" }}
               />
+            )}
+            {editing?.index === idx && clip.file && !!clip.duration_s && (
+              <TrimDialog src={media(prof, slug, clip.file)} item={editing.original[idx]}
+                duration={clip.duration_s} onClose={() => setEditing(null)}
+                onApply={range => {
+                  setEditing(null);
+                  if (locked || JSON.stringify(editing.original) !== JSON.stringify(localSeq)) {
+                    toastError("Sequence changed. Review the latest edit.");
+                    return;
+                  }
+                  const next = [...localSeq];
+                  next[idx] = { ...next[idx], trim: range };
+                  saveSequence(next);
+                }} />
             )}
             <div style={{ flex: 1 }}>
               <div className="row" style={{ marginBottom: 4 }}>
                 <b>{clip.id}</b>
-                <span className="pill">{clip.model}</span>
-                {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{clip.duration_s.toFixed(1)}s</span>}
+                {clip.context?.shot_name && (
+                  <span>{[sourceScenes.get(clip.source_images[0]), clip.context.shot_name].filter(Boolean).join(" · ")}</span>
+                )}
+                <span className="pill">{typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model}</span>
+                {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{trim ? `${trim[0]}–${trim[1]}s` : `${clip.duration_s.toFixed(1)}s`}</span>}
                 {clip.kept && <span className="pill gold">kept</span>}
               </div>
               {clip.prompt && <p className="muted" style={{ margin: 0, fontSize: "0.78rem" }}>{clip.prompt}</p>}
             </div>
             <div className="row" style={{ gap: 4 }}>
+              <label>Volume{" "}
+                <select aria-label={`Volume for sequence item ${idx + 1}`} value={volume}
+                  disabled={locked || missing}
+                  onChange={event => {
+                    const next = [...localSeq];
+                    next[idx] = { ...next[idx], volume: Number(event.target.value) };
+                    saveSequence(next);
+                  }}>
+                  {Array.from(new Set([100, 75, 50, 25, 10, 0, volume])).sort((a, b) => b - a).map(level =>
+                    <option key={level} value={level}>{level ? `${level}%` : "Mute"}</option>)}
+                </select>
+              </label>
+              {clip.file && clip.duration_s && (
+                <button className="ghost" disabled={locked || missing}
+                  onClick={() => setEditing({ index: idx, original: localSeq })}>Trim</button>
+              )}
+              <button className="ghost" disabled={locked || missing} onClick={() => {
+                const next = [...localSeq];
+                next.splice(idx + 1, 0, localSeq[idx]);
+                saveSequence(next);
+              }}>Repeat</button>
               {idx > 0 && (
-                <button className="ghost" onClick={() => moveItem(idx, -1)} title="move up">^</button>
+                <button className="ghost" disabled={locked || missing} onClick={() => moveItem(idx, -1)} title="move up">^</button>
               )}
               {idx < localSeq.length - 1 && (
-                <button className="ghost" onClick={() => moveItem(idx, 1)} title="move down">v</button>
+                <button className="ghost" disabled={locked || missing} onClick={() => moveItem(idx, 1)} title="move down">v</button>
               )}
               <button
                 className="ghost"
                 style={{ color: "var(--danger, #c44)" }}
-                onClick={() => removeFromSequence(idx)}
+                disabled={locked || missing} onClick={() => removeFromSequence(idx)}
                 title="remove from sequence"
               >
                 x
@@ -2143,12 +2948,15 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
               <div style={{ flex: 1 }}>
                 <div className="row" style={{ marginBottom: 4 }}>
                   <b>{clip.id}</b>
-                  <span className="pill">{clip.model}</span>
+                {clip.context?.shot_name && (
+                  <span>{[sourceScenes.get(clip.source_images[0]), clip.context.shot_name].filter(Boolean).join(" · ")}</span>
+                )}
+                  <span className="pill">{typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model}</span>
                   {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{clip.duration_s.toFixed(1)}s</span>}
                   {clip.kept && <span className="pill gold">kept</span>}
                 </div>
               </div>
-              <button className="ghost" onClick={() => addToSequence(clip.id)}>
+              <button className="ghost" disabled={locked || missing} onClick={() => addToSequence(clip.id)}>
                 + add
               </button>
             </div>
@@ -2156,7 +2964,7 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
         </>
       )}
 
-      <CaptionSection prof={prof} slug={slug} project={project} refresh={refresh} busy={busy} />
+      <CaptionSection key={prof + "/" + slug} prof={prof} slug={slug} project={project} refresh={refresh} busy={busy} />
       <LinkCardSection prof={prof} slug={slug} project={project} busy={busy} />
     </>
   );
@@ -2242,184 +3050,104 @@ function LinkCardSection({ prof, slug, project, busy }: {
 function CaptionSection({ prof, slug, project, refresh, busy }: {
   prof: string; slug: string; project: Project; refresh: () => void; busy: boolean;
 }) {
-  const [platform, setPlatform] = useState("instagram");
-  const [tone, setTone] = useState("playful");
-  const [editedCaption, setEditedCaption] = useState("");
-  const [editedHashtags, setEditedHashtags] = useState<string[]>([]);
-  const [editedCta, setEditedCta] = useState("");
-  const [activePlatform, setActivePlatform] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
   const captions = project.captions ?? {};
   const platforms = ["instagram", "tiktok", "youtube", "pinterest"];
-  const tones = ["playful", "professional", "casual", "minimal"];
-
-  // Sync local state when a caption is loaded or generated
-  useEffect(() => {
-    if (activePlatform && captions[activePlatform]) {
-      const c = captions[activePlatform];
-      setEditedCaption(c.caption);
-      setEditedHashtags(c.hashtags);
-      setEditedCta(c.cta);
-    }
-  }, [activePlatform, captions]);
-
-  // Show first available caption on mount
-  useEffect(() => {
-    if (!activePlatform) {
-      const first = Object.keys(captions)[0];
-      if (first) setActivePlatform(first);
-    }
-  }, [captions, activePlatform]);
-
-  const generate = useMutation({
-    mutationFn: () => api.generateCaption(prof, slug, { platform, tone }),
-    onSuccess: (data) => {
-      toastOk(`${platform} caption generated`);
-      setActivePlatform(platform);
-      setEditedCaption(data.caption);
-      setEditedHashtags(data.hashtags);
-      setEditedCta(data.cta);
-      refresh();
-    },
-    onError: (e) => toastError(String(e)),
-  });
-
-  const deleteCaption = useMutation({
-    mutationFn: (p: string) => api.deleteCaption(prof, slug, p),
-    onSuccess: (_data, p) => {
-      toastOk(`${p} caption deleted`);
-      if (activePlatform === p) {
-        setActivePlatform(null);
-        setEditedCaption("");
-        setEditedHashtags([]);
-        setEditedCta("");
-      }
-      refresh();
-    },
-    onError: (e) => toastError(String(e)),
-  });
-
-  const removeHashtag = (index: number) => {
-    setEditedHashtags((prev) => prev.filter((_, i) => i !== index));
+  const [platform, setPlatform] = useState(() => platforms.find(p => captions[p]) ?? "instagram");
+  const [tone, setTone] = useState("playful");
+  const [draft, setDraft] = useState<{ previous: CaptionResult | null; value: CaptionResult } | null>(null);
+  const saved = captions[platform] ?? null;
+  const value = draft?.value ?? saved ?? { caption: "", hashtags: [], cta: "" };
+  const stale = draft && JSON.stringify(draft.previous) !== JSON.stringify(saved);
+  const edit = (patch: Partial<CaptionResult>) => {
+    setDraft({ previous: draft ? draft.previous : saved, value: { ...value, ...patch } });
   };
 
-  const copyToClipboard = async () => {
-    const hashtags = editedHashtags.map((h) => `#${h}`).join(" ");
-    const text = [editedCaption, "", hashtags, editedCta ? `\n${editedCta}` : ""]
-      .filter(Boolean)
-      .join("\n");
+  const generate = useMutation({
+    mutationFn: (previous: CaptionResult | null) =>
+      api.generateCaption(prof, slug, { platform, tone }).then(value => ({ previous, value })),
+    onSuccess: setDraft,
+    onError: error => toastError(String(error)),
+    retry: false,
+  });
+  const save = useMutation({
+    mutationFn: () => api.saveCaption(prof, slug, platform, value, draft!.previous),
+    onSuccess: async () => {
+      await refresh();
+      setDraft(null);
+      toastOk("Caption saved");
+    },
+    onError: error => { toastError(String(error)); refresh(); },
+  });
+  const remove = useMutation({
+    mutationFn: () => api.deleteCaption(prof, slug, platform, saved!),
+    onSuccess: () => refresh(),
+    onError: error => { toastError(String(error)); refresh(); },
+  });
+  const locked = busy || generate.isPending || save.isPending || remove.isPending;
+  const copy = async () => {
+    const hashtags = value.hashtags.map(tag => "#" + tag).join(" ");
     try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText([value.caption, hashtags, value.cta].filter(Boolean).join("\n\n"));
+      toastOk("Caption copied");
     } catch {
-      toastError("Failed to copy");
+      toastError("Could not copy the caption");
     }
   };
 
   return (
     <>
-      <h3 style={{ marginTop: 24 }}>Caption</h3>
-
-      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-        <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
-          {platforms.map((p) => (
-            <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
-          ))}
-        </select>
-        <select value={tone} onChange={(e) => setTone(e.target.value)}>
-          {tones.map((t) => (
-            <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>
-          ))}
-        </select>
-        <button
-          onClick={() => generate.mutate()}
-          disabled={busy || generate.isPending || !project.concept}
-          title={!project.concept ? "Set a concept first" : ""}
-        >
-          {generate.isPending ? "Generating..." : "Generate caption"}
-        </button>
+      <h3 style={{ marginTop: 24 }}>Post caption</h3>
+      <div className="card" style={{ display: "grid", gap: 12, padding: 16 }}>
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <select aria-label="Caption platform" value={platform} disabled={locked || !!draft}
+            onChange={e => setPlatform(e.target.value)}>
+            {platforms.map(p => (
+              <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}{captions[p] ? " · Saved" : ""}</option>
+            ))}
+          </select>
+          <select aria-label="Caption tone" value={tone} disabled={locked || !!draft}
+            onChange={e => setTone(e.target.value)}>
+            {["playful", "professional", "casual", "minimal"].map(t => (
+              <option key={t} value={t}>{t.charAt(0).toUpperCase() + t.slice(1)}</option>
+            ))}
+          </select>
+          <button className="ghost" onClick={() => generate.mutate(saved)}
+            disabled={locked || !!draft || !project.concept}
+            title={project.concept ? "Preview a new draft" : "Set a concept first"}>
+            {generate.isPending ? "Generating…" : "Generate caption"}
+          </button>
+        </div>
+        <textarea aria-label="Caption text" placeholder="Write a caption or generate a draft"
+          disabled={locked} value={value.caption} rows={4} style={{ resize: "vertical" }}
+          onChange={e => edit({ caption: e.target.value })} />
+        {value.hashtags.length > 0 && (
+          <div className="row" style={{ flexWrap: "wrap" }}>
+            {value.hashtags.map((tag, index) => (
+              <button key={index} className="pill" aria-label={"Remove hashtag " + tag} disabled={locked}
+                onClick={() => edit({ hashtags: value.hashtags.filter((_, i) => i !== index) })}>
+                #{tag} ×
+              </button>
+            ))}
+          </div>
+        )}
+        <input aria-label="Call to action" placeholder="Call to action (optional)" disabled={locked}
+          value={value.cta} onChange={e => edit({ cta: e.target.value })} />
+        {draft && <span role="status" className="muted">
+          {stale ? "The saved caption changed. Copy your draft before discarding it to see the latest version."
+            : "Unsaved draft. Save before leaving the sequence."}
+        </span>}
+        <div className="row" style={{ flexWrap: "wrap" }}>
+          <button disabled={locked || !draft || !!stale || !value.caption.trim()} onClick={() => save.mutate()}>
+            Save caption
+          </button>
+          {draft && <button className="ghost" disabled={locked} onClick={() => setDraft(null)}>Discard draft</button>}
+          <button className="ghost" disabled={!value.caption.trim()} onClick={copy}>Copy to clipboard</button>
+          {saved && !draft && <button className="ghost" disabled={locked}
+            onClick={() => { if (window.confirm("Delete the saved " + platform + " caption?")) remove.mutate(); }}>
+            Delete caption
+          </button>}
+        </div>
       </div>
-
-      {Object.keys(captions).length > 0 && (
-        <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
-          {Object.keys(captions).map((p) => (
-            <button
-              key={p}
-              className={activePlatform === p ? "btn" : "ghost"}
-              onClick={() => setActivePlatform(p)}
-              style={{ fontSize: "0.82rem" }}
-            >
-              {p.charAt(0).toUpperCase() + p.slice(1)}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {activePlatform && captions[activePlatform] && (
-        <div className="card" style={{ padding: 16 }}>
-          <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-            <b style={{ textTransform: "capitalize" }}>{activePlatform}</b>
-            <div className="row" style={{ gap: 6 }}>
-              <button
-                className="ghost"
-                onClick={copyToClipboard}
-                style={{ fontSize: "0.82rem" }}
-              >
-                {copied ? "Copied!" : "Copy to clipboard"}
-              </button>
-              <button
-                className="ghost"
-                style={{ color: "var(--danger, #c44)", fontSize: "0.82rem" }}
-                onClick={() => deleteCaption.mutate(activePlatform)}
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-
-          <textarea
-            value={editedCaption}
-            onChange={(e) => setEditedCaption(e.target.value)}
-            rows={4}
-            style={{ width: "100%", resize: "vertical", marginBottom: 8 }}
-          />
-
-          <div style={{ marginBottom: 8 }}>
-            <span className="muted" style={{ fontSize: "0.78rem", marginBottom: 4, display: "block" }}>
-              Hashtags
-            </span>
-            <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-              {editedHashtags.map((tag, i) => (
-                <span
-                  key={`${tag}-${i}`}
-                  className="pill"
-                  style={{ cursor: "pointer" }}
-                  onClick={() => removeHashtag(i)}
-                  title="Click to remove"
-                >
-                  #{tag} x
-                </span>
-              ))}
-            </div>
-          </div>
-
-          {editedCta && (
-            <div>
-              <span className="muted" style={{ fontSize: "0.78rem", marginBottom: 4, display: "block" }}>
-                CTA
-              </span>
-              <input
-                type="text"
-                value={editedCta}
-                onChange={(e) => setEditedCta(e.target.value)}
-                style={{ width: "100%" }}
-              />
-            </div>
-          )}
-        </div>
-      )}
     </>
   );
 }

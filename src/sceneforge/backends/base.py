@@ -1,9 +1,40 @@
 """Backend interfaces. Blocking/sequential — a call returns when the
 artifact file exists on disk (video backends poll internally)."""
 
+from contextvars import ContextVar
+from collections.abc import Callable
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+# A batch may catch ordinary provider errors and continue with the next item.
+class GenerationStopped(BaseException):
+    """Unwind the entire batch at a request boundary."""
+
+
+stop_requested: ContextVar[Callable[[], bool] | None] = ContextVar("stop_requested", default=None)
+
+
+def check_generation():
+    requested = stop_requested.get()
+    if requested and requested():
+        raise GenerationStopped()
+
+
+class SubmissionRejected(RuntimeError):
+    """The provider declined the initial request before starting a generation."""
+
+
+on_submission: ContextVar[Callable[[str, str, dict | None], None] | None] = ContextVar(
+    "on_submission", default=None
+)
+
+
+def submitted(provider: str, job_id: str, model: dict | None = None) -> None:
+    callback = on_submission.get()
+    if callback is not None:
+        callback(provider, job_id, model)
 
 
 @dataclass
@@ -62,5 +93,6 @@ class VideoBackend(ABC):
         image: Path | None,
         width: int,
         height: int,
+        seconds: int | None = None,
         timeout_s: float = 600,
     ) -> ClipResult: ...

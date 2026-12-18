@@ -1,29 +1,28 @@
-"""OpenRouter video backend — Seedance 1.5 Pro, Seedance 2.0, and other models
-at significantly lower prices than Together AI."""
+"""OpenRouter video submission, status and authenticated content retrieval."""
 
-import json
+import re
+import tempfile
 import time
-import urllib.request
-
-from ..config import VIDEO_POLL_INTERVAL_S
-import subprocess
 from pathlib import Path
 
-from ..util import image_data_uri
-from .base import ClipResult, VideoBackend
+import httpx
+
+from ..config import VIDEO_POLL_INTERVAL_S
+from ..util import ffprobe_duration, image_data_uri
+from .base import submitted, ClipResult, VideoBackend
+
+VIDEOS = "https://openrouter.ai/api/v1/videos"
 
 
-def _download_with_auth(url: str, out_path: Path, api_key: str) -> None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        ["curl", "-L", "--fail", "--silent", "--show-error",
-         "-H", f"Authorization: Bearer {api_key}",
-         "-H", "User-Agent: SceneForge/1.0",
-         "-o", str(out_path), url],
-        capture_output=True, text=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"Download failed for {url}: {result.stderr.strip()}")
+def _headers(api_key: str) -> dict:
+    return {"Authorization": f"Bearer {api_key}", "User-Agent": "SceneForge/1.0"}
+
+
+def video_status(job_id: str, api_key: str) -> dict:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", job_id):
+        raise ValueError("Unsupported video job ID")
+    response = httpx.get(f"{VIDEOS}/{job_id}", headers=_headers(api_key), timeout=30)
+    return response.raise_for_status().json()
 
 
 class OpenRouterVideoBackend(VideoBackend):
@@ -47,54 +46,42 @@ class OpenRouterVideoBackend(VideoBackend):
                 "frame_type": "first_frame",
             }]
 
-        req = urllib.request.Request(
-            "https://openrouter.ai/api/v1/videos",
-            data=json.dumps(body).encode(),
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "SceneForge/1.0",
-            },
-        )
-        resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
+        response = httpx.post(VIDEOS, json=body, headers=_headers(api_key), timeout=30)
+        resp = response.raise_for_status().json()
         job_id = resp.get("id") or resp.get("job_id")
-        if not job_id:
-            raise RuntimeError(f"No job ID in response: {resp}")
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", job_id):
+            raise RuntimeError("OpenRouter did not return a supported video job ID")
+        submitted("OpenRouter", job_id, self.model)
 
         deadline = time.monotonic() + timeout_s
         while True:
-            poll_req = urllib.request.Request(
-                f"https://openrouter.ai/api/v1/videos/{job_id}",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "User-Agent": "SceneForge/1.0",
-                },
-            )
-            status_resp = json.loads(urllib.request.urlopen(poll_req, timeout=30).read())
+            status_resp = video_status(job_id, api_key)
             status = status_resp.get("status", "")
             if status in ("completed", "succeeded", "success"):
                 break
             if status in ("failed", "error", "cancelled"):
-                detail = status_resp.get("error") or status
-                raise RuntimeError(f"Video job {job_id} failed: {detail}")
+                raise RuntimeError(f"Video job {job_id} ended with status {status}")
             if time.monotonic() > deadline:
                 raise TimeoutError(f"Video job {job_id} still '{status}' after {timeout_s}s")
             time.sleep(max(VIDEO_POLL_INTERVAL_S, 15))
 
-        urls = status_resp.get("unsigned_urls", [])
-        if urls:
-            video_url = urls[0]
-        else:
-            video_url = f"https://openrouter.ai/api/v1/videos/{job_id}/content?index=0"
+        # Use the same bounded, fixed-origin download as interrupted job recovery.
+        from .retrieve import download_media
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        _download_with_auth(video_url, out_path, api_key)
+        with tempfile.TemporaryDirectory(dir=out_path.parent) as tmp:
+            pending = Path(tmp) / "clip.mp4"
+            with pending.open("xb") as target:
+                download_media("OpenRouter", job_id, status_resp, None, target)
+            duration = ffprobe_duration(pending)
+            if not duration or duration <= 0:
+                raise ValueError("Invalid OpenRouter video")
+            pending.replace(out_path)
 
-        from ..util import ffprobe_duration
         return ClipResult(
             path=out_path,
             prompt=prompt,
             model=self.model.get("key", self.model["id"]),
             job_id=job_id,
-            duration_s=ffprobe_duration(out_path),
+            duration_s=duration,
         )

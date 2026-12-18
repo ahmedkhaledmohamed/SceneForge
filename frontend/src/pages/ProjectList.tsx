@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { useAuth } from "../AuthProvider";
@@ -8,7 +8,7 @@ import { SkeletonGrid } from "../components/Skeleton";
 import { useProfileScope } from "../hooks";
 import { DEMO_PROFILE, DEMO_PROJECTS } from "../demo";
 import { useIsDemo } from "../DemoContext";
-import { setLastProfile } from "./ProfileList";
+import { ImportZipButton, setLastProfile } from "./ProfileList";
 import { toastError, toastOk } from "../components/toast";
 import type { ProfileDoc } from "../types";
 import { timeAgo } from "../util";
@@ -18,6 +18,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
   const refresh = () => client.invalidateQueries({ queryKey: ["profile", prof] });
   const { data: models } = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: Infinity });
   const [editingStyle, setEditingStyle] = useState(false);
+  const [common, setCommon] = useState(profile.direction?.text ?? "");
   const [anchor, setAnchor] = useState(profile.style.anchor);
 
   const addChar = useMutation({
@@ -37,8 +38,8 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
     onError: (e) => toastError(String(e)),
   });
   const patchStyle = useMutation({
-    mutationFn: () => api.patchProfile(prof, { anchor }),
-    onSuccess: () => { toastOk("style updated"); setEditingStyle(false); refresh(); },
+    mutationFn: () => api.patchProfile(prof, { anchor, direction: { text: common } }),
+    onSuccess: () => { client.invalidateQueries({ queryKey: ["project", prof] }); toastOk("profile direction saved"); setEditingStyle(false); refresh(); },
     onError: (e) => toastError(String(e)),
   });
 
@@ -47,6 +48,9 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
       <div className="row" style={{ justifyContent: "space-between" }}>
         {editingStyle ? (
           <div className="row" style={{ flex: 1 }}>
+            <textarea style={{ width: "100%" }} rows={2} maxLength={4000}
+              placeholder="Shared instructions for all projects in this profile"
+              aria-label="Profile direction" value={common} onChange={e => setCommon(e.target.value)} />
             <input value={anchor} onChange={(e) => setAnchor(e.target.value)}
                    style={{ flex: 1 }} placeholder="style anchor" />
             <button onClick={() => patchStyle.mutate()} disabled={patchStyle.isPending}>save</button>
@@ -55,12 +59,13 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
         ) : (
           <>
             <div>
+              {profile.direction?.text && <div>{profile.direction.text}</div>}
               <span className="mono muted">style: </span>
               {profile.style.anchor || <em className="muted">none set</em>}
             </div>
             <div className="row">
-              <button className="ghost" onClick={() => { setAnchor(profile.style.anchor); setEditingStyle(true); }}>
-                edit style
+              <button className="ghost" onClick={() => { setCommon(profile.direction?.text ?? ""); setAnchor(profile.style.anchor); setEditingStyle(true); }}>
+                edit profile direction
               </button>
               <select className="mono" style={{ fontSize: "0.72rem" }}
                 value={profile.defaults.image_model}
@@ -137,43 +142,6 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
   );
 }
 
-function ImportZipButton({ prof, onImport }: { prof: string; onImport: () => void }) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const navigate = useNavigate();
-
-  const handleFile = async (file: File) => {
-    const form = new FormData();
-    form.set("file", file);
-    try {
-      const project = await api.importZip(prof, form);
-      toastOk(`Imported "${project.name}"`);
-      onImport();
-      navigate(`/${prof}/p/${project.slug}`);
-    } catch (e) {
-      toastError(String(e));
-    }
-  };
-
-  return (
-    <>
-      <button className="ghost" onClick={() => fileRef.current?.click()}>
-        Import zip
-      </button>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".zip"
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleFile(f);
-          e.target.value = "";
-        }}
-      />
-    </>
-  );
-}
-
 export default function ProjectList() {
   const { prof = "" } = useParams();
   const isDemo = useIsDemo();
@@ -247,7 +215,7 @@ export default function ProjectList() {
           <span className="mono muted">{stats.projects} projects</span>
           <span className="mono muted">{stats.images} images</span>
           <span className="mono muted">{stats.clips_completed} clips ({stats.clips_kept} kept)</span>
-          {stats.spent_usd > 0 && <span className="mono" style={{ color: "var(--gold)" }}>${stats.spent_usd.toFixed(2)} GPU spend</span>}
+          {stats.spent_usd > 0 && <span className="mono" style={{ color: "var(--gold)" }}>${stats.spent_usd.toFixed(2)} estimated cost</span>}
           {Object.keys(stats.models_used).length > 0 && (
             <span className="mono muted">
               models: {Object.entries(stats.models_used)
@@ -269,8 +237,8 @@ export default function ProjectList() {
                 {effectiveProfile.has_keys ? "✓" : "○"}
               </span>
               <span className={effectiveProfile.has_keys ? "muted" : ""}>
-                {effectiveProfile.has_keys ? "API keys configured" : (
-                  <>API keys needed — <Link to={`/${prof}/settings`}>go to Settings</Link></>
+                {effectiveProfile.has_keys ? "Text provider configured" : (
+                  <>Check the text provider — <Link to={`/${prof}/settings`}>go to Settings</Link></>
                 )}
               </span>
             </div>
@@ -357,7 +325,7 @@ export default function ProjectList() {
             <b>Start from template</b>
             <button className="ghost" onClick={() => { setShowTemplates(false); setSelectedTemplate(null); }}>cancel</button>
           </div>
-          <p className="muted" style={{ margin: "4px 0 10px" }}>Choose a template, then name your project.</p>
+          <p className="muted" style={{ margin: "4px 0 10px" }}>Choose a template, then name your project. Shots start unlocked and follow the current profile. Media and generation history stay behind.</p>
           <div className="grid-cards" style={{ marginBottom: 12 }}>
             {templates?.map((t) => (
               <div
@@ -373,8 +341,11 @@ export default function ProjectList() {
                 <b>{t.name}</b>
                 <div className="row" style={{ marginTop: 6 }}>
                   <span className="pill">{t.scenes} scenes</span>
+                  <span className="pill">{t.shots} shots</span>
+                  {t.aspect && <span className="pill">{t.aspect}</span>}
                   {t.builtin && <span className="pill muted">built-in</span>}
                 </div>
+                {selectedTemplate === t.slug && t.concept && <p style={{ overflowWrap: "anywhere" }}>{t.concept}</p>}
               </div>
             ))}
           </div>

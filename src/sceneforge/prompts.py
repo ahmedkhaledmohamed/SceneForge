@@ -10,6 +10,8 @@ garment-fidelity clauses that refer to the reference images in the
 order ops.py sends them: character refs first, then item photos.
 """
 
+from .config import generate_structured_text, generate_text
+from .context import resolve, with_direction
 from .project import Project, Scene
 
 ENHANCE_SYSTEM = (
@@ -34,7 +36,6 @@ Enhance this into a detailed image generation prompt (40-80 words)."""
 def enhance_prompt(project: Project, scene: Scene, profile=None) -> str:
     """Call the LLM to expand a short scene description into a detailed
     image generation prompt, using the scene's context."""
-    from .config import DEFAULT_LLM_MODEL, TOGETHER_BASE_URL, together_api_key
 
     anchor = scene.style_override or project.style.anchor
     character_line = ""
@@ -63,18 +64,15 @@ def enhance_prompt(project: Project, scene: Scene, profile=None) -> str:
         suffix_line=suffix_line,
     )
 
-    from openai import OpenAI
-    client = OpenAI(api_key=together_api_key(), base_url=TOGETHER_BASE_URL)
-    response = client.chat.completions.create(
-        model=DEFAULT_LLM_MODEL,
+    text = generate_text(
+        profile=profile,
         messages=[
             {"role": "system", "content": ENHANCE_SYSTEM},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=0.7,
         max_tokens=200,
     )
-    return response.choices[0].message.content.strip().strip('"')
+    return text.strip().strip('"')
 
 DEFAULT_SUFFIX = (
     "photorealistic, cinematic composition, vertical framing, "
@@ -148,7 +146,7 @@ def compose_prompt(project: Project, scene: Scene, profile=None,
     cleaned = [p.strip().rstrip(".") for p in parts if p and p.strip()]
     if not cleaned:
         raise ValueError(f"Nothing to compose for {scene.id}: empty description and style")
-    return ". ".join(cleaned) + "."
+    return with_direction(resolve(profile, project, scene), ". ".join(cleaned) + ".")
 
 
 # --------------------------------------------------------------- captions
@@ -191,13 +189,9 @@ def generate_caption(
     platform: str = "instagram",
     tone: str = "playful",
     model: str | None = None,
+    profile=None,
 ) -> dict:
     """Call the LLM to produce a social-media caption with hashtags."""
-    from .config import DEFAULT_LLM_MODEL, TOGETHER_BASE_URL, together_api_key
-    from openai import OpenAI
-
-    model = model or DEFAULT_LLM_MODEL
-    client = OpenAI(api_key=together_api_key(), base_url=TOGETHER_BASE_URL)
 
     scene_lines = "\n".join(
         f"- {desc}" for desc in scene_descriptions if desc.strip()
@@ -233,22 +227,7 @@ def generate_caption(
         {"role": "user", "content": user_prompt},
     ]
 
-    last_error = None
-    for _ in range(2):
-        response = client.chat.completions.create(
-            model=model, messages=messages, temperature=0.7,
-        )
-        raw = response.choices[0].message.content
-        try:
-            return _parse_caption(raw)
-        except ValueError as exc:
-            last_error = exc
-            messages.append({"role": "assistant", "content": raw})
-            messages.append({
-                "role": "user",
-                "content": f"That was invalid ({exc}). Output only the JSON object.",
-            })
-    raise ValueError(f"Caption generation failed after retry: {last_error}")
+    return generate_structured_text(messages, _parse_caption, profile=profile, model=model)
 
 
 def _parse_caption(raw: str) -> dict:
@@ -282,7 +261,7 @@ def _parse_caption(raw: str) -> dict:
 # ---------------------------------------------------------------- shot list
 
 SHOT_LIST_SYSTEM = (
-    "You are a creative director for social media content. Given a concept, "
+    "You are a video director planning a coherent sequence. Given a concept, "
     "generate a shot list for a photo/video series. For each shot, provide: "
     "description (what's in the scene), composition (camera angle/framing), "
     "shot_type (one of: hero, detail, transition, broll, wide, overhead), "
@@ -293,7 +272,7 @@ SHOT_LIST_SYSTEM = (
 
 SHOT_LIST_USER = """Concept: {concept}
 {style_line}{character_line}
-Generate exactly {num_scenes} shots for a short social-media content series.
+Generate exactly {num_scenes} shots for the video. Follow the brief and preserve continuity across shots.
 Return only the JSON object."""
 
 
@@ -303,13 +282,9 @@ def generate_shot_list(
     character_desc: str = "",
     num_scenes: int = 8,
     model: str | None = None,
+    profile=None,
 ) -> list[dict]:
     """Call the LLM to produce a structured shot list from a concept."""
-    from .config import DEFAULT_LLM_MODEL, TOGETHER_BASE_URL, together_api_key
-    from openai import OpenAI
-
-    model = model or DEFAULT_LLM_MODEL
-    client = OpenAI(api_key=together_api_key(), base_url=TOGETHER_BASE_URL)
 
     style_line = f"Visual style: {style_anchor}\n" if style_anchor else ""
     character_line = f"Character: {character_desc}\n" if character_desc else ""
@@ -324,22 +299,7 @@ def generate_shot_list(
         {"role": "user", "content": user_prompt},
     ]
 
-    last_error = None
-    for _ in range(2):
-        response = client.chat.completions.create(
-            model=model, messages=messages, temperature=0.7,
-        )
-        raw = response.choices[0].message.content
-        try:
-            return _parse_shot_list(raw)
-        except ValueError as exc:
-            last_error = exc
-            messages.append({"role": "assistant", "content": raw})
-            messages.append({
-                "role": "user",
-                "content": f"That was invalid ({exc}). Output only the JSON object.",
-            })
-    raise ValueError(f"Shot list generation failed after retry: {last_error}")
+    return generate_structured_text(messages, _parse_shot_list, profile=profile, model=model)
 
 
 def _parse_shot_list(raw: str) -> list[dict]:
@@ -380,3 +340,73 @@ def _parse_shot_list(raw: str) -> list[dict]:
             "prompt": (shot.get("prompt") or "").strip(),
         })
     return result
+
+
+def suggest_sequence_edit(profile, instruction, timeline):
+    """Propose a cut using only numbered positions and numeric edit metadata."""
+    import json
+
+    system = """Plan changes to a video timeline. Output exactly one JSON object.
+"edits" contains ONLY the positions whose trim or volume changes. Use the 1-based
+input position (never source number), even when moving that item. Set only changed
+fields. Volume is integer percent 0 to 100. Trim is [start,end] in absolute source
+seconds within duration (minimum 0.1 seconds), or null to restore the full clip.
+To move an item, add "move_to" with its desired 1-based destination. To remove an item,
+set "remove":true. To repeat one immediately after itself, set "repeat":true.
+Use ONE object per affected input item. Combine changes to the same item.
+Example: mute the second item -> {"edits":[{"position":2,"volume":0}]}.
+Example: keep the last second of a 4s first item -> {"edits":[{"position":1,"trim":[3,4]}]}.
+Example: move item 4 to second place and halve its volume -> {"edits":[{"position":4,"move_to":2,"volume":50}]}.
+Use {"edits":[]} for unsupported or ambiguous instructions. Speed and crossfade are fixed.
+You cannot see footage, generate new media or perform actions outside the timeline."""
+    position = {"type": "integer", "minimum": 1, "maximum": len(timeline["items"])}
+    item = {
+        "type": "object", "additionalProperties": False, "required": ["position"],
+        "properties": {
+            "position": position, "move_to": position,
+            "remove": {"type": "boolean"}, "repeat": {"type": "boolean"},
+            "volume": {"type": "integer", "minimum": 0, "maximum": 100},
+            "trim": {"anyOf": [{"type": "null"}, {"type": "array", "minItems": 2,
+                                                 "maxItems": 2, "items": {"type": "number"}}]},
+        },
+    }
+    schema = {"type": "object", "additionalProperties": False, "required": ["edits"],
+              "properties": {"edits": {"type": "array", "items": item}}}
+    raw = generate_text([
+        {"role": "system", "content": system},
+        {"role": "user", "content": json.dumps({"instruction": instruction, **timeline})},
+    ], profile=profile, structured=schema, max_tokens=4096)
+    try:
+        result = json.loads(raw)
+        if not isinstance(result, dict) or set(result) != {"edits"} or not isinstance(result["edits"], list):
+            raise ValueError
+        count = len(timeline["items"])
+        order = list(range(1, count + 1))
+        changes = {}
+        for edit in result["edits"]:
+            if not isinstance(edit, dict) or type(edit.get("position")) is not int:
+                raise ValueError
+            pos = edit["position"]
+            if pos in changes or pos not in order:
+                raise ValueError
+            remove = edit.pop("remove", False)
+            repeat = edit.pop("repeat", False)
+            dest = edit.pop("move_to", None)
+            if type(remove) is not bool or type(repeat) is not bool:
+                raise ValueError
+            if remove:
+                if repeat or dest is not None or len(edit) != 1:
+                    raise ValueError
+                order.remove(pos)
+                continue
+            if dest is not None:
+                if type(dest) is not int or not 1 <= dest <= len(order):
+                    raise ValueError
+                order.remove(pos)
+                order.insert(dest - 1, pos)
+            if repeat:
+                order.insert(order.index(pos) + 1, pos)
+            changes[pos] = edit
+        return [changes.get(i, {"position": i}) for i in order]
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("The model returned an unreadable edit. Try a simpler instruction.") from exc

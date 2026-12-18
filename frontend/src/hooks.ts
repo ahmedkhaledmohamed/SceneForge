@@ -19,8 +19,13 @@ export function useProject(prof: string, slug: string) {
 export function useModels() {
   const isDemo = useIsDemo();
   return useQuery({
-    queryKey: ["models"],
-    queryFn: () => (isDemo ? Promise.resolve(DEMO_MODELS) : api.models()),
+    queryKey: ["models", isDemo],
+    queryFn: async (): ReturnType<typeof api.models> => {
+      if (!isDemo) return api.models();
+      return Object.fromEntries(Object.entries(DEMO_MODELS).map(([key, model]) => [
+        key, { ...model, estimates: { 5: model.price } },
+      ]));
+    },
     staleTime: Infinity,
   });
 }

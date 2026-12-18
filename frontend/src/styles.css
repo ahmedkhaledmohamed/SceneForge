@@ -330,3 +330,16 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
   table { font-size: 0.72rem; }
   th, td { padding: 6px; }
 }
+
+.direction-field { margin-block: 14px; }
+.direction-field .row { justify-content: space-between; margin-bottom: 6px; }
+.direction-field strong { color: var(--cream); font-size: .84rem; }
+.direction-field select { font-size: .75rem; padding: 5px 8px; }
+.direction-field textarea { width: 100%; resize: vertical; }
+.direction-field textarea:disabled { opacity: .5; }
+.shot-controls { border-block: 1px solid var(--line); padding-block: 12px; }
+.shot-controls select { min-width: 0; flex: 1; }
+.shot-controls input { width: 100%; margin-top: 8px; }
+.generation-context { margin-block: 6px; font-size: .8rem; overflow-wrap: anywhere; }
+.generation-context summary { color: var(--gold); cursor: pointer; }
+.generation-context > div { margin-top: 6px; white-space: pre-wrap; }

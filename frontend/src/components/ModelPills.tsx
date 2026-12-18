@@ -21,11 +21,11 @@ export function ModelPills({ kind, value, onChange }: {
             borderRadius: 20,
             whiteSpace: "nowrap",
           }}
-          title={m.notes ?? ""}
+          title={m.fallback ? `Estimate includes fallback to ${m.fallback}. ${m.notes ?? ""}` : m.notes ?? ""}
         >
           {key}
           <span className="muted" style={{ marginLeft: 4, fontSize: "0.64rem" }}>
-            ${m.price}
+            ${m.estimates[5]}{kind === "video" ? " / 5s" : ""}
           </span>
           {m.max_refs ? (
             <span className="muted" style={{ marginLeft: 2, fontSize: "0.58rem" }}>
@@ -40,7 +40,7 @@ export function ModelPills({ kind, value, onChange }: {
 
 export function CostBadge({ model, count = 1 }: { model: string; count?: number }) {
   const { data: models } = useModels();
-  const price = models?.[model]?.price ?? 0;
+  const price = models?.[model]?.estimates[5] ?? 0;
   const total = price * count;
   if (total === 0) return null;
   return (

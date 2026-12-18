@@ -13,6 +13,8 @@ def merge_audio_video(video_path: Path, audio_path: Path,
     run_ffmpeg([
         "-i", str(video_path),
         "-i", str(audio_path),
+        "-map", "0:v:0", "-map", "1:a:0",
+        "-af", "apad",
         "-c:v", "copy",
         "-c:a", "aac",
         "-shortest",

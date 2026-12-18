@@ -5,6 +5,7 @@ parameters (dimensions, speed, crossfade) live in each project's
 project.json so they travel with the project.
 """
 
+import math
 import os
 import threading
 
@@ -293,52 +294,169 @@ def get_active_profile():
     return getattr(_active_profile, "value", None)
 
 
+class MissingCredential(RuntimeError):
+    pass
+
+
+def _credential(profile, field: str, env: str, label: str) -> str:
+    # Environment credentials are reserved for profileless CLI operations.
+    profile = profile if profile is not None else get_active_profile()
+    if profile is not None:
+        value = getattr(profile.keys, field, "")
+        if not value:
+            raise MissingCredential(f"Configure the {label} in this profile's settings.")
+        return value
+    value = os.environ.get(env)
+    if not value:
+        raise MissingCredential(f"Set {env} to configure the {label}.")
+    return value
+
+
 def together_api_key(profile=None) -> str:
-    profile = profile or get_active_profile()
-    if profile and profile.keys.together:
-        return profile.keys.together
-    key = os.environ.get("TOGETHER_API_KEY")
-    if not key:
-        raise RuntimeError(
-            "No Together API key. Add it in profile settings or .env."
-        )
-    return key
+    return _credential(profile, "together", "TOGETHER_API_KEY", "Together API key")
 
 
 def openrouter_api_key(profile=None) -> str:
+    return _credential(profile, "openrouter", "OPENROUTER_API_KEY", "OpenRouter API key")
+
+
+def ollama_model() -> str:
+    """Only the server operator can enable a local model."""
+    name = os.environ.get("SCENEFORGE_OLLAMA_MODEL", "").strip()
+    return "" if name.lower().endswith((":cloud", "-cloud")) else name
+
+
+def _ollama_text(model, messages, *, structured, max_tokens):
+    import httpx
+
+    if not model or model != ollama_model():
+        raise TextGenerationError("This Ollama model is unavailable. Choose a text model in Settings.")
+    # Use a fixed loopback address, without environment proxies, API keys or redirects.
+    try:
+        with httpx.Client(base_url="http://127.0.0.1:11434", trust_env=False,
+                          timeout=httpx.Timeout(180, connect=3)) as client:
+            tags = client.get("/api/tags", timeout=5).raise_for_status().json()
+            if not any(item.get("name") == model and not item.get("remote_host")
+                       and not item.get("remote_model") and item.get("size", 0) > 0
+                       for item in tags["models"]):
+                raise TextGenerationError("The configured Ollama model is not installed locally.")
+            body = {"model": model, "messages": messages, "stream": False, "think": False,
+                    "options": {"temperature": 0.7, "num_predict": max_tokens or 8192}}
+            if isinstance(structured, dict):
+                body["format"] = structured
+                body["options"]["temperature"] = 0
+            elif structured:
+                body["format"] = "json"
+            result = client.post("/api/chat", json=body).raise_for_status().json()
+            text = result["message"]["content"]
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise TextGenerationError("Check that Ollama is running with the selected model on the Studio server.") from exc
+    if not isinstance(text, str) or not text.strip() or result.get("done_reason") == "length":
+        raise TextGenerationError("Ollama returned incomplete text. Try a shorter brief or fewer scenes.")
+    return text
+
+
+def text_settings(profile=None) -> dict:
     profile = profile or get_active_profile()
-    if profile and getattr(profile, 'keys', None) and getattr(profile.keys, 'openrouter', ''):
-        return profile.keys.openrouter
-    key = os.environ.get("OPENROUTER_API_KEY")
-    if not key:
-        raise RuntimeError(
-            "No OpenRouter API key. Add it in profile settings or .env."
+    provider = getattr(profile, "text_provider", "together")
+    model = getattr(profile, "text_model", "")
+    if provider == "together":
+        model = model or DEFAULT_LLM_MODEL
+    elif provider == "ollama":
+        if not model or model != ollama_model():
+            raise TextGenerationError("This Ollama model is unavailable. Choose a text model in Settings.")
+    elif provider != "openrouter" or not model:
+        raise ValueError("Choose a text provider and model in Settings.")
+    return {"provider": provider, "model": model}
+
+
+class TextGenerationError(RuntimeError):
+    pass
+
+
+def generate_text(messages, *, profile=None, model=None, structured=False, **options) -> str:
+    from .backends.base import check_generation
+    check_generation()
+    settings = text_settings(profile)
+    if settings["provider"] == "ollama":
+        return _ollama_text(model or settings["model"], messages, structured=structured,
+                            max_tokens=options.get("max_tokens"))
+
+    from openai import OpenAI, OpenAIError
+    if settings["provider"] == "openrouter":
+        key, url = openrouter_api_key(profile), "https://openrouter.ai/api/v1"
+    else:
+        key, url = together_api_key(profile), TOGETHER_BASE_URL
+    try:
+        client = OpenAI(api_key=key, base_url=url, max_retries=0, timeout=120)
+    except (ImportError, ValueError, OpenAIError) as exc:
+        raise TextGenerationError("Check the server's text provider and network configuration.") from exc
+    try:
+        response = client.chat.completions.create(
+            model=model or settings["model"], messages=messages, temperature=0.7, **options,
         )
-    return key
+        message = response.choices[0].message if response.choices else None
+        text = getattr(message, "content", None)
+    except OpenAIError as exc:
+        raise TextGenerationError(
+            "Text generation failed. Check the provider, model and key in Settings before retrying."
+        ) from exc
+    finally:
+        client.close()
+    if not isinstance(text, str) or not text.strip():
+        raise TextGenerationError("The selected model returned no text.")
+    return text
+
+
+def generate_structured_text(messages, parse, *, profile=None, model=None):
+    """Allow one correction for invalid model output. Never replay a transport error."""
+    for attempt in range(2):
+        raw = generate_text(messages, profile=profile, model=model, structured=True)
+        try:
+            return parse(raw)
+        except (ValueError, TypeError, AttributeError) as exc:
+            if attempt:
+                raise TextGenerationError("The model did not return the requested JSON format.") from exc
+            messages = [
+                *messages,
+                {"role": "assistant", "content": raw},
+                {"role": "user", "content": "Use the requested JSON object and field types. Output only JSON."},
+            ]
 
 
 def runpod_api_key(profile=None) -> str:
-    profile = profile or get_active_profile()
-    if profile and profile.keys.runpod_api:
-        return profile.keys.runpod_api
-    key = os.environ.get("RUNPOD_API_KEY")
-    if not key:
-        raise RuntimeError(
-            "No RunPod API key. Add it in profile settings or .env."
-        )
-    return key
+    return _credential(profile, "runpod_api", "RUNPOD_API_KEY", "RunPod API key")
 
 
 def runpod_endpoint_id(profile=None) -> str:
-    profile = profile or get_active_profile()
-    if profile and profile.keys.runpod_endpoint:
-        return profile.keys.runpod_endpoint
-    endpoint = os.environ.get("RUNPOD_ENDPOINT_ID")
-    if not endpoint:
-        raise RuntimeError(
-            "No RunPod endpoint ID. Add it in profile settings or .env."
-        )
-    return endpoint
+    return _credential(profile, "runpod_endpoint", "RUNPOD_ENDPOINT_ID", "RunPod endpoint ID")
+
+
+def media_quote(key: str, kind: str, seconds: int = 5) -> dict:
+    """Estimate the most expensive eligible route after a submission rejection."""
+    candidates = []
+    prices = []
+    while key not in candidates:
+        model = resolve_model(key, kind)
+        candidates.append(key)
+        price = model["price"]
+        if kind == "video":
+            if type(seconds) is not int or seconds <= 0:
+                raise ValueError("Choose a positive whole number of seconds.")
+            if model["backend"] != "fake":
+                if seconds not in model.get("durations", [5]):
+                    raise ValueError(f"{key} does not support {seconds}-second clips.")
+                if seconds != 5 and "price_per_s" not in model:
+                    raise ValueError(f"Only five-second pricing is available for {key}.")
+            if "price_per_s" in model:
+                price = model["price_per_s"] * seconds
+        if not math.isfinite(price) or price < 0:
+            raise ValueError("Check the model price.")
+        prices.append(round(price, 8))
+        if not model.get("fallback"):
+            return {"models": candidates, "unit_usd": max(prices)}
+        key = model["fallback"]
+    raise ValueError("Circular fallback configuration.")
 
 
 def resolve_model(key: str, kind: str) -> dict:

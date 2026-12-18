@@ -30,7 +30,7 @@ def test_export_includes_manifest(tmp_path):
         manifest = json.loads(zf.read("manifest.json"))
         assert manifest["project_name"] == "Test Project"
         assert manifest["scenes"] == 1
-        assert manifest["version"] == 1
+        assert manifest["version"] == 2
 
 
 def test_export_includes_refs(tmp_path):
@@ -49,7 +49,7 @@ def test_export_includes_refs(tmp_path):
         assert any("dress.png" in n for n in names)
 
 
-def test_export_includes_kept_clips(tmp_path):
+def test_export_includes_kept_and_unkept_clips(tmp_path):
     proj = Project(name="Test", root=tmp_path)
     clips_dir = proj.clips_dir
     clips_dir.mkdir(parents=True)
@@ -65,7 +65,7 @@ def test_export_includes_kept_clips(tmp_path):
     with zipfile.ZipFile(BytesIO(data)) as zf:
         names = zf.namelist()
         assert "clips/clip-01.mp4" in names
-        assert "clips/clip-02.mp4" not in names
+        assert "clips/clip-02.mp4" in names
 
 
 def test_import_creates_project(tmp_path):

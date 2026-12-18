@@ -37,6 +37,12 @@ def create_project(client, prof, name="Looks", **kwargs):
     return r.json()["slug"]
 
 
+def start_batch(client, prof, slug, payload):
+    url = f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes"
+    estimate = client.post(url + "/estimate", json=payload).json()
+    return client.post(url, json={**payload, "confirmation": estimate["confirmation"]})
+
+
 def wait_job(client, prof, slug, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -68,8 +74,7 @@ def test_batch_generates_all_missing(tmp_path):
     wait_job(client, prof, slug)
 
     # now batch — should only generate for scene-02 and scene-03
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                    json={})
+    r = start_batch(client, prof, slug, {})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -93,8 +98,7 @@ def test_batch_nothing_to_generate(tmp_path):
     wait_job(client, prof, slug)
 
     # batch should report nothing to do
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                    json={})
+    r = start_batch(client, prof, slug, {})
     assert r.status_code == 202
     body = r.json()
     assert body["started"] is None
@@ -127,8 +131,7 @@ def test_batch_budget_exceeded(tmp_path):
 
     # With fake-image price=0, budget check won't trigger.
     # This test verifies the endpoint returns 202 with price=0 (no budget issue).
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                    json={})
+    r = start_batch(client, prof, slug, {})
     assert r.status_code == 202
 
 
@@ -142,8 +145,7 @@ def test_batch_structured_progress(tmp_path):
         client.post(f"/api/profiles/{prof}/projects/{slug}/scenes",
                     json={"description": desc})
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                    json={})
+    r = start_batch(client, prof, slug, {})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
 
@@ -162,8 +164,7 @@ def test_batch_no_scenes(tmp_path):
     prof = create_profile(client)
     slug = create_project(client, prof)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                    json={})
+    r = start_batch(client, prof, slug, {})
     assert r.status_code == 202
     body = r.json()
     assert body["started"] is None
@@ -178,8 +179,7 @@ def test_batch_respects_model_override(tmp_path):
     client.post(f"/api/profiles/{prof}/projects/{slug}/scenes",
                 json={"description": "model test"})
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                    json={"model": "fake-image"})
+    r = start_batch(client, prof, slug, {"model": "fake-image"})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -214,8 +214,7 @@ def test_job_results_field_present(tmp_path):
     # but when a job completes it should
     client.post(f"/api/profiles/{prof}/projects/{slug}/scenes",
                 json={"description": "results test"})
-    client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-scenes",
-                json={})
+    start_batch(client, prof, slug, {})
     job = wait_job(client, prof, slug)
     assert "results" in job
     assert isinstance(job["results"], list)

@@ -28,21 +28,18 @@ def project_analytics(project: Project) -> dict:
     total_clips = 0
     total_kept = 0
     total_spend = 0.0
+    for cost in project.generation_costs():
+        spend_by_model[cost.model] += cost.usd
+        total_spend += cost.usd
 
     for scene in project.scenes:
         for img in scene.images:
-            cost = img.meta.get("cost_usd", 0.0) or 0.0
-            spend_by_model[img.model] += cost
             images_by_model[img.model] += 1
             total_images += 1
-            total_spend += cost
 
     for clip in project.clips:
-        cost = clip.meta.get("cost_usd", 0.0) or 0.0
-        spend_by_model[clip.model] += cost
         clips_by_model[clip.model] += 1
         total_clips += 1
-        total_spend += cost
         if clip.kept:
             clips_kept_by_model[clip.model] += 1
             total_kept += 1
@@ -94,25 +91,19 @@ def profile_analytics(profile_root: Path) -> dict:
     for pj in sorted(projects_dir.glob(f"*/{PROJECT_FILE}")):
         project = Project.load(pj.parent)
         project_count += 1
+        for cost in project.generation_costs():
+            spend_by_model[cost.model] += cost.usd
+            spend_by_week[_week_key(cost.created_at)] += cost.usd
+            total_spend += cost.usd
 
         for scene in project.scenes:
             for img in scene.images:
-                cost = img.meta.get("cost_usd", 0.0) or 0.0
-                spend_by_model[img.model] += cost
                 images_by_model[img.model] += 1
                 total_images += 1
-                total_spend += cost
-                week = _week_key(img.created_at)
-                spend_by_week[week] += cost
 
         for clip in project.clips:
-            cost = clip.meta.get("cost_usd", 0.0) or 0.0
-            spend_by_model[clip.model] += cost
             clips_by_model[clip.model] += 1
             total_clips += 1
-            total_spend += cost
-            week = _week_key(clip.created_at)
-            spend_by_week[week] += cost
             if clip.kept:
                 clips_kept_by_model[clip.model] += 1
                 total_kept += 1

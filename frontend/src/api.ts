@@ -1,4 +1,9 @@
-import type { Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, ShotListItem, ShotTypeInfo } from "./types";
+import type { Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
+
+type ProjectTemplate = {
+  name: string; slug: string; scenes: number; shots: number; builtin: boolean;
+  aspect: string | null; concept: string;
+};
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
@@ -49,6 +54,22 @@ const patch = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+type ImageEstimate = {
+  unit_usd: number; models: string[]; images: number; cost_usd: number;
+  spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
+  rows: { scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
+    references: string[]; omitted_references: string[] }[];
+};
+
+export type SuggestedItem = { position: number; trim: [number, number] | null; volume: number };
+
+type VideoRoute = { cid: string; action: "generate" | "upgrade" } | { pending: boolean };
+
+function videoPath(route: VideoRoute) {
+  if ("cid" in route) return `clips/${encodeURIComponent(route.cid)}/${route.action}`;
+  return route.pending ? "clips/generate-all" : "generate-all-clips-batch";
+}
+
 function p(prof: string, slug: string) {
   return `/profiles/${prof}/projects/${slug}`;
 }
@@ -66,10 +87,13 @@ export const api = {
   quickGenerate: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
   quickResults: (prof: string) =>
-    request<{ images: QuickImage[]; clips: QuickClip[] }>(`/profiles/${prof}/quick-generate/results`),
+    request<{ images: QuickImage[]; clips: QuickClip[]; job?: Job | null }>(`/profiles/${prof}/quick-generate/results`),
   saveQuickToProject: (prof: string, file: string, targetSlug: string) =>
     request(`/profiles/${prof}/quick-generate/save-to-project`,
       json({ file, target_slug: targetSlug })),
+
+  createStandalone: (body: { name: string; concept: string; aspect: string } | { name: string; template: string }) =>
+    request<Project>("/projects", json(body)),
 
   // profiles
   profiles: () => request<ProfileSummary[]>("/profiles"),
@@ -77,15 +101,21 @@ export const api = {
   profile: (prof: string) => request<ProfileDoc>(`/profiles/${prof}`),
   patchProfile: (prof: string, body: unknown) => request<ProfileDoc>(`/profiles/${prof}`, patch(body)),
   deleteProfile: (prof: string) => request(`/profiles/${prof}`, { method: "DELETE" }),
+  editors: (prof: string) =>
+    request<{ id: string; email: string; can_generate: boolean }[]>(`/profiles/${prof}/share`),
+  changeAccess: (prof: string, uid: string, access: "edit" | "generate" | "remove", previous: boolean) =>
+    request(`/profiles/${prof}/share/${uid}`, patch({ access, previous })),
   getBalance: (prof: string) =>
     request<{
       together: { status: string; dashboard?: string };
       runpod: { status: string; credit_balance?: number; spend_per_hr?: number };
     }>(`/profiles/${prof}/balance`),
   getSettings: (prof: string) =>
-    request<{ keys: { together: string; runpod_api: string; runpod_endpoint: string }; has_together: boolean; has_runpod: boolean }>(`/profiles/${prof}/settings`),
-  patchSettings: (prof: string, keys: Record<string, string>) =>
-    request(`/profiles/${prof}/settings`, patch({ keys })),
+    request<{
+      text_provider: string; text_model: string; default_text_model: string; ollama_model: string;
+      keys: { together: string; openrouter: string; runpod_api: string; runpod_endpoint: string }; has_together: boolean; has_openrouter: boolean; has_runpod: boolean }>(`/profiles/${prof}/settings`),
+  patchSettings: (prof: string, keys: Record<string, string>, text?: { text_provider: string; text_model: string }) =>
+    request(`/profiles/${prof}/settings`, patch({ keys, ...text })),
   addProfileCharacter: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/characters`, { method: "POST", body: form }),
   addProfileCharacterRef: (prof: string, cid: string, form: FormData) =>
@@ -134,8 +164,9 @@ export const api = {
     request<ProjectAnalytics>(`${p(prof, slug)}/analytics`),
 
   // templates
+  personalTemplates: () => request<ProjectTemplate[]>("/templates"),
   templates: (prof: string) =>
-    request<{ name: string; slug: string; scenes: number; builtin: boolean }[]>(
+    request<ProjectTemplate[]>(
       `/profiles/${prof}/templates`),
   saveAsTemplate: (prof: string, slug: string, name: string) =>
     request<{ slug: string; name: string; scenes: number }>(
@@ -151,6 +182,20 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  jobHistory: (prof: string, slug: string, offset: number) =>
+    request<{ items: (Job & { archived_at: number })[]; more: boolean }>(
+      `${p(prof, slug)}/job-history?offset=${offset}`),
+  stopJob: (prof: string, slug: string, job: string) =>
+    request<{ stop_requested: boolean }>(`${p(prof, slug)}/job/${job}/stop`, json({})),
+  confirmCharge: (prof: string, slug: string, job: string, index: number, usd: number) =>
+    request<{ recorded_usd: number }>(`${p(prof, slug)}/job/${job}/submissions/${index}/charge`, json({ usd })),
+  restoreSubmission: (prof: string, slug: string, job: string, index: number) =>
+    request<{ clip_id: string } | { scene_id: string; image_index: number } | { scene_id: string; take: number }>(`${p(prof, slug)}/job/${job}/submissions/${index}/restore`, json({})),
+  downloadSubmission: (prof: string, slug: string, job: string, index: number) =>
+    downloadFile(`${p(prof, slug)}/job/${job}/submissions/${index}/result`, "GET"),
+  submissionStatus: (prof: string, slug: string, job: string, index: number) =>
+    request<{ status: "completed" | "failed" | "pending" | "unknown" }>(
+      `${p(prof, slug)}/job/${job}/submissions/${index}`),
   job: (prof: string, slug: string) => request<Job>(`${p(prof, slug)}/job`),
 
   deleteProject: (prof: string, slug: string) =>
@@ -171,7 +216,7 @@ export const api = {
   brainstorm: (prof: string, slug: string, body: unknown) =>
     request<{ descriptions: string[] }>(`${p(prof, slug)}/brainstorm`, json(body)),
   generateShotList: (prof: string, slug: string, body: unknown) =>
-    request<{ shots: ShotListItem[] }>(`${p(prof, slug)}/generate-shot-list`, json(body)),
+    request<{ shots: ShotListItem[]; revision: string }>(`${p(prof, slug)}/generate-shot-list`, json(body)),
   applyShotList: (prof: string, slug: string, body: unknown) =>
     request(`${p(prof, slug)}/apply-shot-list`, json(body)),
   addScenesBulk: (prof: string, slug: string, body: unknown) =>
@@ -197,14 +242,19 @@ export const api = {
   deleteScene: (prof: string, slug: string, sid: string) =>
     request(`${p(prof, slug)}/scenes/${sid}`, { method: "DELETE" }),
   patchScene: (prof: string, slug: string, sid: string, body: unknown) =>
-    request(`${p(prof, slug)}/scenes/${sid}`, patch(body)),
+    request<Scene>(`${p(prof, slug)}/scenes/${sid}`, patch(body)),
   selectAll: (prof: string, slug: string) =>
     request<{ selected: number }>(`${p(prof, slug)}/select-all`, { method: "POST" }),
-  select: (prof: string, slug: string, sid: string, imageIndex: number | null) =>
-    request(`${p(prof, slug)}/scenes/${sid}/select`, json({ image_index: imageIndex })),
+  select: (prof: string, slug: string, sid: string, imageIndex: number | null, shotId: string | null, previous: number | null) =>
+    request(`${p(prof, slug)}/scenes/${sid}/select`, json({ image_index: imageIndex, shot_id: shotId, previous })),
 
   importImage: (prof: string, slug: string, sid: string, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/import-image`, { method: "POST", body: form }),
+  importFootage: (prof: string, slug: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request(`${p(prof, slug)}/clips/import`, { method: "POST", body: form });
+  },
   importClip: (prof: string, slug: string, sid: string, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/import-clip`, { method: "POST", body: form }),
 
@@ -212,33 +262,36 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/upgrade`, json(body)),
   inpaintImage: (prof: string, slug: string, sid: string, imgIdx: number, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/inpaint`, { method: "POST", body: form }),
-  upgradeClip: (prof: string, slug: string, cid: string, body: unknown) =>
-    request(`${p(prof, slug)}/clips/${cid}/upgrade`, json(body)),
-  generateImages: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/generate-images`, json(body)),
+  imageBatchEstimate: (prof: string, slug: string, body: unknown) =>
+    request<ImageEstimate & { confirmation: string }>(`${p(prof, slug)}/generate-all-scenes/estimate`, json(body)),
   generateAllScenes: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/generate-all-scenes`, json(body)),
+    request<{ started: string | null; note?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
   regenerateImage: (prof: string, slug: string, sid: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, json(body)),
   takes: (prof: string, slug: string, sid: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/${sid}/takes`, json(body)),
+  appendTake: (prof: string, slug: string, sid: string, index: number, file: string, created_at: string) =>
+    request<{ clip_id: string }>(`${p(prof, slug)}/scenes/${sid}/clips/${index}/sequence`, json({ file, created_at })),
   keep: (prof: string, slug: string, sid: string, index: number, kept: boolean) =>
     request(`${p(prof, slug)}/scenes/${sid}/clips/${index}/keep`, json({ kept })),
 
   createClip: (prof: string, slug: string, body: unknown) =>
     request(`${p(prof, slug)}/clips`, json(body)),
-  generateClip: (prof: string, slug: string, cid: string) =>
-    request(`${p(prof, slug)}/clips/${cid}/generate`, { method: "POST" }),
-  generateAllClips: (prof: string, slug: string) =>
-    request(`${p(prof, slug)}/clips/generate-all`, { method: "POST" }),
-  generateAllClipsBatch: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/generate-all-clips-batch`, json(body)),
+  videoBatchEstimate: (prof: string, slug: string, route: VideoRoute, body: unknown) =>
+    request<{
+      confirmation: string; cost_usd: number; budget_usd: number; spent_usd: number;
+      rows: { clip_id: string; scene_id: string | null; shot: string | null; source: string | null;
+        original: string | null; previous_attempt: boolean; extra_sources: boolean; seconds: number; models: string[]; unit_usd: number; prompt: string }[];
+    }>(`${p(prof, slug)}/${videoPath(route)}/estimate`, json(body)),
+  startVideoBatch: (prof: string, slug: string, route: VideoRoute, body: unknown) =>
+    request<{ started: string | null; note?: string }>(
+      `${p(prof, slug)}/${videoPath(route)}`, json(body)),
   patchClip: (prof: string, slug: string, cid: string, body: unknown) =>
     request(`${p(prof, slug)}/clips/${cid}`, patch(body)),
-  resetClip: (prof: string, slug: string, cid: string) =>
-    request(`${p(prof, slug)}/clips/${cid}/reset`, { method: "POST" }),
-  deleteClip: (prof: string, slug: string, cid: string) =>
-    request(`${p(prof, slug)}/clips/${cid}`, { method: "DELETE" }),
+  refineClip: (prof: string, slug: string, cid: string) =>
+    request<{ id: string }>(`${p(prof, slug)}/clips/${cid}/reset`, { method: "POST" }),
+  deleteClip: (prof: string, slug: string, cid: string, uses: number) =>
+    request(`${p(prof, slug)}/clips/${cid}?uses=${uses}`, { method: "DELETE" }),
   keepClip: (prof: string, slug: string, cid: string, kept: boolean) =>
     request(`${p(prof, slug)}/clips/${cid}/keep`, json({ kept })),
   addClipAudio: (prof: string, slug: string, cid: string, form: FormData) =>
@@ -247,9 +300,24 @@ export const api = {
     request(`${p(prof, slug)}/clips/${cid}/merge-audio`, { method: "POST" }),
   removeClipAudio: (prof: string, slug: string, cid: string) =>
     request(`${p(prof, slug)}/clips/${cid}/audio`, { method: "DELETE" }),
+  productionEstimate: (prof: string, slug: string) =>
+    request<{
+      confirmation: string; images: number; clips: number; cost_usd: number; seconds: number;
+      image: ImageEstimate; video: { models: string[]; unit_usd: number };
+      rows: { scene_id: string; shot: string | null; source: string | null;
+        auto_select: boolean; unresolved: number; generate: boolean; prompt: string }[];
+    }>(`${p(prof, slug)}/produce/estimate`, json({})),
   produce: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string; estimate: { images: number; clips: number; cost_usd: number } }>(
+    request<{ started: string | null; note?: string; estimate?: { images: number; clips: number; cost_usd: number } }>(
       `${p(prof, slug)}/produce`, json(body)),
+  directorEstimate: (prof: string, slug: string, body: unknown) =>
+    request<{
+      references: string[]; omitted_references: string[];
+      confirmation: string; images: number; clips: number; seconds: number;
+      cost_usd: number; budget_usd: number; spent_usd: number;
+      image: { models: string[]; unit_usd: number }; video: { models: string[]; unit_usd: number };
+      planner: string; text_provider: string; auto_enhance: boolean; brief: string; style: string; character: string;
+    }>(`${p(prof, slug)}/direct/estimate`, json(body)),
   direct: (prof: string, slug: string, body: unknown) =>
     request<{ started: string; estimate: { num_scenes: number; images: number; clips: number; cost_usd: number } }>(
       `${p(prof, slug)}/direct`, json(body)),
@@ -259,11 +327,13 @@ export const api = {
 
   // captions
   generateCaption: (prof: string, slug: string, body: { platform: string; tone: string }) =>
-    request<CaptionResult>(`${p(prof, slug)}/generate-caption`, json(body)),
+    request<CaptionResult>(`${p(prof, slug)}/generate-caption`, json({ ...body, preview: true })),
+  saveCaption: (prof: string, slug: string, platform: string, value: CaptionResult, previous: CaptionResult | null) =>
+    request<CaptionResult>(`${p(prof, slug)}/captions/${platform}`, { ...json({ ...value, previous }), method: "PUT" }),
   getCaptions: (prof: string, slug: string) =>
     request<Record<string, CaptionResult>>(`${p(prof, slug)}/captions`),
-  deleteCaption: (prof: string, slug: string, platform: string) =>
-    request(`${p(prof, slug)}/captions/${platform}`, { method: "DELETE" }),
+  deleteCaption: (prof: string, slug: string, platform: string, previous: CaptionResult) =>
+    request(`${p(prof, slug)}/captions/${platform}`, { ...json({ previous }), method: "DELETE" }),
 
   // link cards
   generateLinkCard: (prof: string, slug: string) =>
@@ -278,8 +348,9 @@ export const api = {
   // backup
   backupProject: (prof: string, slug: string) =>
     downloadFile(`/profiles/${prof}/projects/${slug}/backup.zip`, "GET", `${slug}-backup.zip`),
-  importZip: (prof: string, form: FormData) =>
-    request<Project>(`/profiles/${prof}/import-zip`, { method: "POST", body: form }),
+  importZip: (prof: string | undefined, form: FormData) =>
+    request<Project & { restored_count: number }>(prof ? `/profiles/${prof}/import-zip` : "/projects/import-zip",
+      { method: "POST", body: form }),
   backupAll: (prof: string) =>
     downloadFile(`/profiles/${prof}/backup-all.zip`, "GET", `${prof}-full-backup.zip`),
 
@@ -287,11 +358,21 @@ export const api = {
   getSequence: (prof: string, slug: string) =>
     request<{ sequence: { id: string; file: string; model: string; duration_s: number | null; kept: boolean; status: string }[]; total_duration: number }>(
       `${p(prof, slug)}/sequence`),
-  setSequence: (prof: string, slug: string, clipIds: string[]) =>
+  suggestEdit: (prof: string, slug: string, revision: string, instruction: string, draft?: SuggestedItem[]) =>
+    request<{ revision: string; items: SuggestedItem[] }>(`${p(prof, slug)}/sequence/suggest`,
+      json({ revision, instruction, draft })),
+  stepSequenceHistory: (prof: string, slug: string, action: "undo" | "redo", history_revision: string) =>
+    request(`${p(prof, slug)}/sequence/history`, json({ action, history_revision })),
+  setSequence: (prof: string, slug: string, clipIds: string[], previous: string[],
+                trims: Project["sequence_trims"], previousTrims: Project["sequence_trims"],
+                volumes: number[], previousVolumes: number[], edit_revision?: string, history_revision?: string) =>
     request(`${p(prof, slug)}/sequence`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clip_ids: clipIds }),
+      body: JSON.stringify({
+        clip_ids: clipIds, previous, trims, previous_trims: previousTrims,
+        volumes, previous_volumes: previousVolumes, edit_revision, history_revision,
+      }),
     }),
   renderSequence: (prof: string, slug: string) =>
     request(`${p(prof, slug)}/sequence/render`, { method: "POST" }),
@@ -306,17 +387,28 @@ export const api = {
     request<HistoryRow[]>(`${p(prof, slug)}/history${params}`),
 };
 
-async function downloadFile(path: string, method: string, filename: string): Promise<void> {
+class DurationLimit extends Error {
+  constructor(message: string, readonly revision: string, readonly limit: number) {
+    super(message);
+  }
+}
+
+async function downloadFile(path: string, method: string, filename?: string): Promise<void> {
   const headers: Record<string, string> = {};
   if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
   const response = await fetch(`${API_BASE}${path}`, { method, headers });
   if (!response.ok) {
-    let message = response.statusText;
-    try {
-      const body = await response.json();
-      message = body?.error?.message ?? body?.detail?.message ?? message;
-    } catch { /* not json */ }
-    throw new Error(message);
+    const body = await response.json().catch(() => null);
+    const detail = body?.error ?? body?.detail;
+    if (response.status === 409 && detail?.code === "duration_limit") {
+      throw new DurationLimit(detail.message, detail.revision, detail.limit);
+    }
+    throw new Error(detail?.message ?? response.statusText);
+  }
+  if (!filename) {
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    filename = disposition.match(/filename="(recovered-[a-f0-9]+-\d+\.(?:mp4|png|jpg|webp))"/)?.[1];
+    if (!filename) throw new Error("Missing result filename.");
   }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
@@ -329,33 +421,17 @@ async function downloadFile(path: string, method: string, filename: string): Pro
   URL.revokeObjectURL(url);
 }
 
-export async function exportForPlatform(prof: string, slug: string, platform: string): Promise<void> {
-  const headers: Record<string, string> = {};
-  if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
-  const response = await fetch(
-    `${API_BASE}/profiles/${prof}/projects/${slug}/export/${platform}`,
-    { method: "POST", headers },
-  );
-  if (!response.ok) {
-    let message = response.statusText;
-    try {
-      const body = await response.json();
-      message = body?.error?.message ?? body?.detail?.message ?? message;
-    } catch { /* not json */ }
-    throw new Error(message);
+export async function exportForPlatform(prof: string, slug: string, platform: string, revision: string) {
+  const path = `${p(prof, slug)}/export/${platform}?revision=${encodeURIComponent(revision)}`;
+  const filename = `${slug}-${platform}.${platform === "pinterest" ? "zip" : "mp4"}`;
+  try {
+    await downloadFile(path, "POST", filename);
+  } catch (error) {
+    if (!(error instanceof DurationLimit) || error.revision !== revision) throw error;
+    if (!window.confirm(error.message)) return false;
+    await downloadFile(path + "&limit=" + error.limit, "POST", filename);
   }
-  const blob = await response.blob();
-  const disposition = response.headers.get("content-disposition") ?? "";
-  const match = disposition.match(/filename=(.+)/);
-  const filename = match ? match[1] : `${slug}-${platform}.mp4`;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  return true;
 }
 
 export const media = (prof: string, slug: string, file: string) =>

@@ -2,5 +2,5 @@
 dockerfilePath = "Dockerfile"
 
 [deploy]
-healthcheckPath = "/api/site-check"
+healthcheckPath = "/api/ready"
 restartPolicyType = "ON_FAILURE"

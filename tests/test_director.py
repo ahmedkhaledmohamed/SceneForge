@@ -79,6 +79,13 @@ def mock_shot_list():
         ))
 
 
+def confirmed_direct(client, prof, slug, *, json):
+    path = f"/api/profiles/{prof}/projects/{slug}/direct"
+    estimate = client.post(path + "/estimate", json=json)
+    assert estimate.status_code == 200, estimate.text
+    return client.post(path, json={**json, "confirmation": estimate.json()["confirmation"]})
+
+
 # ------------------------------------------------------------------ tests
 
 
@@ -90,17 +97,17 @@ def test_direct_full_pipeline(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "fake-video",
                               "seconds": 5})
-    assert r.status_code == 202
+        assert r.status_code == 202
+        job = wait_job(client, prof, slug)
     body = r.json()
     assert body["started"] == "direct (AI director)"
     assert body["estimate"]["num_scenes"] == 2
 
-    job = wait_job(client, prof, slug)
     assert job["status"] == "done"
     assert "Stage 1/5" in " ".join(job["log"])
     assert "Stage 2/5" in " ".join(job["log"])
@@ -157,11 +164,12 @@ def test_direct_estimate_returned(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 4,
                               "image_model": "fake-image",
                               "video_model": "fake-video"})
-    assert r.status_code == 202
+        assert r.status_code == 202
+        wait_job(client, prof, slug)
     body = r.json()
     assert "estimate" in body
     assert body["estimate"]["num_scenes"] == 4
@@ -177,12 +185,12 @@ def test_direct_with_auto_video_model(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "auto"})
-    assert r.status_code == 202
-    job = wait_job(client, prof, slug)
+        assert r.status_code == 202
+        job = wait_job(client, prof, slug)
     assert job["status"] == "done"
 
     doc = client.get(f"/api/profiles/{prof}/projects/{slug}").json()
@@ -199,12 +207,12 @@ def test_direct_progress_tracking(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "fake-video"})
-    assert r.status_code == 202
-    job = wait_job(client, prof, slug)
+        assert r.status_code == 202
+        job = wait_job(client, prof, slug)
 
     assert job["status"] == "done"
     assert job["total"] == 5
@@ -224,13 +232,13 @@ def test_direct_with_character(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "fake-video",
                               "character_id": char["id"]})
-    assert r.status_code == 202
-    job = wait_job(client, prof, slug)
+        assert r.status_code == 202
+        job = wait_job(client, prof, slug)
     assert job["status"] == "done"
 
     doc = client.get(f"/api/profiles/{prof}/projects/{slug}").json()
@@ -246,7 +254,7 @@ def test_direct_conflict_when_job_running(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r1 = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r1 = confirmed_direct(client, prof, slug,
                          json={"num_scenes": 2,
                                "image_model": "fake-image",
                                "video_model": "fake-video"})
@@ -258,5 +266,4 @@ def test_direct_conflict_when_job_running(tmp_path):
                                "image_model": "fake-image",
                                "video_model": "fake-video"})
         assert r2.status_code == 409
-
-    wait_job(client, prof, slug)
+        wait_job(client, prof, slug)
