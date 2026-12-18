@@ -928,24 +928,28 @@ def make_router(home: Path) -> APIRouter:
         runpod_key = profile.keys.runpod_api
         if runpod_key:
             try:
-                import json as _json
+                import math
                 import urllib.request
                 req = urllib.request.Request(
                     "https://api.runpod.io/graphql",
-                    data=_json.dumps({"query": "{ myself { id creditBalance currentSpendPerHr } }"}).encode(),
+                    data=json.dumps({"query": "{ myself { clientBalance currentSpendPerHr } }"}).encode(),
                     headers={"Authorization": f"Bearer {runpod_key}",
                              "Content-Type": "application/json"},
                 )
-                resp = _json.loads(urllib.request.urlopen(req, timeout=5).read())
-                me = resp.get("data", {}).get("myself", {})
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    resp = json.load(response)
+                me = resp["data"]["myself"]
+                credit = me["clientBalance"]
+                if resp.get("errors") or type(credit) not in (float, int) or not math.isfinite(credit):
+                    raise ValueError("RunPod balance unavailable")
+                spend = me.get("currentSpendPerHr")
                 result["runpod"] = {
                     "status": "active",
-                    "credit_balance": me.get("creditBalance"),
-                    "spend_per_hr": me.get("currentSpendPerHr"),
+                    "credit_balance": credit,
+                    "spend_per_hr": spend if type(spend) in (float, int) and math.isfinite(spend) else None,
                 }
-            except Exception:
-                has_endpoint = bool(profile.keys.runpod_endpoint)
-                result["runpod"] = {"status": "no endpoint configured" if not has_endpoint else "error"}
+            except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                result["runpod"] = {"status": "error"}
         else:
             result["runpod"] = {"status": "not_configured"}
 
