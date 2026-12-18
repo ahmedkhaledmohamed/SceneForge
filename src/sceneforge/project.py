@@ -272,8 +272,13 @@ class Project:
     # --- scenes / characters ---
 
     def add_scene(self, description: str, **fields) -> Scene:
-        scene = Scene(id=f"scene-{len(self.scenes) + 1:02d}",
-                      description=description, **fields)
+        number = len(self.scenes) + 1
+        used = {scene.id for scene in self.scenes}
+        while (f"scene-{number:02d}" in used
+               or (self.root / "images" / f"scene-{number:02d}").exists()
+               or (self.root / "refs" / "scenes" / f"scene-{number:02d}").exists()):
+            number += 1
+        scene = Scene(id=f"scene-{number:02d}", description=description, **fields)
         self.scenes.append(scene)
         return scene
 
@@ -297,9 +302,34 @@ class Project:
         valid = ", ".join(c.id for c in self.characters) or "(none)"
         raise KeyError(f"No character '{character_id}'. Characters: {valid}")
 
+    def clip_targets(self, named: bool) -> list[dict]:
+        # Pending and failed clips have their own generation and recovery controls.
+        used = {source for clip in self.clips for source in clip.source_images}
+        targets = []
+        for scene in self.scenes:
+            ids = [shot.id for shot in scene.shots] if named else [scene.active_shot]
+            for key in ids:
+                index = (scene.selected_image if key == scene.active_shot
+                         else scene.shot_selections.get(key))
+                if index is None or not 0 <= index < len(scene.images):
+                    continue
+                image = scene.images[index]
+                if image.file in used:
+                    continue
+                if named and image.meta.get("context", {}).get("shot_id") != key:
+                    continue
+                targets.append({"scene_id": scene.id, "shot_id": key, "file": image.file})
+                used.add(image.file)
+        return targets
+
     def add_clip(self, source_images: list[str], prompt: str = "",
                  model: str = "") -> Clip:
-        clip = Clip(id=f"clip-{len(self.clips) + 1:02d}",
+        number = len(self.clips) + 1
+        used = {clip.id for clip in self.clips} | set(self.sequence)
+        while (f"clip-{number:02d}" in used
+               or (self.clips_dir / f"clip-{number:02d}.mp4").exists()):
+            number += 1
+        clip = Clip(id=f"clip-{number:02d}",
                     source_images=source_images, prompt=prompt, model=model)
         # Animate the chosen image using the instructions it was created with.
         if source_images:

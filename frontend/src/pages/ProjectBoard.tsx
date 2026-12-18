@@ -13,7 +13,7 @@ import { DEMO_PROJECT } from "../demo";
 import { useIsDemo } from "../DemoContext";
 import { ModelPills, CostBadge } from "../components/ModelPills";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
-import type { Character, Project, SavedPrompt, Scene, ShotListItem } from "../types";
+import type { Character, ClipTarget, Project, SavedPrompt, Scene, ShotListItem } from "../types";
 
 type ImageTarget = [scene: string, shot: string | null, count: number];
 
@@ -420,6 +420,15 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   }, [comparing, scene.images.length]);
 
   const completedTakes = scene.clips.filter((c) => c.status === "completed").length;
+  function imageShot(index: number) {
+    const id = scene.images[index].meta.context?.shot_id;
+    return scene.shots?.some(shot => shot.id === id) ? id : undefined;
+  }
+  function isSelected(index: number) {
+    const id = imageShot(index);
+    return id && id !== scene.active_shot
+      ? scene.shot_selections?.[id] === index : scene.selected_image === index;
+  }
   const viewingImage = viewing !== null ? scene.images[viewing] : null;
   const hasRefUrls = scene.refs.some((r) => r.url);
 
@@ -600,7 +609,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
                 return (
                   <div
                     key={j}
-                    className={`thumb${scene.selected_image === globalIdx ? " selected" : ""}${busy ? " busy" : ""}`}
+                    className={`thumb${isSelected(globalIdx) ? " selected" : ""}${busy ? " busy" : ""}`}
                     onClick={() => setViewing(globalIdx)}
                     role="button"
                     tabIndex={0}
@@ -608,7 +617,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
                   >
                     <img src={media(prof, slug, img.file)} alt={`option ${globalIdx + 1}`} loading="lazy" />
                     <div className="cap">
-                      {scene.selected_image === globalIdx ? "✓ " : ""}opt {globalIdx + 1} · {img.model}
+                      {isSelected(globalIdx) ? "✓ " : ""}opt {globalIdx + 1} · {img.model}
                       {img.enhanced_prompt && <span style={{ color: "var(--gold)", fontSize: "0.55rem" }}> ✦</span>}
                       <a
                         href={media(prof, slug, img.file)}
@@ -666,11 +675,11 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           actions={
             <>
               <button onClick={() => { select.mutate(viewing); setViewing(null); }}>
-                {scene.selected_image === viewing ? "✓ selected" : "select this"}
+                {isSelected(viewing) ? "✓ selected" : "select this"}
               </button>
-              {scene.selected_image === viewing && (
+              {isSelected(viewing) && (
                 <button className="ghost" onClick={() => {
-                  api.select(prof, slug, scene.id, null).then(refresh);
+                  api.select(prof, slug, scene.id, null, imageShot(viewing)).then(refresh).catch(e => toastError(String(e)));
                   setViewing(null);
                 }}>
                   deselect
@@ -805,6 +814,15 @@ export default function ProjectBoard() {
   const { data: models } = useModels();
   const { data: shotTypes } = useQuery({ queryKey: ["shot-types"], queryFn: api.shotTypes, staleTime: Infinity });
 
+  const batchVideos = useMutation({
+    mutationFn: ({ named, targets }: { named: boolean; targets: ClipTarget[] }) =>
+      api.generateAllClipsBatch(prof, slug, {
+        model: proj.settings.video_model, seconds: 5,
+        named_shots: named, targets, unit_price: vidPrice,
+      }),
+    onSuccess: (data) => { toastOk(data.note ?? "Clip generation started"); refresh(); },
+    onError: (e) => { toastError(String(e)); refresh(); },
+  });
   const batchScenes = useMutation({
     mutationFn: ({ named, targets }: { named: boolean; targets: ImageTarget[] }) =>
       api.generateAllScenes(prof, slug, {
@@ -1019,6 +1037,23 @@ export default function ProjectBoard() {
     );
   }
   const vidPrice = models?.[proj.settings.video_model]?.price ?? 0;
+  function videoBatchButton(named: boolean, targets: ClipTarget[] = []) {
+    if (!targets.length) return null;
+    const estimate = (targets.length * vidPrice).toFixed(2);
+    const label = named ? "Generate selected shots" : hasShots ? "Generate active selections" : "Generate scene clips";
+    const model = proj.settings.video_model;
+    return (
+      <button disabled={busy || batchVideos.isPending || !models?.[model]}
+        onClick={() => {
+          const scope = named ? "selected named shots" : "active scene selections";
+          const message = `Generate ${targets.length} five-second clip${targets.length === 1 ? "" : "s"} from ${scope} with ${model}?\n` +
+            `Estimated cost $${estimate}. Images already used by a clip are skipped.`;
+          if (window.confirm(message)) batchVideos.mutate({ named, targets });
+        }}>
+        {label} · {targets.length} (~${estimate})
+      </button>
+    );
+  }
   const takesCost = selectedCount * clipCount * vidPrice;
 
   return (
@@ -1552,34 +1587,8 @@ export default function ProjectBoard() {
         }} disabled={busy || proj.clips.filter((c) => c.status === "pending").length === 0}>
           Generate {proj.clips.filter((c) => c.status === "pending").length} pending
         </button>
-        {(() => {
-          const completedSources = new Set(
-            proj.clips.filter((c) => c.status === "completed").flatMap((c) => c.source_images)
-          );
-          const eligible = proj.scenes.filter(
-            (s) => s.selected_image !== null && s.images[s.selected_image!] &&
-              !completedSources.has(s.images[s.selected_image!].file)
-          );
-          const batchCost = eligible.length * vidPrice;
-          return eligible.length > 0 ? (
-            <button
-              onClick={() => {
-                if (!window.confirm(
-                  `Create and generate clips for ${eligible.length} scene(s). ` +
-                  `Estimated cost: ~$${batchCost.toFixed(2)}. Continue?`
-                )) return;
-                api.generateAllClipsBatch(prof, slug, {
-                  model: proj.settings.video_model,
-                  seconds: 5,
-                }).then(() => { toastOk("batch clip generation started"); refresh(); })
-                  .catch((e) => toastError(String(e)));
-              }}
-              disabled={busy}
-            >
-              Generate clips for {eligible.length} scenes (~${batchCost.toFixed(2)})
-            </button>
-          ) : null;
-        })()}
+        {videoBatchButton(false, proj.clip_targets)}
+        {videoBatchButton(true, proj.shot_clip_targets)}
       </div>
 
       {creatingClip && (() => {
@@ -1690,6 +1699,7 @@ export default function ProjectBoard() {
             <div style={{ flex: 1 }}>
               <div className="row" style={{ marginBottom: 6 }}>
                 <b>{clip.id}</b>
+                {clip.context?.shot_name && <span className="pill">{clip.context.shot_name}</span>}
                 {clip.shot_type && shotTypes?.[clip.shot_type] && (
                   <span className="pill" style={{
                     borderColor: shotTypes[clip.shot_type].color,

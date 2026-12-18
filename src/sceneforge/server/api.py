@@ -168,6 +168,8 @@ def make_router(home: Path) -> APIRouter:
                 scene_doc["prompt_preview"] = None
         job = jobs.get(project.root)
         doc["job"] = job.summary(project) if job else None
+        doc["clip_targets"] = project.clip_targets(named=False)
+        doc["shot_clip_targets"] = project.clip_targets(named=True)
         doc.pop("prior_costs")
         doc["prior_cost_usd"] = round(sum(cost.usd for cost in project.prior_costs), 4)
         doc["spent_usd"] = round(project.spent_usd, 4)
@@ -1247,14 +1249,21 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
         index = payload.get("image_index")
-        if index is None:
-            scene.selected_image = None
-            project.save()
-            return asdict(scene)
-        if not isinstance(index, int) or not 0 <= index < len(scene.images):
-            raise _err(400, "invalid",
-                       f"{sid} has {len(scene.images)} image option(s)")
-        scene.selected_image = index
+        key = payload.get("shot_id", scene.active_shot)
+        if index is not None:
+            if type(index) is not int or not 0 <= index < len(scene.images):
+                raise _err(400, "invalid", f"{sid} has {len(scene.images)} image option(s)")
+            source = scene.images[index].meta.get("context", {}).get("shot_id")
+            if source and any(shot.id == source for shot in scene.shots):
+                key = source
+        if key == scene.active_shot:
+            scene.selected_image = index
+        elif not any(shot.id == key for shot in scene.shots):
+            raise _err(400, "invalid", "Select a shot in this scene.")
+        elif index is None:
+            scene.shot_selections.pop(key, None)
+        else:
+            scene.shot_selections[key] = index
         project.save()
         return asdict(scene)
 
@@ -1918,51 +1927,49 @@ def make_router(home: Path) -> APIRouter:
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
                  status_code=202)
     def generate_all_clips_batch(prof: str, slug: str, payload: dict):
-        """Create clips from scenes with selected images but no completed clip,
-        then generate them all in sequence as a background job."""
-        profile = load_profile(prof)
+        """Generate clips from selected images in scene and shot order."""
         project = load_project(prof, slug)
+        named = payload.get("named_shots") is True
         model_override = payload.get("model", "auto")
         seconds = int(payload.get("seconds", 5))
-
-        # Find scenes that have a selected image but no completed clip
-        # A scene "has a completed clip" if any project-level clip uses that
-        # scene's selected image file as a source.
-        completed_sources = set()
-        for c in project.clips:
-            if c.status == "completed":
-                for src in c.source_images:
-                    completed_sources.add(src)
-
-        eligible = []
-        for sc in project.scenes:
-            if sc.selected_image is None:
-                continue
-            img_file = sc.images[sc.selected_image].file
-            if img_file in completed_sources:
-                continue
-            eligible.append((sc, img_file))
-
-        if not eligible:
+        targets = project.clip_targets(named)
+        if not targets:
             return {"started": None, "note": "no eligible scenes (all have clips or no selection)"}
 
-        # Create new Clip entities for each eligible scene
-        created_clips = []
-        default_model = project.settings.video_model
-        for sc, img_file in eligible:
-            clip = project.add_clip(
-                source_images=[img_file],
-                prompt="",
-                model=model_override,
-            )
-            clip.seconds = seconds
-            created_clips.append(clip)
-        project.save()
+        confirmed = named or "targets" in payload
+        if confirmed or model_override != "auto":
+            try:
+                model = config.resolve_model(model_override, "video")
+            except ValueError as exc:
+                raise _err(400, "invalid", str(exc))
+            price = model.get("price", 0)
+            if confirmed and (payload.get("targets") != targets or payload.get("unit_price") != price):
+                raise _err(409, "changed", "Selection or price changed. Review the batch again.")
+            estimated_total = round(project.spent_usd + len(targets) * price, 8)
+            if project.budget_usd > 0 and estimated_total > project.budget_usd:
+                raise _err(400, "budget", "These clips would exceed the project budget.")
 
         def job(log, bg_job):
             from ..backends import get_video_backend
+            # Claim the worker before creating clips. A rejected request must leave no drafts.
+            project = load_project(prof, slug)
+            if project.clip_targets(named) != targets:
+                raise RuntimeError("Selection changed. Review the batch again.")
+            if confirmed and project.budget_usd > 0:
+                if round(project.spent_usd + len(targets) * price, 8) > project.budget_usd:
+                    raise RuntimeError("Project budget changed. Review the batch again.")
+            default_model = project.settings.video_model
+            created_clips = []
+            for target in targets:
+                clip = project.add_clip([target["file"]], model=model_override)
+                clip.seconds = seconds
+                created_clips.append(clip)
+            project.save()
             bg_job.progress("starting", completed=0, total=len(created_clips))
             for i, clip in enumerate(created_clips):
+                target = targets[i]
+                receipt = {"scene_id": target["scene_id"], "shot_id": target["shot_id"],
+                           "clip_id": clip.id}
                 clip_model = clip.model
                 if clip_model == "auto":
                     spent = project.spent_usd
@@ -1972,7 +1979,8 @@ def make_router(home: Path) -> APIRouter:
                         fallback=default_model)
                     clip.model = clip_model
                     log(f"{clip.id}: auto -> {clip_model}")
-                bg_job.progress(clip.id, completed=i, total=len(created_clips))
+                label = " · ".join(filter(None, (target["scene_id"], clip.context.get("shot_name"), clip.id)))
+                bg_job.progress(label, completed=i, total=len(created_clips))
                 resolved = config.resolve_model(clip_model, "video")
                 backend = get_video_backend(clip_model, log)
                 image = (project.root / clip.source_images[0]) if clip.source_images else None
@@ -1993,14 +2001,14 @@ def make_router(home: Path) -> APIRouter:
                     clip.duration_s = result.duration_s
                     clip.meta = result.meta
                     bg_job.record({
-                        "clip_id": clip.id, "status": "ok",
+                        **receipt, "status": "ok",
                     })
                     log(f"{clip.id}: done ({result.duration_s:.1f}s)")
                 except Exception as exc:
                     clip.status = "failed"
                     clip.error = str(exc)
                     bg_job.record({
-                        "clip_id": clip.id, "status": "failed", "error": str(exc),
+                        **receipt, "status": "failed", "error": str(exc),
                     })
                     log(f"{clip.id}: FAILED -- {exc}")
                 project.save()
@@ -2008,7 +2016,7 @@ def make_router(home: Path) -> APIRouter:
 
         return start_job_or_409(
             prof, slug,
-            f"batch clips: {len(created_clips)} from scenes", job)
+            f"batch clips: {len(targets)} from {'shots' if named else 'scenes'}", job)
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/generate-all",
                  status_code=202)

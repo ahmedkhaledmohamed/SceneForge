@@ -210,8 +210,8 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}`, patch(body)),
   selectAll: (prof: string, slug: string) =>
     request<{ selected: number }>(`${p(prof, slug)}/select-all`, { method: "POST" }),
-  select: (prof: string, slug: string, sid: string, imageIndex: number | null) =>
-    request(`${p(prof, slug)}/scenes/${sid}/select`, json({ image_index: imageIndex })),
+  select: (prof: string, slug: string, sid: string, imageIndex: number | null, shotId?: string) =>
+    request(`${p(prof, slug)}/scenes/${sid}/select`, json({ image_index: imageIndex, shot_id: shotId })),
 
   importImage: (prof: string, slug: string, sid: string, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/import-image`, { method: "POST", body: form }),
@@ -242,7 +242,7 @@ export const api = {
   generateAllClips: (prof: string, slug: string) =>
     request(`${p(prof, slug)}/clips/generate-all`, { method: "POST" }),
   generateAllClipsBatch: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/generate-all-clips-batch`, json(body)),
+    request<{ started: string | null; note?: string }>(`${p(prof, slug)}/generate-all-clips-batch`, json(body)),
   patchClip: (prof: string, slug: string, cid: string, body: unknown) =>
     request(`${p(prof, slug)}/clips/${cid}`, patch(body)),
   resetClip: (prof: string, slug: string, cid: string) =>
