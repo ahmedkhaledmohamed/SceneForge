@@ -72,6 +72,7 @@ function ProfileSettings({ prof }: { prof: string }) {
   const { data: balance } = useQuery({
     queryKey: ["balance", prof],
     queryFn: () => api.getBalance(prof),
+    refetchInterval: 60_000,
     enabled: !!settings,
     retry: false,
     staleTime: 60000,
@@ -192,11 +193,16 @@ function ProfileSettings({ prof }: { prof: string }) {
             </div>
             <div>
               <label>RunPod</label>
-              {balance.runpod.status === "active" ? (
+              {balance.runpod.status === "active" && balance.runpod.credit_balance != null ? (
                 <div>
                   <span className="pill gold">
-                    ${balance.runpod.credit_balance?.toFixed(2) ?? "?"} credits
+                    {balance.runpod.credit_balance.toLocaleString("en-US", {
+                      style: "currency", currency: "USD", maximumFractionDigits: 4,
+                    })} credits
                   </span>
+                  {balance.runpod.credit_balance <= 0 && (
+                    <p role="alert">No RunPod credit available. Check billing before starting a worker.</p>
+                  )}
                   {balance.runpod.spend_per_hr != null && balance.runpod.spend_per_hr > 0 && (
                     <span className="mono muted" style={{ marginLeft: 8, fontSize: "0.72rem" }}>
                       ${balance.runpod.spend_per_hr.toFixed(4)}/hr active
@@ -206,7 +212,7 @@ function ProfileSettings({ prof }: { prof: string }) {
               ) : balance.runpod.status === "not_configured" ? (
                 <span className="pill">not configured</span>
               ) : (
-                <span className="pill" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>error</span>
+                <span className="pill" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>Balance unavailable</span>
               )}
             </div>
           </div>
