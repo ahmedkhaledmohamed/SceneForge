@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { useAuth } from "../AuthProvider";
@@ -8,7 +8,7 @@ import { SkeletonGrid } from "../components/Skeleton";
 import { useProfileScope } from "../hooks";
 import { DEMO_PROFILE, DEMO_PROJECTS } from "../demo";
 import { useIsDemo } from "../DemoContext";
-import { setLastProfile } from "./ProfileList";
+import { ImportZipButton, setLastProfile } from "./ProfileList";
 import { toastError, toastOk } from "../components/toast";
 import type { ProfileDoc } from "../types";
 import { timeAgo } from "../util";
@@ -142,43 +142,6 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
   );
 }
 
-function ImportZipButton({ prof, onImport }: { prof: string; onImport: () => void }) {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const navigate = useNavigate();
-
-  const handleFile = async (file: File) => {
-    const form = new FormData();
-    form.set("file", file);
-    try {
-      const project = await api.importZip(prof, form);
-      toastOk(`Imported "${project.name}"`);
-      onImport();
-      navigate(`/${prof}/p/${project.slug}`);
-    } catch (e) {
-      toastError(String(e));
-    }
-  };
-
-  return (
-    <>
-      <button className="ghost" onClick={() => fileRef.current?.click()}>
-        Import zip
-      </button>
-      <input
-        ref={fileRef}
-        type="file"
-        accept=".zip"
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) handleFile(f);
-          e.target.value = "";
-        }}
-      />
-    </>
-  );
-}
-
 export default function ProjectList() {
   const { prof = "" } = useParams();
   const isDemo = useIsDemo();
@@ -274,8 +237,8 @@ export default function ProjectList() {
                 {effectiveProfile.has_keys ? "✓" : "○"}
               </span>
               <span className={effectiveProfile.has_keys ? "muted" : ""}>
-                {effectiveProfile.has_keys ? "API keys configured" : (
-                  <>API keys needed — <Link to={`/${prof}/settings`}>go to Settings</Link></>
+                {effectiveProfile.has_keys ? "Text provider configured" : (
+                  <>Check the text provider — <Link to={`/${prof}/settings`}>go to Settings</Link></>
                 )}
               </span>
             </div>
@@ -362,7 +325,7 @@ export default function ProjectList() {
             <b>Start from template</b>
             <button className="ghost" onClick={() => { setShowTemplates(false); setSelectedTemplate(null); }}>cancel</button>
           </div>
-          <p className="muted" style={{ margin: "4px 0 10px" }}>Choose a template, then name your project.</p>
+          <p className="muted" style={{ margin: "4px 0 10px" }}>Choose a template, then name your project. Shots start unlocked and follow the current profile. Media and generation history stay behind.</p>
           <div className="grid-cards" style={{ marginBottom: 12 }}>
             {templates?.map((t) => (
               <div
@@ -378,8 +341,11 @@ export default function ProjectList() {
                 <b>{t.name}</b>
                 <div className="row" style={{ marginTop: 6 }}>
                   <span className="pill">{t.scenes} scenes</span>
+                  <span className="pill">{t.shots} shots</span>
+                  {t.aspect && <span className="pill">{t.aspect}</span>}
                   {t.builtin && <span className="pill muted">built-in</span>}
                 </div>
+                {selectedTemplate === t.slug && t.concept && <p style={{ overflowWrap: "anywhere" }}>{t.concept}</p>}
               </div>
             ))}
           </div>

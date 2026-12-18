@@ -9,14 +9,19 @@ create_app(home) serves:
 """
 
 import os
+import re
+import shutil
+import sqlite3
+from tempfile import TemporaryFile
 from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from ..config import MissingCredential, TextGenerationError
 from .api import make_router
 from .auth import AuthDB
 
@@ -32,17 +37,20 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         if path.startswith("/api/auth/"):
             return await call_next(request)
-        if path == "/api/site-check":
+        if path in ("/api/site-check", "/api/ready"):
             return await call_next(request)
         if path.startswith("/assets/") or path == "/favicon.ico":
-            return await call_next(request)
-        if "/media/" in path:
             return await call_next(request)
         if not path.startswith("/api/"):
             return await call_next(request)
 
         token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
         user = self.auth_db.validate_session(token) if token else None
+        if ("authorization" not in request.headers and request.method == "GET"
+                and re.fullmatch(r"/api/profiles/[^/]+/(?:projects/[^/]+/)?media/.+", path)):
+            cookie = request.cookies.get("sf_media")
+            if cookie:
+                user = self.auth_db.validate_media_cookie(cookie)
         if not user:
             return JSONResponse(
                 {"error": {"code": "unauthorized", "message": "Login required"}},
@@ -50,6 +58,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
         request.state.user = user
         return await call_next(request)
+
+
+def create_container_app() -> FastAPI:
+    """Require a separate data mount before initializing any accounts or projects."""
+    from ..profile import home_dir
+
+    home = home_dir().resolve()
+    # Linux bind mounts can share the parent device, so ismount() alone misses them.
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount, filesystem = line.split(" - ", 1)
+        fields = mount.split()
+        target = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        if target != str(home) or target == "/":
+            continue
+        if "rw" in fields[5].split(",") and filesystem.split()[0] not in ("tmpfs", "ramfs"):
+            return create_app(home)
+    raise RuntimeError(f"Mount a writable persistent volume at {home} before starting Studio.")
 
 
 def create_app_from_env() -> FastAPI:
@@ -120,18 +145,25 @@ def create_app(home: Path) -> FastAPI:
         return {"token": token, "user": _user_doc(user)}
 
     @app.post("/api/auth/logout")
-    def auth_logout(request: Request):
+    def auth_logout(request: Request, response: Response):
+        response.delete_cookie("sf_media", path="/api/profiles")
         token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
         if token:
             auth_db.revoke_session(token)
         return {"ok": True}
 
     @app.get("/api/auth/me")
-    def auth_me(request: Request):
+    def auth_me(request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
         token = (request.headers.get("authorization") or "").removeprefix("Bearer ").strip()
         user = auth_db.validate_session(token) if token else None
         if not user:
+            response.delete_cookie("sf_media", path="/api/profiles")
             return {"user": None, "preferences": {}}
+        response.set_cookie(
+            "sf_media", auth_db.media_cookie(token), path="/api/profiles", httponly=True,
+            secure=request.url.scheme == "https" or base_url.startswith("https://"), samesite="strict",
+        )
         prefs = auth_db.get_preferences(user["id"])
         return {"user": _user_doc(user), "preferences": prefs}
 
@@ -263,6 +295,14 @@ def create_app(home: Path) -> FastAPI:
     def site_check():
         return {"required": True, "auth": "multi-user"}
 
+    @app.exception_handler(TextGenerationError)
+    async def text_failure(request, exc: TextGenerationError):
+        return JSONResponse({"error": {"code": "text_failed", "message": str(exc)}}, status_code=502)
+
+    @app.exception_handler(MissingCredential)
+    async def missing_key(request, exc: MissingCredential):
+        return JSONResponse({"error": {"code": "missing_key", "message": str(exc)}}, status_code=400)
+
     @app.exception_handler(HTTPException)
     async def error_shape(request, exc: HTTPException):
         detail = (exc.detail if isinstance(exc.detail, dict)
@@ -272,6 +312,27 @@ def create_app(home: Path) -> FastAPI:
     # ------------------------------------------------- static file serving
 
     web_dist = Path(__file__).resolve().parent.parent / "web_dist"
+
+    index = web_dist / "index.html"
+    has_studio = index.is_file() and (web_dist / "assets").is_dir()
+
+    @app.get("/api/ready", include_in_schema=False)
+    def ready():
+        # A functioning JSON API alone cannot serve or render an edit.
+        try:
+            if has_studio and db_path.is_file() and shutil.which("ffmpeg") and shutil.which("ffprobe"):
+                assets = re.findall(r'(?:src|href)="/assets/([^"]+)"', index.read_text())
+                if any(name.endswith(".js") for name in assets) and all(
+                    (web_dist / "assets" / name).stat().st_size for name in assets
+                ):
+                    auth_db.conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+                    with TemporaryFile(dir=home) as probe:
+                        probe.write(b"1")
+                        probe.flush()
+                    return {"ready": True}
+        except (OSError, UnicodeError, sqlite3.Error):
+            pass
+        return JSONResponse({"ready": False}, status_code=503)
 
     _landing_env = os.environ.get("SCENEFORGE_LANDING_DIR")
     if _landing_env:
@@ -285,6 +346,8 @@ def create_app(home: Path) -> FastAPI:
     def root_redirect():
         if has_landing:
             return RedirectResponse("/landing/", status_code=302)
+        if has_studio:
+            return RedirectResponse("/app", status_code=302)
         return JSONResponse({"sceneforge": "API running at /api"})
 
     if has_landing:
@@ -304,7 +367,7 @@ def create_app(home: Path) -> FastAPI:
                 return FileResponse(html)
             return FileResponse(site_dir / "index.html")
 
-    if (web_dist / "index.html").is_file():
+    if has_studio:
         from fastapi.staticfiles import StaticFiles
         app.mount("/assets", StaticFiles(directory=web_dist / "assets"), name="assets")
 

@@ -6,6 +6,7 @@ export interface Shot {
   id: string;
   name: string;
   direction: Direction;
+  locked_layers?: Record<string, string> | null;
 }
 
 export interface SceneRef {
@@ -16,6 +17,7 @@ export interface SceneRef {
 }
 
 export interface ImageArtifact {
+  direction_changes?: string[];
   file: string;
   prompt: string;
   model: string;
@@ -36,7 +38,7 @@ export interface ClipArtifact {
   duration_s: number | null;
   error: string | null;
   created_at: string;
-  meta: Record<string, unknown>;
+  meta: Record<string, unknown> & { context?: { shot_name?: string } };
   take: number | null;
   source_image_index: number | null;
   kept: boolean;
@@ -45,6 +47,7 @@ export interface ClipArtifact {
 export interface Scene {
   shots?: Shot[];
   active_shot?: string | null;
+  unresolved_images?: Record<string, number>;
   shot_selections?: Record<string, number>;
   direction?: Direction;
   id: string;
@@ -80,6 +83,7 @@ export interface ClipTarget {
 }
 
 export interface ProjectClip {
+  direction_changes?: string[];
   context?: { shot_name?: string };
   id: string;
   source_images: string[];
@@ -91,11 +95,12 @@ export interface ProjectClip {
   error: string | null;
   duration_s: number | null;
   created_at: string;
-  meta: Record<string, unknown>;
+  meta: Record<string, unknown> & { take_source?: { scene_id: string; file: string; created_at: string } };
   kept: boolean;
   shot_type?: string;
   upgraded_from?: string;
   audio_file?: string;
+  original_video?: string;
   audio_type?: string;
 }
 
@@ -152,6 +157,7 @@ export interface CaptionResult {
 
 export interface Project {
   profile_direction?: Direction;
+  saved_profile_direction?: Direction | null;
   direction?: Direction;
   slug: string;
   profile: string;
@@ -164,6 +170,8 @@ export interface Project {
     image_options: number;
     aspect: string;
     auto_enhance?: boolean;
+    clip_speed?: number;
+    crossfade?: number;
   };
   characters: Character[];
   refs: ReferenceImage[];
@@ -172,12 +180,18 @@ export interface Project {
   clip_targets?: ClipTarget[];
   shot_clip_targets?: ClipTarget[];
   selected_shots?: ClipTarget[];
+  kept_revision?: string | null;
+  sequence_history?: { revision: string; undo: number; redo: number };
+  sequence_editor?: { provider: string; model: string; revision: string } | null;
   sequence_render?: { revision: string; duration: number } | null;
   sequence: string[];
+  sequence_volumes?: number[];
+  sequence_trims?: ([number, number] | null)[];
   captions: Record<string, CaptionResult>;
   job: Job | null;
   spent_usd: number;
   prior_cost_usd?: number;
+  unresolved_usd?: number;
   notes: string;
   budget_usd: number;
   profile_characters: Character[];
@@ -208,6 +222,8 @@ export interface ProfileSummary {
 }
 
 export interface ProfileDoc {
+  owned?: boolean;
+  can_generate?: boolean;
   direction?: Direction;
   slug: string;
   name: string;
@@ -222,6 +238,7 @@ export interface ProfileDoc {
   characters: Character[];
   seeds: Seed[];
   has_keys: boolean;
+  text_provider?: string;
 }
 
 export interface Seed {
@@ -235,18 +252,25 @@ export interface Seed {
 
 export interface Job {
   has_history?: boolean;
+  stoppable?: boolean;
+  stop_requested?: boolean;
   id?: string;
   submissions?: {
     provider: string;
+    kind?: "image" | "take";
+    take?: number;
+    scene_id?: string;
     job_id: string;
     step: string;
     clip_id?: string;
     shot_name?: string;
     restorable?: boolean;
+    recorded_usd?: number;
+    confirmed?: boolean;
   }[];
   results?: { status: string; scene_id?: string; clip_id?: string }[];
   name: string | null;
-  status: "running" | "done" | "failed" | "idle" | "interrupted";
+  status: "running" | "done" | "failed" | "idle" | "interrupted" | "stopped";
   log: string[];
   total: number;
   completed: number;
@@ -254,6 +278,8 @@ export interface Job {
 }
 
 export interface ModelInfo {
+  estimates: Record<number, number>;
+  fallback?: string;
   kind: "image" | "video";
   price: number;
   max_refs?: number;
@@ -326,6 +352,7 @@ export interface DashboardData {
   profiles: number;
   projects: number;
   total_spend_usd: number;
+  personal_projects?: DashboardData["recent_projects"];
   recent_projects: {
     profile: string;
     slug: string;
@@ -348,5 +375,7 @@ export interface HistoryRow {
   kept?: boolean;
   cost_usd: number | null;
   references?: string[];
+  reference_changes?: { position: number; current: string | null }[] | null;
+  shot_name?: string;
   created_at: string;
 }

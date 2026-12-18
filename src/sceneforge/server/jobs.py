@@ -10,7 +10,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from ..backends.base import on_submission
+from .. import config
+from ..backends.base import GenerationStopped, check_generation, on_submission, stop_requested
+from ..ops import image_attempt, take_attempt
 from ..project import now_iso
 
 
@@ -26,20 +28,55 @@ class Job:
     results: list[dict] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
     submissions: list[dict] = field(default_factory=list)
+    stoppable: bool = False
     _clip_failed: bool = False
 
+    @property
+    def stop_file(self):
+        if not re.fullmatch(r"[0-9a-f]{32}", self.id):
+            raise ValueError("Invalid job identifier")
+        return self.root / f".job.stop.{self.id}"
+
     def submitted(self, provider: str, job_id: str, model: dict | None = None):
-        self.submissions.append({"provider": provider, "job_id": job_id, "step": self.current})
+        receipt = {"provider": provider, "job_id": job_id, "step": self.current}
+        attempt = image_attempt.get()
+        if attempt and model and model.get("kind") == "image":
+            attempt.id = uuid4().hex
+            context = attempt.snapshot["meta"]["context"]
+            receipt.update(kind="image", scene_id=attempt.scene.id, attempt=attempt.id,
+                           shot_id=context.get("shot_id"), shot_name=context.get("shot_name"),
+                           model=model["key"], estimate_usd=model.get("price", 0), cost_at=now_iso())
+        active_take = take_attempt.get()
+        if active_take and model and model.get("kind") == "video":
+            project, scene_id, take = active_take
+            context = take.meta["context"]
+            receipt.update(kind="take", scene_id=scene_id, take=take.take, attempt=take.meta["attempt"],
+                           shot_id=context.get("shot_id"), shot_name=context.get("shot_name"),
+                           model=model["key"], estimate_usd=model.get("price", 0), cost_at=now_iso())
+        self.submissions.append(receipt)
         self.save()
+        if attempt and attempt.id:
+            # Keep creative inputs in the project, never in the job checkpoint.
+            attempt.scene.pending_images[attempt.id] = attempt.snapshot
+            attempt.project.record_submission(receipt)
+        elif active_take and receipt.get("kind") == "take":
+            project.record_submission(receipt)
 
     def generate_clip(self, project, clip, backend, *args, **kwargs):
         """Persist the attempt before submission so a restart can identify its clip."""
+        check_generation()
         attempt = uuid4().hex
+        project.check_budget(config.media_quote(backend.model["key"], "video", clip.seconds)["unit_usd"])
         project.retain_cost(clip)
         cost_at = now_iso()
         model = backend.model
         clip.meta["attempt"] = attempt
         project.save()
+
+        def estimated_cost():
+            if "price_per_s" in model and clip.seconds:
+                return round(model["price_per_s"] * clip.seconds, 8)
+            return model.get("price", 0)
 
         def capture(provider, job_id, submitted_model):
             nonlocal model
@@ -49,16 +86,18 @@ class Job:
                 "attempt": attempt, "clip_id": clip.id,
                 "shot_id": clip.context.get("shot_id"),
                 "shot_name": clip.context.get("shot_name"),
-                "model": model["key"], "estimate_usd": model.get("price", 0),
+                "model": model["key"], "estimate_usd": estimated_cost(),
                 "cost_at": cost_at,
             })
             self.save()
+            project.record_submission(self.submissions[-1])
 
         token = on_submission.set(capture)
         try:
             result = backend.generate_clip(*args, **kwargs)
-            result.meta.setdefault("cost_usd", model.get("price", 0))
+            result.meta.setdefault("cost_usd", estimated_cost())
             result.meta.update(cost_model=result.model, cost_at=cost_at)
+            project.transfer_cost(attempt, result.meta)
             return result
         except Exception:
             # Batch callers save the clip error and continue processing other items.
@@ -84,21 +123,38 @@ class Job:
         attempt = submission.get("attempt")
         if not attempt:
             return None
-        matches = [c for c in project.clips if c.id == submission["clip_id"]
-                   and c.meta.get("attempt") == attempt]
+        if submission.get("kind") in ("image", "take"):
+            scene = next((sc for sc in project.scenes if sc.id == submission["scene_id"]), None)
+            if not scene:
+                return None
+            shot_id = submission.get("shot_id")
+            if shot_id and not any(shot.id == shot_id for shot in scene.shots):
+                return None
+            if submission["kind"] == "image":
+                return scene if attempt in scene.pending_images else None
+            matches = [t for t in scene.clips if t.take == submission["take"]
+                       and t.meta.get("attempt") == attempt
+                       and t.meta.get("context", {}).get("shot_id") == shot_id
+                       and any(image.file == t.source_image for image in scene.images)]
+        else:
+            matches = [c for c in project.clips if c.id == submission["clip_id"]
+                       and c.meta.get("attempt") == attempt]
         if len(matches) != 1 or matches[0].status not in ("pending", "failed") or matches[0].file:
             return None
         return matches[0]
 
     def as_dict(self, project=None) -> dict:
         submissions = self.submissions.copy()
-        if project is not None and self.status in ("failed", "interrupted"):
-            submissions = [
-                {**item, "restorable": self.destination(project, item) is not None}
-                for item in submissions
-            ]
+        if project is not None and self.status in ("failed", "interrupted", "stopped"):
+            for index, item in enumerate(submissions):
+                entry = {**item, "restorable": self.destination(project, item) is not None}
+                cost = project.submission_cost(item.get("attempt"))
+                if cost:
+                    entry.update(recorded_usd=cost.usd, confirmed=cost.confirmed)
+                submissions[index] = entry
         return {
             "id": self.id,
+            "stoppable": self.stoppable,
             "name": self.name,
             "status": self.status,
             "log": self.log[-30:],
@@ -110,7 +166,9 @@ class Job:
         }
 
     def summary(self, project):
-        return {**self.as_dict(project), "has_history": any(self.root.glob(".job.history.*.json"))}
+        return {**self.as_dict(project),
+                "stop_requested": self.stoppable and self.status == "running" and self.stop_file.exists(),
+                "has_history": any(self.root.glob(".job.history.*.json"))}
 
     def save(self, destination: Path | None = None):
         # Logs and provider errors may contain URLs, credentials or prompt text.
@@ -176,6 +234,8 @@ class JobManager:
         if not path.is_file():
             return
         previous = Job(root, **json.loads(path.read_text()))
+        if previous.stoppable:
+            previous.stop_file.unlink(missing_ok=True)
         if not previous.submissions or previous.status == "done":
             return
         if not re.fullmatch(r"[0-9a-f]{32}", previous.id):
@@ -208,26 +268,36 @@ class JobManager:
                 items.append({**job.as_dict(project), "archived_at": path.stat().st_mtime})
         return {"items": items, "more": len(paths) > offset + 10}
 
-    def start(self, root: Path, name: str, fn) -> bool:
-        lock = claim_project(root)
+    def start(self, root: Path, name: str, fn, *, before_start=None, stoppable=False, lock=None) -> bool:
+        if lock is None:
+            lock = claim_project(root)
         if lock is None:
             return False
-        job = Job(root, name)
+        job = Job(root, name, stoppable=stoppable)
 
         def runner():
             with lock:
                 token = on_submission.set(job.submitted)
+                stop_token = stop_requested.set(job.stop_file.exists if stoppable else None)
                 try:
+                    check_generation()
                     fn(job.log.append, job)
                     job.status = "failed" if job._clip_failed else "done"
+                except GenerationStopped:
+                    job.status = "stopped"
                 except Exception as exc:
                     job.log.append(str(exc))
                     job.status = "failed"
                 finally:
+                    stop_requested.reset(stop_token)
                     on_submission.reset(token)
                     job.save()
+                    if stoppable:
+                        job.stop_file.unlink(missing_ok=True)
 
         try:
+            if before_start:
+                before_start()
             self._archive_previous(root)
             job.save()
             self._jobs[root] = job

@@ -4,17 +4,17 @@ descriptions, each a single static visual moment suitable for one image."""
 import json
 import re
 
-from .config import DEFAULT_LLM_MODEL, TOGETHER_BASE_URL, together_api_key
+from .config import generate_structured_text
 
 SYSTEM_PROMPT = (
-    "You are a video storyboard writer for short vertical social videos "
-    "(Reels/TikTok). Respond with JSON only, no commentary."
+    "You are a video storyboard writer for video projects. "
+    "Respond with JSON only, no commentary."
 )
 
 USER_TEMPLATE = """Concept: {concept}
 Visual style: {anchor}
 
-Break this concept into exactly {count} scenes for a short vertical video.
+Break this concept into exactly {count} scenes that follow the brief.
 
 Rules for each scene:
 - One static visual moment, fully describable in a single image
@@ -27,32 +27,14 @@ Output exactly this JSON shape:
 
 
 def generate_scenes(concept: str, anchor: str, count: int = 6,
-                    model: str = DEFAULT_LLM_MODEL) -> list[str]:
-    from openai import OpenAI
-
-    client = OpenAI(api_key=together_api_key(), base_url=TOGETHER_BASE_URL)
+                    model: str | None = None, profile=None) -> list[str]:
     user_prompt = USER_TEMPLATE.format(concept=concept, anchor=anchor, count=count)
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
 
-    last_error = None
-    for _ in range(2):
-        response = client.chat.completions.create(
-            model=model, messages=messages, temperature=0.7
-        )
-        raw = response.choices[0].message.content
-        try:
-            return _parse_scenes(raw)
-        except ValueError as exc:
-            last_error = exc
-            messages.append({"role": "assistant", "content": raw})
-            messages.append({
-                "role": "user",
-                "content": f"That was invalid ({exc}). Output only the JSON object.",
-            })
-    raise ValueError(f"Scene breakdown failed after retry: {last_error}")
+    return generate_structured_text(messages, _parse_scenes, profile=profile, model=model)
 
 
 def _parse_scenes(raw: str) -> list[str]:

@@ -11,3 +11,10 @@ src/sceneforge/web_dist
 runpod-worker
 .vercel
 .DS_Store
+.claude
+.codex
+.thinking
+build
+dist
+**/.env*
+**/*.tsbuildinfo

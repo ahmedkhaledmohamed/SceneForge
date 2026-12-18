@@ -76,14 +76,16 @@ function ProfileSwitcher({ currentProf }: { currentProf?: string }) {
 function TopBar() {
   const { prof, slug } = useParams();
   const { user, logout } = useAuth();
+  const personal = prof?.startsWith("_personal-");
   return (
     <header className="topbar">
       <NavLink className="mark" to="/app">
         Scene<span>Forge</span> Studio
       </NavLink>
       <nav>
-        <ProfileSwitcher currentProf={prof} />
-        {prof && (
+        {personal ? <NavLink to="/app">Projects</NavLink> : <ProfileSwitcher currentProf={prof} />}
+        {personal && <NavLink to={`/${prof}/settings`}>Provider settings</NavLink>}
+        {prof && !personal && (
           <>
             <NavLink to={`/${prof}/generate`}>
               generate
@@ -128,7 +130,11 @@ function WithBar({ children }: { children: React.ReactNode }) {
   );
 }
 
-function AuthRoute({ children }: { children: React.ReactNode }) {
+function AuthRoute({ children, profileOnly }: { children: React.ReactNode; profileOnly?: boolean }) {
+  const { prof } = useParams();
+  if (profileOnly && prof?.startsWith("_personal-")) {
+    return <Navigate to="/app" replace />;
+  }
   return (
     <RequireAuth>
       <WithBar>{children}</WithBar>
@@ -147,10 +153,10 @@ export default function App() {
       <Route path="/demo/:prof/p/:slug/history" element={<WithBar><HistoryView /></WithBar>} />
       <Route path="/" element={<AuthRoute><ProfileList /></AuthRoute>} />
       <Route path="/app" element={<AuthRoute><ProfileList /></AuthRoute>} />
-      <Route path="/:prof" element={<AuthRoute><ProjectList /></AuthRoute>} />
-      <Route path="/:prof/generate" element={<AuthRoute><QuickGenerate /></AuthRoute>} />
+      <Route path="/:prof" element={<AuthRoute profileOnly><ProjectList /></AuthRoute>} />
+      <Route path="/:prof/generate" element={<AuthRoute profileOnly><QuickGenerate /></AuthRoute>} />
       <Route path="/:prof/settings" element={<AuthRoute><Settings /></AuthRoute>} />
-      <Route path="/:prof/analytics" element={<AuthRoute><Analytics /></AuthRoute>} />
+      <Route path="/:prof/analytics" element={<AuthRoute profileOnly><Analytics /></AuthRoute>} />
       <Route path="/:prof/p/:slug" element={<AuthRoute><ProjectBoard /></AuthRoute>} />
       <Route path="/:prof/p/:slug/scenes/:sid/takes" element={<AuthRoute><TakeCompare /></AuthRoute>} />
       <Route path="/:prof/p/:slug/history" element={<AuthRoute><HistoryView /></AuthRoute>} />

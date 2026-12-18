@@ -272,7 +272,7 @@ def generate_images(
         _fail("No scenes yet — run 'sceneforge add-scenes' first")
     n_options = options or project.settings.image_options
     model_key = model or project.settings.image_model
-    resolved = config.resolve_model(model_key, "image")
+    resolved = config.media_quote(model_key, "image")
 
     todo = ops.plan_images(scenes, n_options, force)
     in_todo = {sc.id for sc, _ in todo}
@@ -286,7 +286,7 @@ def generate_images(
     total = sum(n for _, n in todo)
     typer.echo(
         f"Generating {total} images with {model_key} "
-        f"(~${total * resolved['price']:.2f})"
+        f"(~${total * resolved['unit_usd']:.2f})"
     )
     if dry_run:
         for sc, needed in todo:
@@ -333,7 +333,7 @@ def generate_clips(
     if not scenes:
         _fail("No scenes yet — run 'sceneforge add-scenes' first")
     model_key = model or project.settings.video_model
-    resolved = config.resolve_model(model_key, "video")
+    resolved = config.media_quote(model_key, "video")
 
     unselected = ops.unselected_scenes(scenes)
     if unselected:
@@ -351,7 +351,7 @@ def generate_clips(
         return
 
     typer.echo(f"Generating {len(todo)} clips with {model_key} "
-               f"(~${len(todo) * resolved['price']:.2f})")
+               f"(~${len(todo) * resolved['unit_usd']:.2f})")
     if dry_run:
         for sc in todo:
             typer.echo(f"[dry-run] {sc.id} from {sc.selected_image_file}: "
@@ -385,9 +385,9 @@ def takes(
     if index is None:
         _fail(f"{scene_id} has no selected image — run 'sceneforge select' or pass --image N")
     model_key = model or project.settings.video_model
-    resolved = config.resolve_model(model_key, "video")
+    resolved = config.media_quote(model_key, "video")
     typer.echo(f"Generating {count} takes with {model_key} "
-               f"(~${count * resolved['price']:.2f})")
+               f"(~${count * resolved['unit_usd']:.2f})")
     try:
         failures = ops.run_takes(project, sc, index, count, model_key,
                                  prompt_override=prompt, log=typer.echo,
@@ -503,13 +503,13 @@ def status(ctx: typer.Context):
         desc = sc.description if len(sc.description) <= 60 else sc.description[:57] + "..."
         typer.echo(f"{sc.id:<10} {len(sc.images):<8} {selected:<10} {clip:<10} {desc}")
 
-    image_model = config.resolve_model(project.settings.image_model, "image")
-    video_model = config.resolve_model(project.settings.video_model, "video")
+    image_model = config.media_quote(project.settings.image_model, "image")
+    video_model = config.media_quote(project.settings.video_model, "video")
     images_needed = sum(
         max(0, project.settings.image_options - len(sc.images)) for sc in project.scenes
     )
     clips_needed = sum(1 for sc in project.scenes if sc.completed_clip is None)
-    cost = images_needed * image_model["price"] + clips_needed * video_model["price"]
+    cost = images_needed * image_model["unit_usd"] + clips_needed * video_model["unit_usd"]
     typer.echo(f"\nRemaining: {images_needed} images, {clips_needed} clips "
                f"(~${cost:.2f} at current models)")
 
@@ -523,6 +523,59 @@ def status(ctx: typer.Context):
 
 
 # ---------------------------------------------------------------- studio
+
+
+@app.command()
+def assign_profile(
+    slug: str,
+    user_id: str = typer.Option(..., "--user-id", help="Existing Studio account ID"),
+    directory: Path = typer.Option(None, "--dir", help="SceneForge home directory"),
+):
+    """Assign an unowned legacy profile locally. Existing owners cannot be replaced."""
+    import fcntl
+    import json
+    import os
+    from tempfile import NamedTemporaryFile
+
+    from .profile import PROFILE_FILE, home_dir
+    from .server.auth import AuthDB
+
+    home = (directory or home_dir()).resolve()
+    root = home / slug
+    path = root / PROFILE_FILE
+    if (not slug or Path(slug).name != slug or root.resolve().parent != home
+            or root.is_symlink() or path.is_symlink() or not path.is_file()):
+        raise typer.BadParameter("Choose a profile folder directly inside the Studio home.")
+    database = home / "sceneforge_auth.db"
+    if not database.is_file():
+        raise typer.BadParameter("Create a Studio account first.")
+    user = AuthDB(database).get_user(user_id)
+    if not user:
+        raise typer.BadParameter("No Studio account has this ID.")
+
+    # Lock the directory because the profile file is atomically replaced.
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        data = json.loads(path.read_text())
+        if data.get("owner_id"):
+            raise typer.BadParameter("This profile already has an owner.")
+        typer.confirm(f"Assign {slug} to {user['email']} ({user_id}) and clear prior shares?",
+                      abort=True)
+        data.update(owner_id=user_id, shared_with=[])
+        with NamedTemporaryFile("w", dir=root, delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                json.dump(data, stream, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+    finally:
+        os.close(fd)
+    typer.echo(f"Assigned {slug}.")
 
 
 @app.command()

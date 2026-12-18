@@ -113,8 +113,11 @@ class Profile:
     saved_prompts: list[SavedPrompt] = field(default_factory=list)
     assets: list[Asset] = field(default_factory=list)
     keys: ProfileKeys = field(default_factory=ProfileKeys)
+    text_provider: str = "together"
+    text_model: str = ""
     owner_id: str = ""
     shared_with: list[str] = field(default_factory=list)
+    provider_users: list[str] = field(default_factory=list)
     password_hash: str = ""
     password_salt: str = ""
     schema_version: int = PROFILE_SCHEMA_VERSION
@@ -244,8 +247,11 @@ class Profile:
             saved_prompts=[SavedPrompt(**p) for p in data.get("saved_prompts", [])],
             assets=[Asset(**a) for a in data.get("assets", [])],
             keys=ProfileKeys(**data.get("keys", {})),
+            text_provider=data.get("text_provider", "together"),
+            text_model=data.get("text_model", ""),
             owner_id=data.get("owner_id", ""),
             shared_with=data.get("shared_with", []),
+            provider_users=data.get("provider_users", []),
             password_hash=data.get("password_hash", ""),
             password_salt=data.get("password_salt", ""),
             schema_version=PROFILE_SCHEMA_VERSION,
@@ -253,14 +259,14 @@ class Profile:
         )
 
 
-def create_profile(name: str, home: Path | None = None) -> Profile:
+def create_profile(name: str, home: Path | None = None, *, owner_id: str = "") -> Profile:
     from .util import slugify
 
     base = home or home_dir()
     root = base / slugify(name)
     if (root / PROFILE_FILE).exists():
         raise FileExistsError(f"Profile already exists at {root}")
-    profile = Profile(name=name, root=root)
+    profile = Profile(name=name, root=root, owner_id=owner_id)
     (root / "projects").mkdir(parents=True)
     (root / "seeds").mkdir()
     (root / "assets").mkdir()

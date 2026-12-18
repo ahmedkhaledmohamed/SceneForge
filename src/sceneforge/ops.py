@@ -5,15 +5,21 @@ report progress through a log callback, so typer commands and background
 web jobs drive identical code paths.
 """
 
-from dataclasses import replace
+import hashlib
+import shutil
+from uuid import uuid4
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Callable
 
 from . import config
+from .backends.base import GenerationStopped, check_generation
 from .backends import get_image_backend, get_video_backend
 from .project import ClipArtifact, ImageArtifact, Project, Scene, SceneRef
-from .context import resolve
+from .context import resolve, with_direction
 from .prompts import compose_prompt, enhance_prompt
 from .stitch import stitch as stitch_clips
 
@@ -24,7 +30,8 @@ def create_project(name: str, parent: Path, *, concept: str = "",
                    anchor: str = "", suffix: str | None = None,
                    aspect: str = "9:16",
                    image_model: str | None = None,
-                   video_model: str | None = None) -> Project:
+                   video_model: str | None = None,
+                   clip_speed: float = 2.0, crossfade: float = 0.3) -> Project:
     """Create a project directory + project.json (shared by CLI and API)."""
     from . import config as cfg
     from .project import Settings, Style
@@ -43,6 +50,7 @@ def create_project(name: str, parent: Path, *, concept: str = "",
         style=Style(anchor=anchor, suffix=DEFAULT_SUFFIX if suffix is None else suffix),
         settings=Settings(
             aspect=aspect, width=width, height=height,
+            clip_speed=clip_speed, crossfade=crossfade,
             image_model=image_model or cfg.DEFAULT_IMAGE_MODEL,
             video_model=video_model or cfg.DEFAULT_VIDEO_MODEL,
         ),
@@ -57,7 +65,9 @@ def plan_images(scenes: list[Scene], options: int, force: bool) -> list[tuple[Sc
     """Scenes that still need image options, with how many each needs."""
     todo = []
     for sc in scenes:
-        needed = options if force else max(0, options - len(sc.active_indices()))
+        # A provider may have accepted a request even if polling was interrupted.
+        reserved = sc.unresolved_images().get(sc.active_shot or "", 0)
+        needed = options if force else max(0, options - len(sc.active_indices()) - reserved)
         if needed:
             todo.append((sc, needed))
     return todo
@@ -99,23 +109,81 @@ def scene_reference_images(project: Project, scene: Scene,
     return refs
 
 
+def reference_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+@dataclass
+class ImageAttempt:
+    project: Project
+    scene: Scene
+    snapshot: dict
+    id: str | None = None
+
+
+# The worker records this snapshot only if the backend returns a submission ID.
+take_attempt: ContextVar[tuple[Project, str, ClipArtifact] | None] = ContextVar("take_attempt", default=None)
+image_attempt: ContextVar[ImageAttempt | None] = ContextVar("image_attempt", default=None)
+
+
+def _generate_image(backend, prompt, out, settings, refs, attempt, expected_hashes=None):
+    # Hash exactly the bytes supplied to the backend, even if a shared file
+    # changes during submission. Separate slots can have the same filename.
+    with TemporaryDirectory() as tmp:
+        inputs, hashes = [], []
+        for index, ref in enumerate(refs):
+            copy = Path(tmp) / str(index) / ref.name
+            copy.parent.mkdir()
+            shutil.copyfile(ref, copy)
+            inputs.append(copy)
+            hashes.append(reference_digest(copy))
+        if expected_hashes is not None and hashes != expected_hashes:
+            raise ValueError("Original references have changed. Generate a new option instead.")
+        attempt.snapshot["meta"]["reference_hashes"] = hashes
+        token = image_attempt.set(attempt)
+        try:
+            check_generation()
+            return backend.generate_image(
+                prompt, out, width=settings.width, height=settings.height,
+                reference_images=inputs or None,
+            )
+        finally:
+            image_attempt.reset(token)
+
+
 def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
-               log: Log = print, profile=None) -> int:
+               log: Log = print, profile=None, unit_usd: float = 0,
+               upgrade_from: ImageArtifact | None = None,
+               reviewed_hashes: list[str] | None = None,
+               generated_hashes: dict[str, str] | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    if project.budget_usd and not unit_usd:
+        unit_usd = config.media_quote(model_key, "image")["unit_usd"]
     backend = get_image_backend(model_key, log)
     count = 0
     for sc, needed in todo:
-        enhanced = ""
-        if project.settings.auto_enhance:
+        enhanced = upgrade_from.enhanced_prompt if upgrade_from else ""
+        if not upgrade_from and project.settings.auto_enhance:
             try:
                 enhanced = enhance_prompt(project, sc, profile=profile)
                 log(f"{sc.id}: prompt enhanced")
             except Exception as exc:
                 log(f"{sc.id}: enhance failed ({exc}), using original")
-        prompt = compose_prompt(project, sc, profile=profile,
-                                enhanced_description=enhanced or None)
         refs = scene_reference_images(project, sc, profile=profile)
         cap = backend.max_reference_images
+        expected_hashes = reviewed_hashes
+        if upgrade_from:
+            # Replay the reviewed input, independent of the current scene and active shot.
+            prompt = upgrade_from.prompt
+            context = upgrade_from.meta.get("context") or {"layers": {}}
+            expected_hashes = upgrade_from.meta.get("reference_hashes", [])
+            if len(expected_hashes) > cap or (not expected_hashes and upgrade_from.meta.get("reference_images")):
+                raise ValueError("Cannot reuse the original references with this model.")
+            refs = refs[:len(expected_hashes)]
+        else:
+            prompt = compose_prompt(project, sc, profile=profile, enhanced_description=enhanced or None)
+            context = resolve(profile, project, sc)
         if refs and cap == 0:
             log(f"note: {model_key} does not accept reference images — "
                 f"{len(refs)} ignored for {sc.id}")
@@ -126,31 +194,34 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 f"dropping from the tail: {dropped}")
             refs = refs[:cap]
         for _ in range(needed):
+            project.check_budget(unit_usd)
             opt_num = len(sc.images) + 1
             out = project.images_dir(sc) / f"opt-{opt_num}.png"
             # A transport failure can happen after a billable submission.
             # Only retry when a provider can prove the request was not accepted.
-            result = backend.generate_image(
-                prompt, out,
-                width=project.settings.width, height=project.settings.height,
-                reference_images=refs or None,
-            )
+            names = [p.name for p in refs]
+            attempt = ImageAttempt(project, sc, {
+                "prompt": prompt, "enhanced_prompt": enhanced, "generation_id": gen_id,
+                "upgraded_from": upgrade_from.model if upgrade_from else "",
+                "meta": {"context": context, "references": names,
+                         "reference_images": names, "reference_limit": cap},
+            })
+            result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
             if result is None:
                 continue
-            meta = dict(result.meta)
-            meta["context"] = resolve(profile, project, sc)
-            meta["references"] = [p.name for p in refs]
+            if attempt.id:
+                sc.pending_images.pop(attempt.id, None)
+            meta = {**result.meta, **attempt.snapshot["meta"]}
             if "cost_usd" not in meta:
                 meta["cost_usd"] = config.MODELS.get(result.model, {}).get("price", 0)
+            project.transfer_cost(attempt.id, meta)
             sc.images.append(ImageArtifact(
-                file=str(out.relative_to(project.root)),
-                prompt=prompt,
-                model=result.model,
-                meta=meta,
-                generation_id=gen_id,
-                enhanced_prompt=enhanced,
+                file=str(out.relative_to(project.root)), model=result.model,
+                **{**attempt.snapshot, "meta": meta},
             ))
             project.save()
+            if generated_hashes is not None:
+                generated_hashes[sc.images[-1].file] = reference_digest(out)
             count += 1
             log(f"{sc.id} opt-{opt_num}: {out.relative_to(project.root)}"
                 + _cost_suffix(result.meta))
@@ -176,7 +247,9 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
 
     backend = get_video_backend(model_key, log)
     failures = []
+    unit_usd = config.media_quote(model_key, "video")["unit_usd"]
     for sc in todo:
+        project.check_budget(unit_usd)
         prompt = compose_prompt(project, sc, profile=profile)
         out = project.clips_dir / f"{sc.id}.mp4"
         # Generate to a working name; the existing clip is archived only
@@ -190,9 +263,10 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
         )
         log(f"{sc.id}: generating...")
         try:
+            check_generation()
             result = backend.generate_clip(
                 prompt, pending,
-                image=image,
+                image=image, seconds=5,
                 width=project.settings.width, height=project.settings.height,
                 timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
             )
@@ -208,12 +282,12 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
             pending.rename(out)
             clip_meta = result.meta
             if "cost_usd" not in clip_meta:
-                clip_meta["cost_usd"] = config.MODELS.get(model_key, {}).get("price", 0)
+                clip_meta["cost_usd"] = config.MODELS[result.model]["price"]
             sc.clips.append(ClipArtifact(
                 file=str(out.relative_to(project.root)),
                 prompt=prompt,
                 source_image=sc.selected_image_file,
-                model=model_key,
+                model=result.model,
                 job_id=result.job_id,
                 duration_s=result.duration_s,
                 status="completed",
@@ -254,57 +328,70 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
             "will be IGNORED.")
 
     backend = get_video_backend(model_key, log)
-    prompt = prompt_override or compose_prompt(project, scene, profile=profile)
     source = scene.images[image_index]
+    # The chosen image can belong to a different shot than the active one.
+    context = source.meta.get("context") or resolve(profile, project, scene)
+    if prompt_override:
+        prompt = with_direction(context, prompt_override)
+    elif source.meta.get("imported") or source.inpainted_from:
+        prompt = with_direction(context, "gentle motion")
+    elif source.meta.get("context") and source.prompt:
+        prompt = source.prompt
+    else:
+        prompt = compose_prompt(project, scene, profile=profile)
     image = project.root / source.file if supports_i2v is not False else None
     takes_dir = project.clips_dir / scene.id
     next_take = max((c.take for c in scene.clips if c.take), default=0) + 1
 
     failures = []
+    unit_usd = config.media_quote(model_key, "video")["unit_usd"]
     for i in range(count):
+        project.check_budget(unit_usd)
         take_num = next_take + i
         out = takes_dir / f"take-{take_num:02d}.mp4"
         pending = out.with_name(f"take-{take_num:02d}.pending.mp4")
         log(f"{scene.id} take {take_num}: generating...")
+        check_generation()
+        take = ClipArtifact(
+            file="", prompt=prompt, source_image=source.file, model=model_key,
+            meta={"context": context, "attempt": uuid4().hex},
+            take=take_num, source_image_index=image_index,
+        )
+        scene.clips.append(take)
+        project.save()
+        token = take_attempt.set((project, scene.id, take))
         try:
             result = backend.generate_clip(
                 prompt, pending,
-                image=image,
+                image=image, seconds=5,
                 width=project.settings.width, height=project.settings.height,
                 timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
             )
             pending.rename(out)
-            take_meta = result.meta
+            take_meta = {**result.meta, "context": context}
             if "cost_usd" not in take_meta:
-                take_meta["cost_usd"] = config.MODELS.get(model_key, {}).get("price", 0)
-            scene.clips.append(ClipArtifact(
-                file=str(out.relative_to(project.root)),
-                prompt=prompt,
-                source_image=source.file,
-                model=model_key,
-                job_id=result.job_id,
-                duration_s=result.duration_s,
-                status="completed",
-                meta=take_meta,
-                take=take_num,
-                source_image_index=image_index,
-            ))
+                take_meta["cost_usd"] = config.MODELS[result.model]["price"]
+            take.file = str(out.relative_to(project.root))
+            take.model = result.model
+            take.job_id = result.job_id
+            take.duration_s = result.duration_s
+            take.status = "completed"
+            project.transfer_cost(take.meta["attempt"], take_meta)
+            take.meta = take_meta
             log(f"{scene.id} take {take_num}: done "
                 f"({result.duration_s:.1f}s){_cost_suffix(take_meta)}")
+        except GenerationStopped:
+            scene.clips.remove(take)
+            project.save()
+            raise
         except Exception as exc:
             pending.unlink(missing_ok=True)
-            scene.clips.append(ClipArtifact(
-                file=str(out.relative_to(project.root)),
-                prompt=prompt,
-                source_image=source.file,
-                model=model_key,
-                status="failed",
-                error=str(exc),
-                take=take_num,
-                source_image_index=image_index,
-            ))
+            take.status = "failed"
+            take.error = str(exc)
             failures.append(f"{scene.id} take {take_num}")
             log(f"{scene.id} take {take_num}: FAILED — {exc}")
+        finally:
+            take_attempt.reset(token)
         project.save()
     return failures
 

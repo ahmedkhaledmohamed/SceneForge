@@ -16,7 +16,7 @@ from .together_video import _extract_video_url
 MAX_BYTES = 256 * 1024 * 1024
 
 
-def _download(provider, job_id, result, profile, target):
+def download_media(provider, job_id, result, profile, target):
     if provider == "OpenRouter":
         url = f"https://openrouter.ai/api/v1/videos/{job_id}/content?index=0"
         headers = {"Authorization": f"Bearer {config.openrouter_api_key(profile)}"}
@@ -36,20 +36,23 @@ def _download(provider, job_id, result, profile, target):
             target.write(block)
 
 
-def retrieve(profile, submission: dict, path: Path) -> tuple[str, float | None]:
+def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[str, float | None]:
     status, result = inspect_submission(profile, submission)
     if status != "completed":
         raise ValueError("Output unavailable")
     provider = submission["provider"]
     with path.open("xb") as target:
         if provider == "RunPod":
+            if metadata is not None:
+                from .runpod_backend import _cost_meta
+                metadata.update(_cost_meta(result, config.MODELS.get(submission.get("model"), {})))
             output = result.get("output") or {}
             encoded = output.get("video_b64") or output.get("image_b64")
             if not encoded or len(encoded) > (MAX_BYTES * 4 // 3):
                 raise ValueError("Missing or oversized output")
             target.write(base64.b64decode(encoded, validate=True))
         else:
-            _download(provider, submission["job_id"], result, profile, target)
+            download_media(provider, submission["job_id"], result, profile, target)
 
     if provider == "RunPod" and not output.get("video_b64"):
         with Image.open(path, formats=["PNG", "JPEG", "WEBP"]) as image:

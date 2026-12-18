@@ -8,6 +8,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
+# A batch may catch ordinary provider errors and continue with the next item.
+class GenerationStopped(BaseException):
+    """Unwind the entire batch at a request boundary."""
+
+
+stop_requested: ContextVar[Callable[[], bool] | None] = ContextVar("stop_requested", default=None)
+
+
+def check_generation():
+    requested = stop_requested.get()
+    if requested and requested():
+        raise GenerationStopped()
+
+
 class SubmissionRejected(RuntimeError):
     """The provider declined the initial request before starting a generation."""
 
@@ -79,5 +93,6 @@ class VideoBackend(ABC):
         image: Path | None,
         width: int,
         height: int,
+        seconds: int | None = None,
         timeout_s: float = 600,
     ) -> ClipResult: ...

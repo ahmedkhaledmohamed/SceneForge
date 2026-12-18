@@ -35,6 +35,12 @@ def create_project(client, prof, name="Looks", **kwargs):
     return r.json()["slug"]
 
 
+def start_batch(client, prof, slug, payload):
+    url = f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch"
+    estimate = client.post(url + "/estimate", json=payload).json()
+    return client.post(url, json={**payload, "confirmation": estimate["confirmation"]})
+
+
 def wait_job(client, prof, slug, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -72,8 +78,7 @@ def test_batch_creates_clips_from_scenes(tmp_path):
     slug = create_project(client, prof)
     setup_scenes_with_images(client, prof, slug, count=2)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -106,8 +111,7 @@ def test_batch_skips_scenes_without_selection(tmp_path):
     client.post(f"/api/profiles/{prof}/projects/{slug}/scenes/scene-01/select",
                 json={"image_index": 0})
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -124,8 +128,7 @@ def test_batch_skips_scenes_with_completed_clips(tmp_path):
     setup_scenes_with_images(client, prof, slug, count=2)
 
     # Generate a batch first
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     wait_job(client, prof, slug)
 
@@ -133,8 +136,7 @@ def test_batch_skips_scenes_with_completed_clips(tmp_path):
     assert len(doc["clips"]) == 2
 
     # Run batch again -- should find nothing new to generate
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     body = r.json()
     assert body["started"] is None
@@ -148,8 +150,7 @@ def test_batch_model_override(tmp_path):
     slug = create_project(client, prof)
     setup_scenes_with_images(client, prof, slug, count=1)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -165,8 +166,7 @@ def test_batch_auto_routing(tmp_path):
     slug = create_project(client, prof)
     setup_scenes_with_images(client, prof, slug, count=1)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "auto", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "auto", "seconds": 5})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"
@@ -184,8 +184,7 @@ def test_batch_structured_progress(tmp_path):
     slug = create_project(client, prof)
     setup_scenes_with_images(client, prof, slug, count=2)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
 
@@ -202,8 +201,7 @@ def test_batch_no_eligible_scenes(tmp_path):
     prof = create_profile(client)
     slug = create_project(client, prof)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 5})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 5})
     assert r.status_code == 202
     body = r.json()
     assert body["started"] is None
@@ -216,8 +214,7 @@ def test_batch_seconds_parameter(tmp_path):
     slug = create_project(client, prof)
     setup_scenes_with_images(client, prof, slug, count=1)
 
-    r = client.post(f"/api/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
-                    json={"model": "fake-video", "seconds": 7})
+    r = start_batch(client, prof, slug, {"model": "fake-video", "seconds": 7})
     assert r.status_code == 202
     job = wait_job(client, prof, slug)
     assert job["status"] == "done"

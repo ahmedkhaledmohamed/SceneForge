@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:wheel": "npm run build && python3 -m pip wheel --no-deps --wheel-dir ../dist ..",
     "build:vercel": "tsc -b && vite build --outDir dist",
     "test": "vitest run"
   },

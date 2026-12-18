@@ -2,7 +2,7 @@
 after an explicit submission rejection, tagging the result so artifacts record what happened.
 Wired by the factory when a registry entry has a "fallback" key."""
 
-from .base import ImageBackend, SubmissionRejected, VideoBackend
+from .base import ImageBackend, SubmissionRejected, VideoBackend, check_generation
 
 
 class FallbackImageBackend(ImageBackend):
@@ -17,6 +17,7 @@ class FallbackImageBackend(ImageBackend):
         try:
             return self.primary.generate_image(prompt, out_path, **kwargs)
         except SubmissionRejected as exc:
+            check_generation()
             self.log(
                 f"WARNING: {self.primary.model['key']} failed ({exc}) — "
                 f"falling back to {self.fallback.model['key']}"
@@ -38,6 +39,7 @@ class FallbackVideoBackend(VideoBackend):
         try:
             return self.primary.generate_clip(prompt, out_path, **kwargs)
         except SubmissionRejected as exc:
+            check_generation()
             self.log(
                 f"WARNING: {self.primary.model['key']} failed ({exc}) — "
                 f"falling back to {self.fallback.model['key']}"

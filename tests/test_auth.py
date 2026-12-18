@@ -206,16 +206,18 @@ def test_claim_profile(tmp_path):
     from sceneforge.profile import create_profile
     create_profile("Old Brand", tmp_path)
 
-    # User sees unclaimed profile
-    r = client.get("/api/profiles", headers={"Authorization": f"Bearer {token}"})
-    profiles = r.json()
-    assert len(profiles) == 1
-    assert profiles[0]["unclaimed"] is True
+    # A signed-in browser cannot discover or claim legacy data.
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/profiles", headers=headers).json() == []
+    assert client.post("/api/profiles/old-brand/claim", headers=headers).status_code in (404, 405)
 
-    # Claim it
-    r = client.post(f"/api/profiles/{profiles[0]['slug']}/claim",
-                    headers={"Authorization": f"Bearer {token}"})
-    assert r.status_code == 200
+    from typer.testing import CliRunner
+    from sceneforge.cli import app
+    user_id = client.get("/api/auth/me", headers=headers).json()["user"]["id"]
+    result = CliRunner().invoke(app, [
+        "assign-profile", "old-brand", "--dir", str(tmp_path), "--user-id", user_id,
+    ], input="y\n")
+    assert result.exit_code == 0, result.output
 
     # Now it's owned
     r = client.get("/api/profiles", headers={"Authorization": f"Bearer {token}"})

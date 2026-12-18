@@ -46,7 +46,7 @@ def _cost_meta(data: dict, model: dict) -> dict:
         "delay_ms": data.get("delayTime"),
     }
     price_per_s = model.get("gpu_price_per_s")
-    if price_per_s and execution_ms:
+    if price_per_s and type(execution_ms) in (int, float) and 0 < execution_ms < float("inf"):
         meta["cost_usd"] = round(execution_ms / 1000 * price_per_s, 4)
     return meta
 
@@ -77,7 +77,7 @@ class RunPodImageBackend(_RunPodMixin, ImageBackend):
         if seed is not None:
             payload["seed"] = seed
         job_id = self.client.run(payload)
-        submitted("RunPod", job_id)
+        submitted("RunPod", job_id, self.model)
         data = _await_job(
             self.client, job_id,
             poll_interval=self._poll_interval(),
@@ -96,8 +96,10 @@ class RunPodImageBackend(_RunPodMixin, ImageBackend):
 
 class RunPodVideoBackend(_RunPodMixin, VideoBackend):
     def generate_clip(self, prompt, out_path: Path, *, image, width, height,
-                      timeout_s=600):
-        payload = {"task": "video", "prompt": prompt, "num_frames": 81, "fps": 16}
+                      seconds=None, timeout_s=600):
+        if seconds not in (None, 5):
+            raise ValueError("The RunPod Wan worker supports five-second clips.")
+        payload = {"task": "video", "prompt": prompt, "num_frames": 121, "fps": 24}
         if image is not None:
             payload["image_b64"] = image_b64(image)
         job_id = self.client.run(payload)

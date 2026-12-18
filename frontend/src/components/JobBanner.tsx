@@ -11,11 +11,13 @@ const outcomes = {
   unknown: "Status unavailable. Check the provider before retrying.",
 };
 
-function CheckSubmission({ jobId, index, restorable }: {
-  jobId: string; index: number; restorable?: boolean;
+function CheckSubmission({ jobId, index, receipt }: {
+  jobId: string; index: number; receipt: NonNullable<Job["submissions"]>[number];
 }) {
   const client = useQueryClient();
   const { prof = "", slug = "_quick" } = useParams();
+  const { restorable, kind, recorded_usd, confirmed } = receipt;
+  const [charge, setCharge] = useState("");
   const check = useMutation({
     mutationFn: () => api.submissionStatus(prof, slug, jobId, index),
     retry: false,
@@ -26,17 +28,23 @@ function CheckSubmission({ jobId, index, restorable }: {
     retry: false,
   });
 
+  const refresh = () => Promise.all([
+    client.invalidateQueries({
+      queryKey: slug === "_quick" ? ["quick-results", prof] : ["project", prof, slug],
+    }),
+    client.invalidateQueries({ queryKey: ["job-history", prof, slug] }),
+  ]);
   const restore = useMutation({
     mutationFn: () => api.restoreSubmission(prof, slug, jobId, index),
     retry: false,
-    onSuccess: () => Promise.all([
-      client.invalidateQueries({
-        queryKey: slug === "_quick" ? ["quick-results", prof] : ["project", prof, slug],
-      }),
-      client.invalidateQueries({ queryKey: ["job-history", prof, slug] }),
-    ]),
+    onSuccess: refresh,
   });
-  const busy = check.isPending || download.isPending || restore.isPending;
+  const record = useMutation({
+    mutationFn: () => api.confirmCharge(prof, slug, jobId, index, Number(charge)),
+    retry: false,
+    onSuccess: refresh,
+  });
+  const busy = check.isPending || download.isPending || restore.isPending || record.isPending;
 
   return (
     <div className="row">
@@ -51,11 +59,32 @@ function CheckSubmission({ jobId, index, restorable }: {
       )}
       {check.data?.status === "completed" && restorable && !restore.isSuccess && (
         <button disabled={busy} onClick={() => restore.mutate()}>
-          {restore.isPending ? "Restoring…" : "Restore original clip"}
+          {restore.isPending ? "Restoring…" : kind === "take" ? "Restore take" : kind === "image" ? "Restore image option" : "Restore original clip"}
         </button>
       )}
+      {recorded_usd != null && !restore.isSuccess && (
+        confirmed || record.isSuccess
+          ? <span>Recorded ${(record.data?.recorded_usd ?? recorded_usd).toFixed(4)}</span>
+          : <details>
+              <summary style={{ cursor: "pointer" }}>${recorded_usd.toFixed(4)} estimated · Record provider charge</summary>
+              <p>Check your provider bill first. This replaces the estimate once, even if you restore the result later.</p>
+              <form className="row" onSubmit={event => {
+                event.preventDefault();
+                if (!busy && charge.trim()) record.mutate();
+              }}>
+                <label>Charge in USD <input required type="number" min="0" step="0.00000001"
+                  placeholder="0 if free" value={charge} onChange={event => setCharge(event.target.value)} /></label>
+                <button disabled={busy || !charge.trim()}>Save charge</button>
+              </form>
+              {record.error && <span role="alert">{record.error.message}</span>}
+            </details>
+      )}
       <span aria-live="polite">
-        {restore.isSuccess ? "Restored " + restore.data.clip_id + " without regenerating."
+        {restore.isSuccess ? ("take" in restore.data
+          ? `Restored take ${restore.data.take} to ${restore.data.scene_id}.`
+          : "image_index" in restore.data
+          ? `Added image ${restore.data.image_index + 1} to ${restore.data.scene_id} without changing the selection.`
+          : "Restored " + restore.data.clip_id + " without regenerating.")
           : restore.error?.message ?? download.error?.message ?? check.error?.message
             ?? (check.data && outcomes[check.data.status])}
       </span>
@@ -64,12 +93,15 @@ function CheckSubmission({ jobId, index, restorable }: {
 }
 
 function Receipts({ job }: { job: Job }) {
-  return job.submissions?.map(({ provider, job_id, step, clip_id, shot_name, restorable }, index) => (
-    <div key={[job.id, index, provider, job_id].join("/")}>
-      {[shot_name, clip_id || step, provider].filter(Boolean).join(" · ")} · <code>{job_id}</code>
-      {job.id && <CheckSubmission jobId={job.id} index={index} restorable={restorable} />}
-    </div>
-  )) ?? null;
+  return job.submissions?.map((receipt, index) => {
+    const { provider, job_id, step, clip_id, scene_id, take, shot_name } = receipt;
+    return (
+      <div key={[job.id, index, provider, job_id].join("/")}>
+        {[scene_id, shot_name, take && `Take ${take}`, clip_id || (!scene_id && step), provider].filter(Boolean).join(" · ")} · <code>{job_id}</code>
+        {job.id && <CheckSubmission jobId={job.id} index={index} receipt={receipt} />}
+      </div>
+    );
+  }) ?? null;
 }
 
 function RecoveryHistory() {
@@ -84,7 +116,7 @@ function RecoveryHistory() {
   });
   return (
     <details className="job-banner" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary style={{ cursor: "pointer" }}>Earlier failed or interrupted jobs</summary>
+      <summary style={{ cursor: "pointer" }}>Earlier stopped, failed or interrupted jobs</summary>
       {open && (
         <>
           {history.isLoading && <p>Loading earlier jobs…</p>}
@@ -115,10 +147,42 @@ export default function JobBanner({ job }: { job: Job | null }) {
   );
 }
 
+function StopGeneration({ id, requested }: { id: string; requested?: boolean }) {
+  const client = useQueryClient();
+  const { prof = "", slug = "" } = useParams();
+  const stop = useMutation({
+    mutationFn: () => api.stopJob(prof, slug, id),
+    retry: false,
+    onSettled: () => client.invalidateQueries({ queryKey: ["project", prof, slug] }),
+  });
+  return (
+    <div>
+      {requested || stop.isSuccess ? (
+        <span>Stopping after the current request…</span>
+      ) : (
+        <button type="button" disabled={stop.isPending} onClick={() => stop.mutate()}>
+          Stop remaining requests
+        </button>
+      )}
+      <div className="muted">Requests already sent may still be billed.</div>
+      {stop.error && !requested && <div role="alert">{stop.error.message}</div>}
+    </div>
+  );
+}
+
 function CurrentJob({ job }: { job: Job | null }) {
   if (!job || job.status === "idle") return null;
   if (job.status === "done") return null;
   const receipts = <Receipts job={job} />;
+  if (job.status === "stopped") {
+    return (
+      <div className="job-banner" role="status">
+        <strong>Stopped · {job.name}</strong>
+        <div>Completed results were kept. Requests already sent may still be billed.</div>
+        {receipts}
+      </div>
+    );
+  }
   if (job.status === "interrupted") {
     return (
       <div className="job-banner failed" role="alert">
@@ -155,6 +219,9 @@ function CurrentJob({ job }: { job: Job | null }) {
             transition: "width 0.3s ease",
           }} />
         </div>
+      )}
+      {job.status === "running" && job.stoppable && job.id && (
+        <StopGeneration key={job.id} id={job.id} requested={job.stop_requested} />
       )}
       {failed && receipts}
       {job.log.length > 0 && <pre>{job.log.slice(-4).join("\n")}</pre>}

@@ -20,6 +20,7 @@ class Shot:
     id: str
     name: str
     direction: Direction
+    locked_layers: dict[str, str] | None = None
 
     @classmethod
     def parse(cls, item):
@@ -30,19 +31,29 @@ class Shot:
             raise ValueError("Invalid shot ID.")
         if not isinstance(name, str) or not name.strip() or len(name) > 100:
             raise ValueError("Each shot needs a name of up to 100 characters.")
-        return cls(key, name.strip(), Direction(**item.get("direction", {})))
+        locked = item.get("locked_layers")
+        if locked is not None:
+            scopes = ("profile", "project", "scene")
+            if not isinstance(locked, dict) or set(locked).difference(scopes):
+                raise ValueError("Invalid locked direction.")
+            locked = {scope: Direction(locked[scope]).text for scope in scopes if scope in locked}
+        return cls(key, name.strip(), Direction(**item.get("direction", {})), locked)
 
 
-def resolve(profile, project, scene=None):
+def resolve(profile, project, scene=None, *, shared_only=False):
     """Resolve broad to narrow. Exclude skips one layer, replace clears earlier directions."""
-    layers = {"profile": getattr(profile, "direction", None), "project": project.direction}
+    shared = getattr(project, "saved_profile_direction", None) or getattr(profile, "direction", None)
+    layers = {"profile": shared, "project": project.direction}
+    applied = {}
     shot = None
     if scene:
         layers["scene"] = scene.direction
-        if scene.active_shot:
+        if scene.active_shot and not shared_only:
             shot = next(s for s in scene.shots if s.id == scene.active_shot)
+            if shot.locked_layers is not None:
+                layers.clear()
+                applied.update(shot.locked_layers)
             layers["shot"] = shot.direction
-    applied = {}
     for scope, layer in layers.items():
         if not layer or layer.mode == "exclude":
             continue

@@ -79,6 +79,13 @@ def mock_shot_list():
         ))
 
 
+def confirmed_direct(client, prof, slug, *, json):
+    path = f"/api/profiles/{prof}/projects/{slug}/direct"
+    estimate = client.post(path + "/estimate", json=json)
+    assert estimate.status_code == 200, estimate.text
+    return client.post(path, json={**json, "confirmation": estimate.json()["confirmation"]})
+
+
 # ------------------------------------------------------------------ tests
 
 
@@ -90,7 +97,7 @@ def test_direct_full_pipeline(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "fake-video",
@@ -157,7 +164,7 @@ def test_direct_estimate_returned(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 4,
                               "image_model": "fake-image",
                               "video_model": "fake-video"})
@@ -178,7 +185,7 @@ def test_direct_with_auto_video_model(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "auto"})
@@ -200,7 +207,7 @@ def test_direct_progress_tracking(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "fake-video"})
@@ -225,7 +232,7 @@ def test_direct_with_character(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r = confirmed_direct(client, prof, slug,
                         json={"num_scenes": 2,
                               "image_model": "fake-image",
                               "video_model": "fake-video",
@@ -247,7 +254,7 @@ def test_direct_conflict_when_job_running(tmp_path):
 
     p1, p2 = mock_shot_list()
     with p1, p2:
-        r1 = client.post(f"/api/profiles/{prof}/projects/{slug}/direct",
+        r1 = confirmed_direct(client, prof, slug,
                          json={"num_scenes": 2,
                                "image_model": "fake-image",
                                "video_model": "fake-video"})
