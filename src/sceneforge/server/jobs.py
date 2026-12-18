@@ -153,6 +153,10 @@ class JobManager:
                     if job.status == "running":
                         job.status = "interrupted"
                         job.save()
+                    # Logs only exist in memory. Keep them if this worker just finished.
+                    local = self._jobs.get(root)
+                    if local and local.id == job.id and local.status == job.status:
+                        return local
                     return job
         return Job(root, **state)
 
