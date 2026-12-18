@@ -18,3 +18,10 @@ def auth_client(tmp_path):
     token = r.json()["token"]
     client.headers["Authorization"] = f"Bearer {token}"
     return client
+
+
+@pytest.fixture
+def text_prices(monkeypatch):
+    # Existing mocked completions must not contact a provider for pricing.
+    monkeypatch.setattr("sceneforge.pricing.text_rates",
+                        lambda *args: {"input": 0.000001, "output": 0.000002})

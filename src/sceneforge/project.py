@@ -220,7 +220,8 @@ class GenerationCost:
     def for_asset(cls, asset: ImageArtifact | Clip | ClipArtifact):
         return cls(asset.meta.get("cost_model") or asset.model,
                    asset.meta.get("cost_at") or asset.created_at,
-                   asset.meta.get("cost_usd") or 0.0)
+                   asset.meta.get("cost_usd") or 0.0,
+                   confirmed=bool(asset.meta.get("cost_confirmed") or asset.meta.get("provider_reported")))
 
 
 @dataclass
@@ -253,10 +254,13 @@ class Project:
 
     def record_submission(self, receipt):
         # Accepted requests may still be billed if polling or downloading fails.
-        self.prior_costs.append(GenerationCost(
-            receipt["model"], receipt["cost_at"], receipt["estimate_usd"], receipt["attempt"],
-        ))
-        self.save()
+        from .pricing import budget_lock
+        with budget_lock(self):
+            self.check_budget(receipt["estimate_usd"])
+            self.prior_costs.append(GenerationCost(
+                receipt["model"], receipt["cost_at"], receipt["estimate_usd"], receipt["attempt"],
+            ))
+            self.save()
 
     def submission_cost(self, attempt):
         if attempt:
@@ -267,6 +271,7 @@ class Project:
         cost = self.submission_cost(attempt)
         if cost:
             self.prior_costs.remove(cost)
+            meta.setdefault("cost_usd", cost.usd)
             if cost.confirmed:
                 meta["cost_usd"] = cost.usd
                 meta["cost_confirmed"] = True
@@ -302,8 +307,11 @@ class Project:
         spent = self.spent_usd
         if not all(math.isfinite(n) and n >= 0 for n in (self.budget_usd, spent, estimate)):
             raise BudgetExceeded("Check the project budget and recorded spending.")
+        if estimate:
+            from .pricing import check_shared_budget
+            check_shared_budget(self, estimate)
         if self.budget_usd and round(spent + estimate, 8) > self.budget_usd:
-            raise BudgetExceeded(f"Estimated media cost ${estimate:.4f} plus ${spent:.4f} spent "
+            raise BudgetExceeded(f"Estimated generation cost ${estimate:.4f} plus ${spent:.4f} spent "
                              f"exceeds the ${self.budget_usd:.4f} project budget.")
 
     # --- paths ---

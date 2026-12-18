@@ -27,14 +27,14 @@ Output exactly this JSON shape:
 
 
 def generate_scenes(concept: str, anchor: str, count: int = 6,
-                    model: str | None = None, profile=None) -> list[str]:
+                    model: str | None = None, profile=None, project=None) -> list[str]:
     user_prompt = USER_TEMPLATE.format(concept=concept, anchor=anchor, count=count)
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
 
-    return generate_structured_text(messages, _parse_scenes, profile=profile, model=model)
+    return generate_structured_text(messages, _parse_scenes, profile=profile, model=model, project=project)
 
 
 def _parse_scenes(raw: str) -> list[str]:

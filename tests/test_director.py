@@ -89,7 +89,7 @@ def confirmed_direct(client, prof, slug, *, json):
 # ------------------------------------------------------------------ tests
 
 
-def test_direct_full_pipeline(tmp_path):
+def test_direct_full_pipeline(tmp_path, text_prices):
     """Director generates shots, images, auto-selects, and creates clips."""
     client = make_client(tmp_path)
     prof = create_profile(client)
@@ -156,7 +156,7 @@ def test_direct_invalid_model(tmp_path):
     assert r.status_code == 400
 
 
-def test_direct_estimate_returned(tmp_path):
+def test_direct_estimate_returned(tmp_path, text_prices):
     """Response includes cost estimate with scene, image, and clip counts."""
     client = make_client(tmp_path)
     prof = create_profile(client)
@@ -177,7 +177,7 @@ def test_direct_estimate_returned(tmp_path):
     assert isinstance(body["estimate"]["cost_usd"], (int, float))
 
 
-def test_direct_with_auto_video_model(tmp_path):
+def test_direct_with_auto_video_model(tmp_path, text_prices):
     """Director accepts 'auto' as the video model."""
     client = make_client(tmp_path)
     prof = create_profile(client)
@@ -199,7 +199,7 @@ def test_direct_with_auto_video_model(tmp_path):
         assert clip["model"] != "auto"
 
 
-def test_direct_progress_tracking(tmp_path):
+def test_direct_progress_tracking(tmp_path, text_prices):
     """Job tracks progress through the 5 stages."""
     client = make_client(tmp_path)
     prof = create_profile(client)
@@ -219,7 +219,7 @@ def test_direct_progress_tracking(tmp_path):
     assert job["completed"] == 5
 
 
-def test_direct_with_character(tmp_path):
+def test_direct_with_character(tmp_path, text_prices):
     """Director passes character_id through to scenes."""
     client = make_client(tmp_path)
     prof = create_profile(client)
@@ -246,7 +246,7 @@ def test_direct_with_character(tmp_path):
         assert sc["character_id"] == char["id"]
 
 
-def test_direct_conflict_when_job_running(tmp_path):
+def test_direct_conflict_when_job_running(tmp_path, text_prices):
     """Director returns 409 if a job is already running."""
     client = make_client(tmp_path)
     prof = create_profile(client)

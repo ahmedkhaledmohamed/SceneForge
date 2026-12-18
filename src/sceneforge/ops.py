@@ -169,6 +169,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             try:
                 enhanced = enhance_prompt(project, sc, profile=profile)
                 log(f"{sc.id}: prompt enhanced")
+            except config.TextGenerationError:
+                raise
             except Exception as exc:
                 log(f"{sc.id}: enhance failed ({exc}), using original")
         refs = scene_reference_images(project, sc, profile=profile)
@@ -213,8 +215,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             if attempt.id:
                 sc.pending_images.pop(attempt.id, None)
             meta = {**result.meta, **attempt.snapshot["meta"]}
-            if "cost_usd" not in meta:
-                meta["cost_usd"] = config.MODELS.get(result.model, {}).get("price", 0)
+            if "cost_usd" not in meta and result.model in config.MODELS and not attempt.id:
+                meta["cost_usd"] = config.resolve_model(result.model, "image")["price"]
             project.transfer_cost(attempt.id, meta)
             sc.images.append(ImageArtifact(
                 file=str(out.relative_to(project.root)), model=result.model,
@@ -285,7 +287,7 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
             pending.rename(out)
             clip_meta = result.meta
             if "cost_usd" not in clip_meta:
-                clip_meta["cost_usd"] = config.MODELS[result.model]["price"]
+                clip_meta["cost_usd"] = config.resolve_model(result.model, "video")["price"]
             sc.clips.append(ClipArtifact(
                 file=str(out.relative_to(project.root)),
                 prompt=prompt,
@@ -373,7 +375,7 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
             pending.rename(out)
             take_meta = {**result.meta, "context": context}
             if "cost_usd" not in take_meta:
-                take_meta["cost_usd"] = config.MODELS[result.model]["price"]
+                take_meta["cost_usd"] = config.resolve_model(result.model, "video")["price"]
             take.file = str(out.relative_to(project.root))
             take.model = result.model
             take.job_id = result.job_id

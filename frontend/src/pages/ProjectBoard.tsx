@@ -153,7 +153,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
       <label>Image options per scene</label>
       <input type="number" min={1} max={6} value={options}
              onChange={(e) => setOptions(Number(e.target.value))} style={{ width: 60 }} />
-      <label htmlFor="media-budget">Media budget (USD, 0 = unlimited)</label>
+      <label htmlFor="media-budget">Project budget for text and media (USD, 0 = unlimited)</label>
       <input id="media-budget" type="number" min={0} step="any" value={budget}
              onChange={e => setBudget(e.target.value)} style={{ width: 100 }} />
       {!validBudget && <span role="alert">Enter zero or a positive amount.</span>}
@@ -826,16 +826,18 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
               </button>
               {viewingImage.model !== "nano-banana-3" && viewingImage.model !== "import" && !viewingImage.inpainted_from && !viewingImage.direction_changes?.includes("removed shot") && (
                 <button className="ghost" onClick={() => {
-                  if (!window.confirm("Send this image to OpenRouter for Nano Banana 3? Estimated $0.13. Token charges may vary.")) return;
+                  const rate = sceneModels?.["nano-banana-3"];
+                  if (!rate || rate.price_unavailable) return toastError("Check the current price before upgrading.");
+                  if (!window.confirm(`Send this image to OpenRouter for Nano Banana 3? Estimated $${rate.price.toFixed(4)}. Token charges may vary.`)) return;
                   api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-3" })
                     .then(() => { toastOk("upgrading to premium"); refresh(); setViewing(null); })
                     .catch((e) => toastError(String(e)));
                 }}>
-                  Nano Banana 3 (~$0.13)
+                  Nano Banana 3 <CostBadge model="nano-banana-3" />
                 </button>
               )}
               {sceneModels?.["flux-fill"] && <button className="ghost" onClick={() => { setEditingImage(viewing); setViewing(null); }}>
-                Edit region ($0.05)
+                Edit region <CostBadge model="flux-fill" />
               </button>}
               {viewingImage.upgraded_from && (
                 <span className="pill gold" style={{ fontSize: "0.68rem" }}>
@@ -942,7 +944,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         </p>}
         {estimate.enhancement && <p>
           {estimate.enhancement.provider} ({estimate.enhancement.model}) will expand the base prompts before generation.
-          {estimate.enhancement.provider !== "ollama" && " Text charges are separate."}
+          {estimate.enhancement.provider !== "ollama" && " Text estimates are included."}
         </p>}
         {estimate.rows.map((row, index) => (
           <details key={index} open={"scene_id" in batch} style={{ marginBottom: 10, overflowWrap: "anywhere" }}>
@@ -955,8 +957,9 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         {estimate.rows.some(row => row.omitted_references.length > 0) && <p>
           The model’s reference limit excludes some files. Expand each entry to review the included references.
         </p>}
-        <b>Estimated image cost ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        <b>Estimated total ${estimate.cost_usd.toFixed(4)}</b>
+        {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for prompt enhancement.</p>}
+        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
@@ -1030,7 +1033,7 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
           </div>
         ))}
         <b>Estimated video cost ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
@@ -1073,7 +1076,7 @@ function ProductionDialog({ project, onClose, refresh }: {
           {" "}at ${plan.image.unit_usd.toFixed(4)} each.</p>}
         {plan.images > 0 && plan.image.enhancement && <p>
           {plan.image.enhancement.provider} ({plan.image.enhancement.model}) will expand the base prompts.
-          {plan.image.enhancement.provider !== "ollama" && " Text charges are separate."}
+          {plan.image.enhancement.provider !== "ollama" && " Text estimates are included."}
         </p>}
         {plan.clips > 0 && <p>{plan.clips} new {plan.clips === 1 ? "clip" : "clips"} of {plan.seconds} seconds
           {" "}with {plan.video.models.join(" or ")} at ${plan.video.unit_usd.toFixed(4)} each.</p>}
@@ -1103,8 +1106,9 @@ function ProductionDialog({ project, onClose, refresh }: {
             </div>
           </div>;
         })}
-        <b>Estimated media cost ${plan.cost_usd.toFixed(4)}</b>
-        {plan.image.budget_usd > 0 && <p>Already spent ${plan.image.spent_usd.toFixed(4)} of ${plan.image.budget_usd.toFixed(2)}</p>}
+        <b>Estimated total ${plan.cost_usd.toFixed(4)}</b>
+        {!!plan.image.text_usd && <p>Includes ${plan.image.text_usd.toFixed(4)} for prompt enhancement.</p>}
+        {plan.image.budget_usd > 0 && <p>Used or reserved ${plan.image.spent_usd.toFixed(4)} of ${plan.image.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
@@ -1170,13 +1174,14 @@ function DirectorDialog({ project, character, onClose, refresh }: {
           Use the first image in each scene for up to {estimate.clips} clips of {estimate.seconds} seconds
           each with {estimate.video.models.join(" or ")}.</p>
         {estimate.video.models.includes("local-camera") && <LocalCameraNote />}
-        <b>Estimated media cost ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        <b>Estimated total ${estimate.cost_usd.toFixed(4)}</b>
+        {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for text generation.</p>}
+        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
         <p className="muted">Includes the higher price when a fallback is available.
           {estimate.text_provider === "ollama" ? (
             <> Planning runs on the Studio server with Ollama ({estimate.planner}). Media providers may still receive prompts and charge for generation.</>
           ) : (
-            <> Planning via {estimate.text_provider === "openrouter" ? "OpenRouter" : "Together AI"} with {estimate.planner} (up to two requests){estimate.auto_enhance ? " and prompt enhancement" : ""} may incur additional charges.</>
+            <> Planning via {estimate.text_provider === "openrouter" ? "OpenRouter" : "Together AI"} with {estimate.planner} (up to two requests){estimate.auto_enhance ? " and prompt enhancement" : ""} is included in this estimate.</>
           )} Actual provider prices may vary.</p>
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
@@ -1480,7 +1485,8 @@ export default function ProjectBoard() {
       <p className="muted">
         {proj.concept && <>{proj.concept} · </>}
         {proj.style.anchor && <span className="mono">{proj.style.anchor} · </span>}
-        <span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(2)} estimated{proj.budget_usd > 0 ? ` / $${proj.budget_usd.toFixed(2)} budget` : ""}</span>
+        <span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(4)} used or reserved{proj.budget_usd > 0 ? ` · $${(proj.budget_usd - proj.spent_usd).toFixed(4)} remaining` : ""}
+          {!!proj.profile_budget_usd && ` · $${(proj.profile_budget_usd - (proj.profile_spent_usd ?? 0)).toFixed(4)} shared remaining`}</span>
         {consistencyScore && (() => {
           const s = consistencyScore.score;
           const color = s > 0.8 ? "var(--green, #4a4)" : s > 0.6 ? "var(--gold, #daa520)" : "var(--danger, #c44)";
@@ -2255,17 +2261,30 @@ export default function ProjectBoard() {
         borderTop: "1px solid var(--glass-border)",
         padding: "8px 24px",
         zIndex: 15,
-        display: "flex", justifyContent: "center", gap: 24,
+        display: "flex", justifyContent: "center", flexWrap: "wrap", gap: "6px 24px",
+        maxHeight: "22vh", overflowY: "auto", overflowWrap: "anywhere",
         fontSize: "0.76rem",
       }}>
         <span className="mono" style={{ color: "var(--gold)" }}>
-          ${proj.spent_usd.toFixed(2)} estimated
+          ${(proj.confirmed_usd ?? 0).toFixed(4)} confirmed · ${Math.max(0, proj.spent_usd - (proj.confirmed_usd ?? 0) - (proj.unresolved_usd ?? 0)).toFixed(4)} estimated
         </span>
         {!!proj.unresolved_usd && (
           <div className="muted">
-            Includes ${proj.unresolved_usd.toFixed(4)} pending verification
+            ${proj.unresolved_usd.toFixed(4)} reserved pending verification
           </div>
         )}
+        {proj.pending_text?.map(row => (
+          <div key={row.attempt}>
+            {row.model} · {new Date(row.created_at).toLocaleString()} · ${row.usd.toFixed(6)} reserved
+            {profileDoc?.owned && <button className="ghost" disabled={!!busy} onClick={() => {
+              const value = window.prompt("Check provider activity and enter the actual charge in USD. Enter 0 only if no charge was made.");
+              if (!value?.trim()) return;
+              const amount = Number(value);
+              if (!Number.isFinite(amount) || amount < 0) return toastError("Enter a nonnegative amount.");
+              api.confirmTextCharge(prof, slug, row.attempt, amount).then(refresh).catch(e => toastError(String(e)));
+            }}>Record charge</button>}
+          </div>
+        ))}
         {!!proj.prior_cost_usd && (
           <span className="mono muted">
             Includes ${proj.prior_cost_usd.toFixed(2)} from earlier work

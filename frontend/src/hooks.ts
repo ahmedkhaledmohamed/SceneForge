@@ -7,7 +7,7 @@ export function useProject(prof: string, slug: string) {
     queryKey: ["project", prof, slug],
     queryFn: () => api.project(prof, slug),
     refetchInterval: (query) =>
-      query.state.data?.job?.status === "running" ? 2000 : false,
+      query.state.data?.job?.status === "running" ? 2000 : 30_000,
     staleTime: 5000,
   });
 }
@@ -16,7 +16,8 @@ export function useModels() {
   return useQuery({
     queryKey: ["models"],
     queryFn: () => api.models(),
-    staleTime: Infinity,
+    staleTime: 60_000,
+    refetchInterval: 300_000,
   });
 }
 

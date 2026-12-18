@@ -54,6 +54,8 @@ class OpenRouterVideoBackend(VideoBackend):
                 body["frame_images"] = [{**source, "frame_type": "first_frame"}]
 
         # A lost POST response can still mean a billable generation.
+        from ..pricing import verify_media
+        verify_media(self.model)
         settle = submitted("OpenRouter", None, self.model)
         try:
             # The first response carries the only recovery ID. Allow a slow

@@ -65,7 +65,7 @@ def enhance_prompt(project: Project, scene: Scene, profile=None) -> str:
     )
 
     text = generate_text(
-        profile=profile,
+        profile=profile, project=project,
         messages=[
             {"role": "system", "content": ENHANCE_SYSTEM},
             {"role": "user", "content": user_prompt},
@@ -189,7 +189,7 @@ def generate_caption(
     platform: str = "instagram",
     tone: str = "playful",
     model: str | None = None,
-    profile=None,
+    profile=None, project=None,
 ) -> dict:
     """Call the LLM to produce a social-media caption with hashtags."""
 
@@ -227,7 +227,7 @@ def generate_caption(
         {"role": "user", "content": user_prompt},
     ]
 
-    return generate_structured_text(messages, _parse_caption, profile=profile, model=model)
+    return generate_structured_text(messages, _parse_caption, profile=profile, model=model, project=project)
 
 
 def _parse_caption(raw: str) -> dict:
@@ -282,7 +282,7 @@ def generate_shot_list(
     character_desc: str = "",
     num_scenes: int = 8,
     model: str | None = None,
-    profile=None,
+    profile=None, project=None,
 ) -> list[dict]:
     """Call the LLM to produce a structured shot list from a concept."""
 
@@ -299,7 +299,7 @@ def generate_shot_list(
         {"role": "user", "content": user_prompt},
     ]
 
-    return generate_structured_text(messages, _parse_shot_list, profile=profile, model=model)
+    return generate_structured_text(messages, _parse_shot_list, profile=profile, model=model, project=project)
 
 
 def _parse_shot_list(raw: str) -> list[dict]:
@@ -342,7 +342,7 @@ def _parse_shot_list(raw: str) -> list[dict]:
     return result
 
 
-def suggest_sequence_edit(profile, instruction, timeline):
+def suggest_sequence_edit(profile, instruction, timeline, project=None):
     """Propose a cut using only numbered positions and numeric edit metadata."""
     import json
 
@@ -377,7 +377,7 @@ You cannot see footage, generate new media or perform actions outside the timeli
     raw = generate_text([
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps({"instruction": instruction, **timeline})},
-    ], profile=profile, structured=schema, max_tokens=4096)
+    ], profile=profile, project=project, structured=schema, max_tokens=4096)
     try:
         result = json.loads(raw)
         if not isinstance(result, dict) or set(result) != {"edits"} or not isinstance(result["edits"], list):
