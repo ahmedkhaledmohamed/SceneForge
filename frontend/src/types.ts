@@ -45,6 +45,7 @@ export interface ClipArtifact {
 export interface Scene {
   shots?: Shot[];
   active_shot?: string | null;
+  shot_selections?: Record<string, number>;
   direction?: Direction;
   id: string;
   description: string;
@@ -72,7 +73,14 @@ export interface ReferenceImage {
   label: string;
 }
 
+export interface ClipTarget {
+  scene_id: string;
+  shot_id: string | null;
+  file: string;
+}
+
 export interface ProjectClip {
+  context?: { shot_name?: string };
   id: string;
   source_images: string[];
   prompt: string;
@@ -161,6 +169,8 @@ export interface Project {
   refs: ReferenceImage[];
   scenes: Scene[];
   clips: ProjectClip[];
+  clip_targets?: ClipTarget[];
+  shot_clip_targets?: ClipTarget[];
   sequence: string[];
   captions: Record<string, CaptionResult>;
   job: Job | null;
