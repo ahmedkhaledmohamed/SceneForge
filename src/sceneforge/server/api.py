@@ -167,7 +167,7 @@ def make_router(home: Path) -> APIRouter:
             except Exception:
                 scene_doc["prompt_preview"] = None
         job = jobs.get(project.root)
-        doc["job"] = job.as_dict(project) if job else None
+        doc["job"] = job.summary(project) if job else None
         doc["spent_usd"] = round(
             sum(img.meta.get("cost_usd", 0.0) for sc in project.scenes for img in sc.images)
             + sum(c.meta.get("cost_usd", 0.0) for c in project.clips),
@@ -337,7 +337,7 @@ def make_router(home: Path) -> APIRouter:
                 })
         images.sort(key=lambda x: x["created_at"], reverse=True)
         clips.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"images": images[:20], "clips": clips[:20], "job": job.as_dict(project) if job else None}
+        return {"images": images[:20], "clips": clips[:20], "job": job.summary(project) if job else None}
 
     @router.post("/profiles/{prof}/quick-generate/save-to-project")
     def save_quick_to_project(prof: str, payload: dict):
@@ -1727,13 +1727,23 @@ def make_router(home: Path) -> APIRouter:
         if not job:
             return {"name": None, "status": "idle", "log": []}
         project = load_project(prof, slug) if job.status in ("failed", "interrupted") else None
-        return job.as_dict(project)
+        return job.summary(project)
+
+    @router.get("/profiles/{prof}/projects/{slug}/job-history")
+    def job_history(prof: str, slug: str, request: Request, offset: int = 0):
+        require_owner(request, prof)
+        if offset < 0:
+            raise _err(400, "invalid", "Invalid history offset.")
+        return jobs.history(load_project(prof, slug), offset)
 
     def saved_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
         require_owner(request, prof)
-        job = jobs.get(project_root(prof, slug))
+        root = project_root(prof, slug)
+        job = jobs.get(root)
         if not job or job.id != job_id:
-            raise _err(409, "stale", "Job changed. Refresh the project.")
+            job = jobs.archived(root, job_id)
+        if not job:
+            raise _err(409, "stale", "Job no longer available. Refresh the project.")
         if job.status not in ("interrupted", "failed"):
             raise _err(409, "conflict", "Only failed or interrupted jobs can be checked.")
         if not 0 <= index < len(job.submissions):

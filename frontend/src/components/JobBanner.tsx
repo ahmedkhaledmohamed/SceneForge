@@ -1,4 +1,5 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import type { Job } from "../types";
@@ -28,9 +29,12 @@ function CheckSubmission({ jobId, index, restorable }: {
   const restore = useMutation({
     mutationFn: () => api.restoreSubmission(prof, slug, jobId, index),
     retry: false,
-    onSuccess: () => client.invalidateQueries({
-      queryKey: slug === "_quick" ? ["quick-results", prof] : ["project", prof, slug],
-    }),
+    onSuccess: () => Promise.all([
+      client.invalidateQueries({
+        queryKey: slug === "_quick" ? ["quick-results", prof] : ["project", prof, slug],
+      }),
+      client.invalidateQueries({ queryKey: ["job-history", prof, slug] }),
+    ]),
   });
   const busy = check.isPending || download.isPending || restore.isPending;
 
@@ -59,15 +63,62 @@ function CheckSubmission({ jobId, index, restorable }: {
   );
 }
 
-export default function JobBanner({ job }: { job: Job | null }) {
-  if (!job || job.status === "idle") return null;
-  if (job.status === "done") return null;
-  const receipts = job.submissions?.map(({ provider, job_id, step, clip_id, shot_name, restorable }, index) => (
+function Receipts({ job }: { job: Job }) {
+  return job.submissions?.map(({ provider, job_id, step, clip_id, shot_name, restorable }, index) => (
     <div key={[job.id, index, provider, job_id].join("/")}>
       {[shot_name, clip_id || step, provider].filter(Boolean).join(" · ")} · <code>{job_id}</code>
       {job.id && <CheckSubmission jobId={job.id} index={index} restorable={restorable} />}
     </div>
-  ));
+  )) ?? null;
+}
+
+function RecoveryHistory() {
+  const { prof = "", slug = "_quick" } = useParams();
+  const [open, setOpen] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const history = useQuery({
+    queryKey: ["job-history", prof, slug, offset],
+    queryFn: () => api.jobHistory(prof, slug, offset),
+    enabled: open,
+    staleTime: 0,
+  });
+  return (
+    <details className="job-banner" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary style={{ cursor: "pointer" }}>Earlier failed or interrupted jobs</summary>
+      {open && (
+        <>
+          {history.isLoading && <p>Loading earlier jobs…</p>}
+          {history.error && <p role="alert">{history.error.message}</p>}
+          {history.data?.items.map(job => (
+            <section key={job.id} style={{ marginTop: 12 }}>
+              <strong>{job.name}</strong> · {job.status}
+              <div className="muted">Archived {new Date(job.archived_at * 1000).toLocaleString()}</div>
+              <Receipts job={job} />
+            </section>
+          ))}
+          <div className="row">
+            {offset > 0 && <button onClick={() => setOffset(offset - 10)}>Newer jobs</button>}
+            {history.data?.more && <button onClick={() => setOffset(offset + 10)}>Older jobs</button>}
+          </div>
+        </>
+      )}
+    </details>
+  );
+}
+
+export default function JobBanner({ job }: { job: Job | null }) {
+  return (
+    <>
+      <CurrentJob job={job} />
+      {job?.has_history && job.status !== "running" && <RecoveryHistory key={job.id} />}
+    </>
+  );
+}
+
+function CurrentJob({ job }: { job: Job | null }) {
+  if (!job || job.status === "idle") return null;
+  if (job.status === "done") return null;
+  const receipts = <Receipts job={job} />;
   if (job.status === "interrupted") {
     return (
       <div className="job-banner failed" role="alert">

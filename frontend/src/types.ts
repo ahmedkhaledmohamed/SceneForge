@@ -221,6 +221,7 @@ export interface Seed {
 }
 
 export interface Job {
+  has_history?: boolean;
   id?: string;
   submissions?: {
     provider: string;

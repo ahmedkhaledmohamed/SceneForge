@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,7 +99,10 @@ class Job:
             "submissions": submissions,
         }
 
-    def save(self):
+    def summary(self, project):
+        return {**self.as_dict(project), "has_history": any(self.root.glob(".job.history.*.json"))}
+
+    def save(self, destination: Path | None = None):
         # Logs and provider errors may contain URLs, credentials or prompt text.
         state = self.as_dict()
         state.pop("log")
@@ -112,7 +116,7 @@ class Job:
                 json.dump(state, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-                os.replace(tmp, self.root / ".job.json")
+                os.replace(tmp, destination or self.root / ".job.json")
             finally:
                 tmp.unlink(missing_ok=True)
 
@@ -149,8 +153,50 @@ class JobManager:
                     if job.status == "running":
                         job.status = "interrupted"
                         job.save()
+                    # Logs only exist in memory. Keep them if this worker just finished.
+                    local = self._jobs.get(root)
+                    if local and local.id == job.id and local.status == job.status:
+                        return local
                     return job
         return Job(root, **state)
+
+    def _archive_previous(self, root: Path):
+        # With the worker lock held, any leftover running checkpoint was interrupted.
+        path = root / ".job.json"
+        if not path.is_file():
+            return
+        previous = Job(root, **json.loads(path.read_text()))
+        if not previous.submissions or previous.status == "done":
+            return
+        if not re.fullmatch(r"[0-9a-f]{32}", previous.id):
+            raise ValueError("Invalid job identifier")
+        if previous.status == "running":
+            previous.status = "interrupted"
+        previous.save(root / f".job.history.{previous.id}.json")
+
+    def archived(self, root: Path, job_id: str) -> Job | None:
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            return None
+        path = root / f".job.history.{job_id}.json"
+        if path.is_symlink() or not path.is_file():
+            return None
+        job = Job(root, **json.loads(path.read_text()))
+        return job if job.id == job_id else None
+
+    def history(self, project, offset: int):
+        root = project.root
+        current = self.get(root)
+        paths = sorted(
+            (p for p in root.glob(".job.history.*.json") if not p.is_symlink()
+             and (not current or p.stem.split(".")[-1] != current.id)),
+            key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True,
+        )
+        items = []
+        for path in paths[offset:offset + 10]:
+            job = self.archived(root, path.stem.split(".")[-1])
+            if job:
+                items.append({**job.as_dict(project), "archived_at": path.stat().st_mtime})
+        return {"items": items, "more": len(paths) > offset + 10}
 
     def start(self, root: Path, name: str, fn) -> bool:
         lock = claim_project(root)
@@ -172,6 +218,7 @@ class JobManager:
                     job.save()
 
         try:
+            self._archive_previous(root)
             job.save()
             self._jobs[root] = job
             threading.Thread(target=runner, daemon=True).start()
