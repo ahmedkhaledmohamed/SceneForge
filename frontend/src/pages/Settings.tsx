@@ -152,24 +152,9 @@ function ProfileSettings({ prof }: { prof: string }) {
       <h1>Settings</h1>
 
       {personal && <p className="muted">Provider keys apply to your personal projects only.</p>}
-      {/* Account info */}
-      {user && (
-        <div className="card">
-          <h2 style={{ marginTop: 0 }}>Account</h2>
-          <div className="row" style={{ gap: 12 }}>
-            {user.avatar_url && (
-              <img src={user.avatar_url} alt="" style={{ width: 36, height: 36, borderRadius: "50%" }} />
-            )}
-            <div>
-              <div><b>{user.name}</b></div>
-              <div className="mono muted" style={{ fontSize: "0.78rem" }}>{user.email}</div>
-            </div>
-            <span className="pill" style={{ marginLeft: "auto" }}>{user.provider}</span>
-          </div>
-        </div>
-      )}
-
-      {!personal && <EditorAccess prof={prof} />}
+      <nav className="settings-nav">
+        <a href="#providers">Providers</a><a href="#shared">Budget</a><a href="#keys">API keys</a><a href="#account">Account</a>
+      </nav>
       {/* Account balance */}
       {balance && (
         <div className="card">
@@ -222,7 +207,7 @@ function ProfileSettings({ prof }: { prof: string }) {
       {/* API Keys section */}
       {settings && (
         <div className="card">
-          <h2 style={{ marginTop: 0 }}>Text generation</h2>
+          <h2 id="providers" style={{ marginTop: 0 }}>Text generation</h2>
           <p className="muted">This provider receives the brief and relevant context for AI Director,
             brainstorming, shot lists, prompt enhancement and captions. For images and video, choose OpenRouter or a configured RunPod worker in project settings.</p>
           <label htmlFor="textProvider">Text provider</label>
@@ -260,9 +245,9 @@ function ProfileSettings({ prof }: { prof: string }) {
             {!local && !hasKey && " Add the corresponding API key below before generating text."}
           </p>
           {unavailable && <p role="alert">The previous local model is unavailable. Choose a provider again.</p>}
-          {!local && (preset || (!text && model) || (!router && !model)) &&
+          {!local && (router || settings.has_together) && (preset || (!text && model) || (!router && !model)) &&
             <TextCost prof={prof} provider={provider} model={model || settings.default_text_model} />}
-          <h2>Shared budget</h2>
+          <h2 id="shared">Shared budget</h2>
           <label htmlFor="sharedBudget">Across all projects (USD, 0 = unlimited)</label>
           <input id="sharedBudget" type="number" min="0" step="0.01" disabled={saveKeys.isPending}
             value={budget ?? settings.budget_usd ?? 0} onChange={event => {
@@ -271,7 +256,7 @@ function ProfileSettings({ prof }: { prof: string }) {
             }} />
           <p className="muted">${(settings.shared_spent_usd ?? 0).toFixed(4)} used or reserved.
             Project limits still apply. This does not change your provider account.</p>
-          <h2>API keys</h2>
+          <h2 id="keys">API keys</h2>
           <p className="muted">{personal ? "These keys apply to your standalone projects." : "These keys apply to projects in this profile."} Studio only uses the keys you save here.</p>
 
           {credentials.map(([key, id, label, placeholder]) => {
@@ -315,6 +300,26 @@ function ProfileSettings({ prof }: { prof: string }) {
       )}
 
       {!settings && <p className="muted">Loading settings…</p>}
+      <section id="account">
+      {/* Account info */}
+      {user && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Account</h2>
+          <div className="row" style={{ gap: 12 }}>
+            {user.avatar_url && (
+              <img src={user.avatar_url} alt="" style={{ width: 36, height: 36, borderRadius: "50%" }} />
+            )}
+            <div>
+              <div><b>{user.name}</b></div>
+              <div className="mono muted" style={{ fontSize: "0.78rem" }}>{user.email}</div>
+            </div>
+            <span className="pill" style={{ marginLeft: "auto" }}>{user.provider}</span>
+          </div>
+        </div>
+      )}
+
+      {!personal && <EditorAccess prof={prof} />}
+      </section>
 
       {!personal && <div className="card" style={{ borderColor: "var(--danger, #c44)", marginTop: 24 }}>
         <h2 style={{ marginTop: 0, color: "var(--danger)" }}>Danger zone</h2>

@@ -1,3 +1,4 @@
+import ShotWorkspace from "./ShotWorkspace";
 import { DirectionField, inherited } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -1254,11 +1255,10 @@ export default function ProjectBoard() {
   const [savingScene, setSavingScene] = useState(false);
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab");
-  const activeTab = tab === "clips" || tab === "sequence" ? tab : "scenes";
+  const activeTab = tab === "clips" ? tab : "scenes";
   const setActiveTab = (next: string) => {
     const query = new URLSearchParams(params);
-    if (next === "scenes") query.delete("tab");
-    else query.set("tab", next);
+    query.set("tab", next);
     setParams(query, { replace: true });
   };
   const footageInput = useRef<HTMLInputElement>(null);
@@ -1271,6 +1271,7 @@ export default function ProjectBoard() {
     },
     onError: error => toastError(String(error)),
   });
+  const [directionScene, setDirectionScene] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sceneCharacter, setSceneCharacter] = useState("");
   const [promptLibOpen, setPromptLibOpen] = useState(false);
@@ -1456,6 +1457,32 @@ export default function ProjectBoard() {
   const pendingTotal = pendingRates.every(rate => rate !== undefined)
     ? pendingRates.reduce((sum, rate) => sum + rate, 0) : undefined;
   const takesCost = selectedCount * clipCount * vidPrice;
+  if (!tab || tab === "sequence") {
+    return <>
+      <ShotWorkspace key={prof + "/" + slug} project={proj} profile={profileDoc} refresh={refresh}
+        openSettings={() => setSettingsOpen(true)}
+        reviewImage={setImageBatch}
+        reviewVideo={cid => setVideoBatch({ cid, action: "generate" })}
+        openDirection={setDirectionScene}
+        editing={tab === "sequence"}>
+        <div className="section-line sequence-tools"><h1>Sequence</h1>
+          <button className="ghost" disabled={busy} onClick={() => footageInput.current?.click()}>Import footage</button>
+          <input hidden ref={footageInput} type="file" accept="video/*" onChange={e => {
+            const file = e.target.files?.[0]; if (file) importFootage.mutate(file); e.target.value="";
+          }} />
+          <Link to="?tab=clips">Clip library</Link>
+        </div>
+        <SequenceTab allowSuggestions={!!profileDoc?.has_keys && !!profileDoc.can_generate}
+          prof={prof} slug={slug} project={proj} refresh={refresh} busy={busy} />
+      </ShotWorkspace>
+      {proj.scenes.filter(scene => scene.id === directionScene).map(scene =>
+        <RefineDialog key={scene.id} prof={prof} slug={slug} scene={scene} project={proj}
+          refresh={refresh} onClose={() => setDirectionScene(null)} />)}
+      {settingsOpen && <SettingsDialog prof={prof} slug={slug} project={proj} onClose={() => setSettingsOpen(false)} refresh={refresh} />}
+      {imageBatch && <ImageBatchDialog project={proj} batch={imageBatch} onClose={() => setImageBatch(null)} refresh={refresh} />}
+      {videoBatch && <VideoBatchDialog project={proj} batch={videoBatch} onClose={() => setVideoBatch(null)} refresh={refresh} />}
+    </>;
+  }
 
   return (
     <>
@@ -1619,7 +1646,6 @@ export default function ProjectBoard() {
           Clips ({proj.clips.length})
         </button>
         <button
-          className={activeTab === "sequence" ? "active" : ""}
           onClick={() => setActiveTab("sequence")}
         >
           Sequence ({proj.sequence.length})
@@ -2247,10 +2273,6 @@ export default function ProjectBoard() {
           )}
         </div>
       ))}
-      </>}
-
-      {activeTab === "sequence" && <>
-      <SequenceTab allowSuggestions={!!profileDoc?.has_keys && !!profileDoc.can_generate} prof={prof} slug={slug} project={proj} refresh={refresh} busy={!!busy} />
       </>}
 
       {/* Persistent cost bar */}

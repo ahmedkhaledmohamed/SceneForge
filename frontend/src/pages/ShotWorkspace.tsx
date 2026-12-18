@@ -1,0 +1,806 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, media } from "../api";
+import { useModels } from "../hooks";
+import type { Project, ProfileDoc } from "../types";
+import Icon, { Brand } from "../components/Icon";
+import JobBanner from "../components/JobBanner";
+import { toastError, toastOk } from "../components/toast";
+
+const number = (i: number) => String(i + 1).padStart(2, "0");
+const money = (v: number) =>
+  v.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const label = (key: string) =>
+  key
+    .replace("fake-image", "Demo image")
+    .replace("fake-video", "Demo video")
+    .replace(/-/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .replace("Gpt ", "GPT ");
+type Props = {
+  project: Project;
+  profile?: ProfileDoc;
+  editing: boolean;
+  children: ReactNode;
+  refresh: () => Promise<void>;
+  openSettings: () => void;
+  reviewImage: (batch: {
+    scene_id: string;
+    active_shot: string | null;
+    model: string;
+    additional: boolean;
+  }) => void;
+  reviewVideo: (id: string) => void;
+  openDirection: (id: string) => void;
+};
+type Draft = { text: string; base: string };
+
+export default function ShotWorkspace(props: Props) {
+  const { project: p, profile, refresh, editing } = props;
+  const { profile: prof, slug, scenes, settings } = p;
+  const [params, setParams] = useSearchParams();
+  const sc = scenes.find((item) => item.id === params.get("scene")) ?? scenes[0];
+  const shotId = sc?.active_shot ?? null;
+  const shot = sc?.shots?.find((s) => s.id === shotId);
+  const path = "/" + prof + "/p/" + slug;
+  const file = (f: string) => media(prof, slug, f);
+  const home = prof.startsWith("_personal-") ? "/app" : "/" + prof;
+  const [mode, setMode] = useState<"image" | "video">("image");
+  const video = mode === "video";
+  const [choices, choose] = useState({ image: settings.image_model, video: settings.video_model });
+  const [length, setLength] = useState<number>();
+  useEffect(() => {
+    choose(current => ({ ...current, image: settings.image_model }));
+  }, [settings.image_model]);
+  useEffect(() => {
+    choose(current => ({ ...current, video: settings.video_model }));
+    setLength(undefined);
+  }, [settings.video_model]);
+  const models = useModels();
+  const { data: providers } = useQuery({
+    queryKey: ["settings", prof],
+    queryFn: () => api.getSettings(prof),
+    enabled: !!profile?.owned,
+  });
+  const model = choices[mode];
+  const info = models.data?.[model];
+  const seconds = video ? length ?? info?.default_seconds ?? 5 : 5;
+  const price = info?.estimates[seconds];
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [picked, pick] = useState("");
+  const [compare, setCompare] = useState(false);
+  const [pending, setPending] = useState(false);
+  const submitting = useRef(false);
+  const [expanded, expand] = useState(false);
+  const [adding, setAdding] = useState<"scene" | "shot" | null>(null);
+  const [entry, setEntry] = useState("");
+  const [drag, setDrag] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const refs = useRef<HTMLInputElement>(null);
+  const upload = useRef<HTMLInputElement>(null);
+  const locked = pending || p.job?.status === "running";
+  const stills = (sc?.images ?? [])
+    .map((img, index) => ({ ...img, index }))
+    .filter((img) => (img.meta.context?.shot_id ?? null) === shotId);
+  const clips = [
+    ...p.clips.filter(
+      (c) =>
+        c.status === "completed" && !c.meta.take_source && stills.some((i) => c.source_images.includes(i.file)),
+    ),
+    ...(sc?.clips ?? []).flatMap((take, index) =>
+      take.status === "completed" &&
+      (take.source_image ? stills.some((i) => i.file === take.source_image) : !shotId)
+        ? [{ ...take, takeIndex: index, source_images: take.source_image ? [take.source_image] : [] }]
+        : [],
+    ),
+  ];
+  const takes = [...stills, ...clips];
+  const lastCount = useRef({ scene: sc?.id, shotId, count: takes.length });
+  useEffect(() => {
+    const last = lastCount.current;
+    if (sc && last.scene === sc.id && last.shotId === shotId && takes.length > last.count) {
+      const newest = [...takes].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      pick(newest.file);
+    }
+    lastCount.current = { scene: sc?.id, shotId, count: takes.length };
+  }, [sc?.id, shotId, takes.length]);
+  const selected = stills.find((i) => i.index === sc?.selected_image);
+  const view = takes.find((t) => t.file === picked) ?? selected ?? stills.at(-1) ?? clips.at(-1);
+  const playing = view && "source_images" in view ? view : undefined;
+  const frame = playing
+    ? stills.find((i) => playing.source_images.includes(i.file))
+    : view && "index" in view
+      ? view
+      : undefined;
+  const other = selected && selected !== view ? selected : takes.find((t) => t !== view);
+  function step(delta: number) {
+    if (!view || takes.length < 2) return;
+    const next = takes[(takes.indexOf(view) + delta + takes.length) % takes.length];
+    pick(next.file);
+  }
+  const key = JSON.stringify([sc?.id, shotId, mode, video && frame?.file]);
+  const saved = video ? "" : shot?.direction.text ?? sc?.description ?? "";
+  const draft = drafts[key];
+  const text = draft?.text ?? saved;
+  const dirty = !video && text !== saved;
+  const remaining = Math.min(
+    p.budget_usd ? p.budget_usd - p.spent_usd : Infinity,
+    p.profile_budget_usd ? p.profile_budget_usd - (p.profile_spent_usd ?? 0) : Infinity,
+  );
+  const over = price != null && price > 0 && price > remaining + 1e-9;
+  const source = sc?.shots ?? [];
+  const previous = sc && {
+    previous_scene: {
+      description: sc.description,
+      pose: sc.pose,
+      style_override: sc.style_override,
+      direction: sc.direction,
+      active_shot: shotId,
+    },
+    previous_shots: source,
+  };
+  const patch = (body: object) => api.patchScene(prof, slug, sc.id, { ...previous, ...body });
+
+  async function run(action: () => Promise<unknown>) {
+    if (locked || submitting.current) return;
+    submitting.current = true;
+    setPending(true);
+    try {
+      await action();
+    } catch (e) {
+      toastError(String(e));
+    } finally {
+      await refresh();
+      submitting.current = false;
+      setPending(false);
+    }
+  }
+  function focusScene(id: string) {
+    setParams({ scene: id }, { replace: true });
+    pick("");
+    setCompare(false);
+    setMode("image");
+  }
+  function add(kind: "scene" | "shot") {
+    setEntry(kind === "scene" && scenes.length === 0 ? p.concept : "");
+    setAdding(kind);
+    dialog.current?.showModal();
+  }
+  async function create() {
+    if (!entry.trim()) return;
+    if (adding === "scene") {
+      const created = await api.addScene(prof, slug, { description: entry.trim() });
+      focusScene(created.id);
+    } else {
+      const id = crypto.randomUUID();
+      await patch({
+        shots: [...source, { id, name: entry.trim(), direction: { mode: "extend", text: "" } }],
+        active_shot: id,
+      });
+      focusScene(sc.id);
+    }
+    dialog.current?.close();
+  }
+  async function save() {
+    if (!dirty) return;
+    if (draft.base !== saved)
+      throw new Error("This prompt changed elsewhere. Reset the draft to see the latest version.");
+    if (shot) {
+      await patch({
+        shots: source.map((s) => (s.id === shotId ? { ...s, direction: { ...s.direction, text } } : s)),
+      });
+    } else {
+      if (!text.trim()) throw new Error("Describe the scene first.");
+      await patch({ description: text });
+    }
+    reset();
+    await refresh();
+  }
+  function reset() {
+    setDrafts((all) => {
+      const next = { ...all };
+      delete next[key];
+      return next;
+    });
+  }
+  function attach(files: FileList) {
+    if (!files.length || !sc) return;
+    const form = new FormData();
+    for (const f of files) form.append("files", f);
+    run(() => api.addSceneRefsBulk(prof, slug, sc.id, form));
+  }
+  async function generate() {
+    if (!video) {
+      await save();
+      props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true });
+    } else if (frame) {
+      const matching = p.clips.find(
+        (c) =>
+          c.status === "pending" &&
+          !c.meta.attempt &&
+          !c.meta.previous_attempt &&
+          c.model === model &&
+          c.prompt === text &&
+          c.seconds === seconds &&
+          c.source_images.length === 1 &&
+          c.source_images[0] === frame.file,
+      );
+      const clip =
+        matching ??
+        (await api.createClip(prof, slug, { source_images: [frame.file], prompt: text, model, seconds }));
+      await refresh();
+      props.reviewVideo(clip.id);
+    }
+  }
+  function renderTake(t: typeof view) {
+    return (
+      t &&
+      ("source_images" in t ? (
+        <video key={t.file} src={file(t.file)} controls playsInline />
+      ) : (
+        <img src={file(t.file)} alt={t.prompt || "Selected image"} />
+      ))
+    );
+  }
+  const sequenceUrl = path + "?tab=sequence" + (sc ? "&scene=" + encodeURIComponent(sc.id) : "");
+  const noPrice = models.isError || info?.kind !== mode || info.price_unavailable || price == null;
+  const needsProvider =
+    providers &&
+    ((info?.backend === "runpod" && !providers.has_runpod) ||
+      (info?.backend === "openrouter" && !providers.has_openrouter) ||
+      (info?.backend === "together" && !providers.has_together));
+  const denied = profile?.can_generate === false;
+  const blocked = locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
+  return (
+    <div
+      className="studio"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") expand(false);
+        if (
+          !editing &&
+          (e.target as HTMLElement).closest(".take-list,.view-actions") &&
+          (e.key === "ArrowLeft" || e.key === "ArrowRight")
+        ) {
+          e.preventDefault();
+          step(e.key === "ArrowLeft" ? -1 : 1);
+        }
+      }}
+    >
+      <header className="studio-head">
+        <div className="crumb">
+          <Link to={home} aria-label="Projects">
+            <Brand />
+          </Link>
+          <span>/</span>
+          <button onClick={props.openSettings}>
+            {p.name}
+            <Icon name="down" size={14} />
+          </button>
+        </div>
+        <nav>
+          <Link
+            aria-current={!editing ? "page" : undefined}
+            to={sc ? path + "?scene=" + encodeURIComponent(sc.id) : path}
+          >
+            <Icon name="spark" />
+            Create
+          </Link>
+          <Link aria-current={editing ? "page" : undefined} to={sequenceUrl}>
+            <Icon name="timeline" />
+            Sequence{p.sequence.length > 0 && <small>{p.sequence.length}</small>}
+          </Link>
+        </nav>
+        <div className="head-tools">
+          <Link to={path + "/history"} title="Generation history">
+            <Icon name="clock" />
+            <span>History</span>
+          </Link>
+          <Link to={path + "?tab=scenes"} title="Production tools, batch jobs and spending">
+            <Icon name="grid" />
+            <span>Production</span>
+          </Link>
+          <Link className="avatar" title="Provider settings" to={"/" + prof + "/settings"}>
+            {(profile?.name || p.name).slice(0, 1).toUpperCase()}
+          </Link>
+        </div>
+      </header>
+      {p.job && p.job.status !== "done" && p.job.status !== "idle" && (
+        <div className="job-line">
+          <JobBanner job={p.job} />
+        </div>
+      )}
+      {editing ? (
+        <section className="studio-sequence">{props.children}</section>
+      ) : (
+        <main className="work-grid">
+          <aside className="scene-list" data-project={p.name}>
+            <div className="section-line">
+              <strong>
+                Scenes <small>{scenes.length}</small>
+              </strong>
+              <button aria-label="Add scene" disabled={locked} onClick={() => add("scene")}>
+                <Icon name="plus" />
+              </button>
+            </div>
+            <div className="scene-items">
+              {scenes.map((s, i) => {
+                const thumb = s.images[s.selected_image ?? -1] ?? s.images[0];
+                return (
+                  <button
+                    key={s.id}
+                    className="scene-item"
+                    aria-pressed={s === sc}
+                    onClick={() => {
+                      if (sc !== s) focusScene(s.id);
+                    }}
+                  >
+                    <span className="scene-thumb">
+                      {thumb ? <img src={file(thumb.file)} alt="" /> : <Icon name="photo" />}
+                      <b>{number(i)}</b>
+                    </span>
+                    <span>Scene {number(i)}</span>
+                  </button>
+                );
+              })}
+              <button className="add-scene" disabled={locked} onClick={() => add("scene")}>
+                <Icon name="plus" />
+                New scene
+              </button>
+            </div>
+            <Link className="all-projects" to={home}>
+              <Icon name="back" />
+              Projects
+            </Link>
+          </aside>
+          {!sc ? (
+            <div className="empty-stage">
+              <Icon name="frame" size={36} />
+              <h1>What’s the opening shot?</h1>
+              <button className="action" onClick={() => add("scene")}>
+                Create first scene
+              </button>
+              <Link to={path + "?tab=scenes"}>Plan scenes with AI Director</Link>
+            </div>
+          ) : (
+            <>
+              <section className="screen">
+                <div className="section-line">
+                  <div className="shot-title">
+                    <strong>Scene {number(scenes.indexOf(sc))}</strong>
+                    <Icon name="right" size={14} />
+                    <select
+                      aria-label="Current shot"
+                      value={shotId ?? ""}
+                      disabled={locked}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        run(async () => {
+                          await patch({ active_shot: id || null });
+                          focusScene(sc.id);
+                        });
+                      }}
+                    >
+                      <option value="">Main shot</option>
+                      {source.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button title="Add shot" aria-label="Add shot" disabled={locked} onClick={() => add("shot")}>
+                      <Icon name="plus" />
+                    </button>
+                  </div>
+                  <button disabled={locked} onClick={() => props.openDirection(sc.id)}>
+                    <Icon name="layers" />
+                    Context
+                  </button>
+                </div>
+                <div className={"viewer" + (expanded ? " expanded" : "") + (compare && other ? " comparing" : "")}>
+                  {view ? (
+                    <>
+                      {compare && other && renderTake(other)}
+                      {renderTake(view)}
+                      <div className="view-actions">
+                        <a title="Download take" download href={file(view.file)}>
+                          <Icon name="download" />
+                        </a>
+                        <button
+                          aria-label={expanded ? "Exit large preview" : "Expand preview"}
+                          onClick={() => expand(!expanded)}
+                        >
+                          <Icon name={expanded ? "close" : "expand"} />
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="empty-stage">
+                      <Icon name="photo" size={35} />
+                      <strong>Ready for your first frame</strong>
+                      <button onClick={() => upload.current?.click()} disabled={locked}>
+                        <Icon name="upload" />
+                        Import an image
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="under-screen">
+                  <span>
+                    {view && label(view.model)}{" "}
+                    {view &&
+                      (playing
+                        ? " · " + (playing.duration_s ?? seconds).toFixed(1) + "s"
+                        : " · " + settings.aspect)}
+                  </span>
+                  {playing ? (
+                    <button
+                      disabled={locked}
+                      onClick={() =>
+                        run(async () => {
+                          if ("takeIndex" in playing) {
+                            await api.appendTake(
+                              prof,
+                              slug,
+                              sc.id,
+                              playing.takeIndex,
+                              playing.file,
+                              playing.created_at,
+                            );
+                          } else
+                            await api.setSequence(
+                              prof,
+                              slug,
+                              [...p.sequence, playing.id],
+                              p.sequence,
+                              [...p.sequence.map((_, i) => p.sequence_trims?.[i] ?? null), null],
+                              p.sequence_trims ?? [],
+                              [...p.sequence.map((_, i) => p.sequence_volumes?.[i] ?? 100), 100],
+                              p.sequence_volumes ?? [],
+                              undefined,
+                              p.sequence_history?.revision,
+                            );
+                          toastOk("Added to sequence");
+                        })
+                      }
+                    >
+                      <Icon name="plus" />
+                      Add to sequence
+                    </button>
+                  ) : (
+                    frame && (
+                      <>
+                        <button
+                          disabled={locked || selected === frame}
+                          onClick={() =>
+                            run(() => api.select(prof, slug, sc.id, frame.index, shotId, sc.selected_image))
+                          }
+                        >
+                          <Icon name="check" />
+                          {selected === frame ? "Selected" : "Select frame"}
+                        </button>
+                        <button
+                          onClick={() => {
+                            setMode("video");
+                            document.getElementById("shot-prompt")?.focus();
+                          }}
+                        >
+                          <Icon name="video" />
+                          Animate
+                        </button>
+                      </>
+                    )
+                  )}
+                </div>
+                <div className="section-line">
+                  <strong>
+                    Takes <small>{takes.length}</small>
+                  </strong>
+                  {other && (
+                    <>
+                      <button title="Previous take" aria-label="Previous take" onClick={() => step(-1)}>
+                        <Icon name="left" />
+                      </button>
+                      <button title="Next take" aria-label="Next take" onClick={() => step(1)}>
+                        <Icon name="right" />
+                      </button>
+                      <button aria-pressed={compare} onClick={() => setCompare(!compare)}>
+                        <Icon name="compare" />
+                        {compare ? "Single view" : "Compare"}
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="take-list">
+                  {takes.map((t, i) => (
+                    <button
+                      key={t.file}
+                      title={label(t.model)}
+                      aria-label={"View take " + (i + 1)}
+                      aria-pressed={t === view}
+                      onClick={() => pick(t.file)}
+                    >
+                      {"source_images" in t ? (
+                        <>
+                          <video muted preload="metadata" src={file(t.file)} />
+                          <Icon name="play" />
+                        </>
+                      ) : (
+                        <img src={file(t.file)} alt="" />
+                      )}
+                      {t === selected && (
+                        <b>
+                          <Icon name="check" size={13} />
+                        </b>
+                      )}
+                    </button>
+                  ))}
+                  <button className="import-frame" disabled={locked} onClick={() => upload.current?.click()}>
+                    <Icon name="upload" />
+                    Import
+                  </button>
+                  <input
+                    hidden
+                    ref={upload}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      const body = new FormData();
+                      body.set("file", f);
+                      body.set("active_shot", shotId ?? "");
+                      run(() => api.importImage(prof, slug, sc.id, body));
+                      e.target.value = "";
+                    }}
+                  />
+                </div>
+              </section>
+              <aside
+                className={"composer" + (drag ? " dragging" : "")}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!video) setDrag(true);
+                }}
+                onDragLeave={() => setDrag(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDrag(false);
+                  if (!video) attach(e.dataTransfer.files);
+                }}
+              >
+                <div className="mode">
+                  <button aria-pressed={!video} onClick={() => setMode("image")}>
+                    <Icon name="photo" />
+                    Image
+                  </button>
+                  <button aria-pressed={video} onClick={() => setMode("video")}>
+                    <Icon name="video" />
+                    Video
+                  </button>
+                </div>
+                <div className="prompt">
+                  <div className="section-line">
+                    <label htmlFor="shot-prompt">
+                      {video ? "Motion prompt" : shot ? "Shot direction" : "Prompt"}
+                    </label>
+                    {draft && <button onClick={reset}>Reset</button>}
+                    {dirty && (
+                      <button disabled={locked} onClick={() => run(save)}>
+                        Save
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    id="shot-prompt"
+                    disabled={pending || (!video && shot?.direction.mode === "exclude")}
+                    maxLength={!video && shot ? 4000 : undefined}
+                    placeholder={
+                      video
+                        ? "Describe the action and camera movement…"
+                        : shot
+                          ? "Add direction for this shot…"
+                          : "Describe the scene…"
+                    }
+                    value={text}
+                    onChange={(e) =>
+                      setDrafts({ ...drafts, [key]: { text: e.target.value, base: draft?.base ?? saved } })
+                    }
+                    onKeyDown={(e) => {
+                      if (!blocked && (e.metaKey || e.ctrlKey) && e.key === "Enter") run(generate);
+                    }}
+                  />
+                  {shot && !video && (
+                    <small>
+                      {shot.direction.mode === "exclude"
+                        ? "Shot direction excluded. Change it in Context."
+                        : sc.description}
+                    </small>
+                  )}
+                </div>
+                <div className="inputs">
+                  <label>{video ? "Start frame" : "References"}</label>
+                  <div className="ref-strip">
+                    {video ? (
+                      frame ? (
+                        <img src={file(frame.file)} alt="Start frame" />
+                      ) : (
+                        <span>Generate or import a frame first.</span>
+                      )
+                    ) : (
+                      <>
+                        {p.refs.map((r) => (
+                          <img key={r.file} src={file(r.file)} alt={r.label} title={"Project · " + r.label} />
+                        ))}
+                        {sc.refs.map((r, i) => (
+                          <button
+                            key={r.file}
+                            disabled={locked}
+                            aria-label={"Remove reference " + r.label}
+                            onClick={() => run(() => api.deleteSceneRef(prof, slug, sc.id, i))}
+                          >
+                            <img src={file(r.file)} alt={r.label} />
+                            <Icon name="close" size={14} />
+                          </button>
+                        ))}
+                        <button
+                          disabled={locked}
+                          aria-label="Add references"
+                          onClick={() => refs.current?.click()}
+                        >
+                          <Icon name="plus" size={20} />
+                        </button>
+                        {sc.refs.length + p.refs.length === 0 && (
+                          <span>
+                            Drop images or <button onClick={() => refs.current?.click()}>browse</button>
+                          </span>
+                        )}
+                        <input
+                          type="file"
+                          hidden
+                          multiple
+                          accept="image/*"
+                          ref={refs}
+                          onChange={(e) => {
+                            if (e.target.files) attach(e.target.files);
+                            e.target.value = "";
+                          }}
+                        />
+                      </>
+                    )}
+                  </div>
+                  {!video && info && sc.refs.length + p.refs.length > (info.max_refs ?? 0) && (
+                    <small>
+                      This model accepts {info.max_refs ?? 0} references. Review which images will be sent.
+                    </small>
+                  )}
+                </div>
+                <div className="model-field">
+                  <label htmlFor="shot-model">Model</label>
+                  <select
+                    id="shot-model"
+                    value={model}
+                    onChange={(e) => {
+                      choose({ ...choices, [mode]: e.target.value });
+                      setLength(undefined);
+                    }}
+                  >
+                    {!info && (
+                      <option value={model}>{models.isLoading ? "Checking prices…" : "Choose a model"}</option>
+                    )}
+                    {Object.entries(models.data ?? {})
+                      .filter(
+                        ([, m]) => m.kind === mode && (!video || m.supports_i2v !== false || m.backend === "fake"),
+                      )
+                      .map(([id, m]) => (
+                        <option key={id} value={id}>
+                          {label(id)}
+                          {m.price_unavailable ? " · unavailable" : ""}
+                        </option>
+                      ))}
+                  </select>
+                  <div className="format">
+                    <button title="Project settings" onClick={props.openSettings}>
+                      <Icon name="frame" />
+                      {settings.aspect}
+                    </button>
+                    {video ? (
+                      <select
+                        aria-label="Duration"
+                        value={seconds}
+                        onChange={(e) => setLength(Number(e.target.value))}
+                      >
+                        {Object.keys(info?.estimates ?? {}).map((s) => (
+                          <option key={s} value={s}>
+                            {s} seconds
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span>
+                        {settings.width} × {settings.height}
+                      </span>
+                    )}
+                  </div>
+                  {info?.backend === "fake" && (
+                    <small>Free test output only. This model creates a test pattern.</small>
+                  )}
+                  {info?.backend === "local" && (
+                    <small>Local camera movement over this still via Ollama and FFmpeg.</small>
+                  )}
+                </div>
+                <div className="submit-area">
+                  {video && frame && <small>A clip draft is saved when you open review.</small>}
+                  {!!p.unresolved_usd && (
+                    <Link to={path + "?tab=scenes"}>{money(p.unresolved_usd)} pending verification</Link>
+                  )}
+                  {models.isError && <button onClick={() => models.refetch()}>Retry price lookup</button>}
+                  {over && <p role="alert">This take exceeds the remaining budget.</p>}
+                  {denied && <p>Editing only. Ask the owner for generation access.</p>}
+                  {info?.price_unavailable && (
+                    <small>
+                      {info.backend === "runpod" ? info.notes : "Pricing unavailable. Choose another model."}
+                    </small>
+                  )}
+                  {needsProvider && (
+                    <Link to={"/" + prof + "/settings"}>
+                      Connect {info?.backend === "runpod" ? "RunPod" : info?.backend === "openrouter" ? "OpenRouter" : "Together"} in Settings <Icon name="right" size={14} />
+                    </Link>
+                  )}
+                  <button className="action" disabled={blocked} onClick={() => run(generate)}>
+                    <Icon name="spark" size={19} />
+                    {locked ? "Working…" : needsProvider ? "Review estimate" : video ? "Generate video" : "Generate image"}
+                    {!noPrice && <b>~{money(price)}</b>}
+                  </button>
+                  <small>
+                    {!video && settings.auto_enhance
+                      ? "Image only. Text added at review"
+                      : "Review before submitting"}
+                    {info?.priced_at &&
+                      " · " +
+                        new Date(info.priced_at * 1000).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                  </small>
+                  <button className="ledger" onClick={props.openSettings}>
+                    <Icon name="coin" />
+                    {money(p.spent_usd)} used or reserved
+                    {Number.isFinite(remaining) && <span>{money(remaining)} left</span>}
+                  </button>
+                </div>
+              </aside>
+            </>
+          )}
+        </main>
+      )}
+
+      <dialog ref={dialog} className="new-item" onClose={() => setAdding(null)}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(create);
+          }}
+        >
+          <div className="section-line">
+            <strong>New {adding}</strong>
+            <button type="button" aria-label="Cancel" onClick={() => dialog.current?.close()}>
+              <Icon name="close" />
+            </button>
+          </div>
+          <textarea
+            autoFocus
+            value={entry}
+            maxLength={adding === "shot" ? 100 : undefined}
+            onChange={(e) => setEntry(e.target.value)}
+            placeholder={adding === "shot" ? "Name this shot" : "Describe the scene"}
+            aria-label={adding === "shot" ? "Shot name" : "Scene description"}
+          />
+          <button className="action" disabled={locked || !entry.trim()}>
+            Add {adding}
+          </button>
+        </form>
+      </dialog>
+    </div>
+  );
+}

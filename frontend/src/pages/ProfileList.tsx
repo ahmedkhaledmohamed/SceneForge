@@ -158,23 +158,7 @@ export default function ProfileList() {
         )}
       </>
 
-      {dash && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12, marginBottom: 20 }}>
-          <div className="card" style={{ padding: 14, textAlign: "center", marginBottom: 0 }}>
-            <div className="mono" style={{ fontSize: "1.3rem" }}>{dash.profiles}</div>
-            <div className="muted" style={{ fontSize: "0.72rem" }}>Profiles</div>
-          </div>
-          <div className="card" style={{ padding: 14, textAlign: "center", marginBottom: 0 }}>
-            <div className="mono" style={{ fontSize: "1.3rem" }}>{dash.projects}</div>
-            <div className="muted" style={{ fontSize: "0.72rem" }}>Projects</div>
-          </div>
-          <div className="card" style={{ padding: 14, textAlign: "center", marginBottom: 0 }}>
-            <div className="mono" style={{ fontSize: "1.3rem", color: "var(--gold)" }}>${dash.total_spend_usd.toFixed(2)}</div>
-            <div className="muted" style={{ fontSize: "0.72rem" }}>Estimated cost</div>
-          </div>
-        </div>
-      )}
-
+      {dash && <div className="library-stats">{dash.projects} projects · {dash.profiles} profiles · ${dash.total_spend_usd.toFixed(4)} used or reserved</div>}
       {dashQuery.error && <p role="alert">{dashQuery.error.message}</p>}
       {!!dash?.personal_projects?.length && (
         <>
