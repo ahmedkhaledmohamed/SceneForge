@@ -1,7 +1,7 @@
 import { ModelPills } from "../components/ModelPills";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { useAuth } from "../AuthProvider";
 import EmptyState from "../components/EmptyState";
@@ -179,6 +179,7 @@ export default function ProjectList() {
       navigate(`/${prof}/p/${project.slug}`);
     },
   });
+  const { hash } = useLocation();
   const createFromTemplate = useMutation({
     mutationFn: ({ template, name }: { template: string; name: string }) =>
       api.createFromTemplate(prof, template, name),
@@ -193,7 +194,7 @@ export default function ProjectList() {
     <>
       <div className="library-heading">
         <h1>{profile?.name ?? prof}</h1>
-        {profile && <details><summary>Shared direction and characters</summary>
+        {profile && <details id="characters" open={hash === "#characters"}><summary>Shared direction and characters</summary>
           <ProfileHeader prof={prof} profile={profile} />
         </details>}
       </div>

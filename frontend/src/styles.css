@@ -594,3 +594,13 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
   .studio .composer textarea {height:62px}
   .studio .viewer:not(.expanded) {max-height:23vh}
 }
+
+.studio .memory {width:100%;min-width:0;font-size:13px;overflow-wrap:anywhere}
+.studio .memory summary {cursor:pointer;padding:9px 0;font-weight:600}
+.studio .memory p {white-space:pre-wrap;line-height:1.45;color:var(--quiet);margin:6px 0 12px}
+.studio .memory :is(input,select,form) {display:block;width:100%;min-width:0;margin:7px 0}
+.studio .memory :is(button,a) {padding:6px 0;display:block;text-align:left;font-size:13px}
+.studio .memory a {text-decoration:underline;margin-bottom:10px}
+.studio .visual-list {display:grid;grid-template-columns:repeat(auto-fill,minmax(80px,1fr));gap:10px}
+.studio .visual-list button {overflow-wrap:anywhere;white-space:normal}
+.studio .visual-list img {display:block;width:100%;aspect-ratio:1.5;object-fit:cover;border-radius:6px;margin-bottom:5px}

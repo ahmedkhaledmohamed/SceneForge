@@ -1,7 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, media } from "../api";
+import { api, media, profileMedia } from "../api";
 import { useModels } from "../hooks";
 import type { Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
@@ -45,6 +45,18 @@ export default function ShotWorkspace(props: Props) {
   const shot = sc?.shots?.find((s) => s.id === shotId);
   const path = "/" + prof + "/p/" + slug;
   const file = (f: string) => media(prof, slug, f);
+  const namedProfile = !prof.startsWith("_personal-");
+  const cache = useQueryClient();
+  const [showLibrary, setShowLibrary] = useState(false);
+  const assets = useQuery({
+    queryKey: ["assets", prof, ""],
+    queryFn: () => api.assets(prof),
+    enabled: showLibrary && !editing,
+  });
+  const characters = [...p.characters, ...p.profile_characters];
+  const character = characters.find(c => c.id === sc?.character_id);
+  const layers = Object.entries(sc?.applied_direction ?? {});
+  const style = sc?.style_override || p.style.anchor;
   const home = prof.startsWith("_personal-") ? "/app" : "/" + prof;
   const [mode, setMode] = useState<"image" | "video">("image");
   const video = mode === "video";
@@ -618,6 +630,34 @@ export default function ShotWorkspace(props: Props) {
                     </small>
                   )}
                 </div>
+                {!video && (
+                  <details className="memory">
+                    <summary>Saved context{character ? " · " + character.name : layers.length ? " · " + layers.map(([scope]) => label(scope)).join(", ") : ""}</summary>
+                    <p>Changes apply to future images. Review the final prompt and references before generating.</p>
+                    {characters.length > 0 && (
+                      <label>Character for this scene
+                        <select disabled={locked} value={sc.character_id ?? ""} onChange={event => {
+                          const id = event.target.value;
+                          run(() => patch({ character_id: id || null, previous_character_id: sc.character_id }));
+                        }}>
+                          <option value="">None</option>
+                          {characters.map(c => <option key={c.id} value={c.id}>{c.name} · {c.id.startsWith("pchar-") ? "Profile" : "Project"}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    {character && <p>{character.description} · {character.reference_images.length} reference images</p>}
+                    {character?.reference_images.length === 0 && <p>Add a character image to include this character in generation.</p>}
+                    {namedProfile && <Link to={home + "#characters"}>Manage profile characters</Link>}
+                    {p.saved_profile_direction && shot?.locked_layers == null && <p>This restored project keeps the profile direction from its backup.</p>}
+                    {shot?.locked_layers != null && <strong>This shot uses a saved copy of shared direction.</strong>}
+                    {layers.map(([scope, value]) => <div key={scope}><strong>{label(scope)}</strong><p>{value}</p></div>)}
+                    {style && <div><strong>Visual style</strong><p>{style}</p></div>}
+                    {!layers.length && !style && <p>No shared direction applied.</p>}
+                    <button disabled={locked} onClick={() => props.openDirection(sc.id)}>Edit scene and shot context</button>
+                    <button disabled={locked} onClick={props.openSettings}>Edit project context</button>
+                    {sc.prompt_preview && <details><summary>Saved image prompt</summary><p>{sc.prompt_preview}</p></details>}
+                  </details>
+                )}
                 <div className="inputs">
                   <label>{video ? "Start frame" : "References"}</label>
                   <div className="ref-strip">
@@ -669,7 +709,47 @@ export default function ShotWorkspace(props: Props) {
                       </>
                     )}
                   </div>
-                  {!video && info && sc.refs.length + p.refs.length > (info.max_refs ?? 0) && (
+                  {!video && (
+                    <details className="memory" open={showLibrary} onToggle={e => setShowLibrary(e.currentTarget.open)}>
+                      <summary>Visual library</summary>
+                      <p>Save references for every project in {namedProfile ? "this profile" : "your personal workspace"}. Choose an image to copy it into this scene.</p>
+                      <form onSubmit={event => {
+                        event.preventDefault();
+                        const form = event.currentTarget;
+                        const data = new FormData(form);
+                        run(async () => {
+                          await api.addAsset(prof, data);
+                          form.reset();
+                          await cache.invalidateQueries({ queryKey: ["assets", prof] });
+                          toastOk("Saved to visual library");
+                        });
+                      }}>
+                        <input type="text" name="label" required maxLength={100} placeholder="Reference name" aria-label="Reference name" />
+                        <select name="role" aria-label="Reference category">
+                          <option value="style">Style</option>
+                          <option value="background">Location</option>
+                          <option value="prop">Object</option>
+                          <option value="other">Other visual</option>
+                        </select>
+                        <input type="file" name="file" required accept="image/*" aria-label="Library image" />
+                        <button type="submit" disabled={locked}>Save to library</button>
+                      </form>
+                      {assets.isError && <p>Could not load the library.</p>}
+                      <div className="visual-list">
+                        {assets.data?.map(asset => (
+                          <button key={asset.id} disabled={locked} title={"Add " + asset.label}
+                            onClick={() => run(async () => {
+                              await api.refFromAsset(prof, slug, sc.id, asset.id);
+                              toastOk("Added to this scene");
+                            })}>
+                            <img loading="lazy" src={profileMedia(prof, asset.file)} alt="" />
+                            {asset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                  {!video && info && sc.refs.length + p.refs.length + (character?.reference_images.length ?? 0) > (info.max_refs ?? 0) && (
                     <small>
                       This model accepts {info.max_refs ?? 0} references. Review which images will be sent.
                     </small>

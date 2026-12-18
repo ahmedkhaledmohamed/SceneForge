@@ -348,6 +348,7 @@ def make_router(home: Path) -> APIRouter:
                 source_scenes[image["file"]] = scene
                 image["direction_changes"] = direction_changes(scene, image["meta"].get("context"))
             try:
+                scene_doc["applied_direction"] = resolve(profile, project, scene)["layers"]
                 scene_doc["prompt_preview"] = compose_prompt(
                     project, scene, profile=profile)
             except Exception:
@@ -3557,6 +3558,34 @@ def make_router(home: Path) -> APIRouter:
             project.remember_sequence(before)
             project.save()
         return get_sequence(prof, slug)
+
+    @router.get("/profiles/{prof}/projects/{slug}/sequence/originals.zip")
+    def sequence_originals(prof: str, slug: str, revision: str):
+        # Keep editing decisions in Studio. Other editors need each source in cut order.
+        project = load_project(prof, slug)
+        check_sequence_history(project, {"history_revision": revision})
+        inputs = _sequence_inputs(project)
+        if not project.sequence or inputs is None:
+            raise _err(409, "changed", "The sequence is empty or a clip is unavailable.")
+        workspace = TemporaryDirectory(prefix="sceneforge-originals-")
+        archive = Path(workspace.name) / "originals.zip"
+        try:
+            with zipfile.ZipFile(archive, "w") as bundle:
+                for index, (_, relative, *_) in enumerate(inputs[-1], 1):
+                    source = project.root / relative
+                    if (source.resolve() != source or not source.is_relative_to(project.clips_dir)
+                            or source.suffix.lower() not in {".mp4", ".mov", ".webm", ".m4v"}):
+                        raise _err(400, "invalid", "Choose a sequence of video clips.")
+                    bundle.write(source, f"{index:04d}{source.suffix.lower()}")
+            latest = load_project(prof, slug)
+            check_sequence_history(latest, {"history_revision": revision})
+            if _sequence_inputs(latest) != inputs:
+                raise _err(409, "changed", "A clip changed. Refresh the sequence.")
+            return FileResponse(archive, media_type="application/zip", filename=f"{slug}-clips.zip",
+                                background=BackgroundTask(workspace.cleanup))
+        except Exception:
+            workspace.cleanup()
+            raise
 
     @router.post("/profiles/{prof}/projects/{slug}/sequence/render",
                  status_code=202)
