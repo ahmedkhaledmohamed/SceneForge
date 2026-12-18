@@ -17,13 +17,24 @@ function CheckSubmission({ jobId, index }: { jobId: string; index: number }) {
     retry: false,
   });
 
+  const download = useMutation({
+    mutationFn: () => api.downloadSubmission(prof, slug, jobId, index),
+    retry: false,
+  });
+
   return (
     <div className="row">
-      <button className="ghost" disabled={check.isPending} onClick={() => check.mutate()}>
+      <button className="ghost" disabled={check.isPending || download.isPending}
+        onClick={() => { download.reset(); check.mutate(); }}>
         {check.isPending ? "Checking…" : "Check provider status"}
       </button>
+      {check.data?.status === "completed" && (
+        <button disabled={download.isPending} onClick={() => download.mutate()}>
+          {download.isPending ? "Retrieving…" : "Download result"}
+        </button>
+      )}
       <span aria-live="polite">
-        {check.error?.message ?? (check.data && outcomes[check.data.status])}
+        {download.error?.message ?? check.error?.message ?? (check.data && outcomes[check.data.status])}
       </span>
     </div>
   );

@@ -1726,10 +1726,7 @@ def make_router(home: Path) -> APIRouter:
         job = jobs.get(project_root(prof, slug))
         return job.as_dict() if job else {"name": None, "status": "idle", "log": []}
 
-    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}")
-    def submission_status(prof: str, slug: str, job_id: str, index: int, request: Request):
-        from ..backends.status import check_submission
-
+    def saved_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
         require_owner(request, prof)
         job = jobs.get(project_root(prof, slug))
         if not job or job.id != job_id:
@@ -1738,11 +1735,39 @@ def make_router(home: Path) -> APIRouter:
             raise _err(409, "conflict", "Only failed or interrupted jobs can be checked.")
         if not 0 <= index < len(job.submissions):
             raise _err(404, "not_found", "No such submission.")
+        return job.submissions[index]
+
+    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}")
+    def submission_status(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from ..backends.status import check_submission
+
+        submission = saved_submission(prof, slug, job_id, index, request)
         try:
-            status = check_submission(load_profile(prof), job.submissions[index])
+            status = check_submission(load_profile(prof), submission)
         except Exception:
             raise _err(502, "provider", "Could not verify status. Check provider activity.") from None
         return {"status": status}
+
+    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}/result")
+    def download_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from tempfile import TemporaryDirectory
+        from starlette.background import BackgroundTask
+        from ..backends.retrieve import retrieve
+
+        submission = saved_submission(prof, slug, job_id, index, request)
+        folder = TemporaryDirectory()
+        target = Path(folder.name) / "result"
+        try:
+            extension = retrieve(load_profile(prof), submission, target)
+        except Exception:
+            folder.cleanup()
+            raise _err(502, "provider", "Result unavailable. Check the original provider.") from None
+        return FileResponse(
+            target, filename=f"recovered-{job_id}-{index + 1}.{extension}",
+            media_type="application/octet-stream",
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+            background=BackgroundTask(folder.cleanup),
+        )
 
     # ----------------------------------------------------------- clips
 

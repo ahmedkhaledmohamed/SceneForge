@@ -7,7 +7,7 @@ from .openrouter_video import video_status
 from .runpod_client import RunPodClient
 
 
-def check_submission(profile, submission: dict) -> str:
+def inspect_submission(profile, submission: dict):
     provider = submission["provider"]
     job_id = submission["job_id"]
     if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", job_id):
@@ -17,18 +17,29 @@ def check_submission(profile, submission: dict) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", endpoint):
             raise ValueError("Invalid endpoint")
         client = RunPodClient(endpoint, config.runpod_api_key(profile))
-        raw = client.status(job_id).get("status")
+        result = client.status(job_id)
+        raw = result.get("status")
     elif provider == "OpenRouter":
-        raw = video_status(job_id, config.openrouter_api_key(profile)).get("status")
+        result = video_status(job_id, config.openrouter_api_key(profile))
+        raw = result.get("status")
     elif provider == "Together":
         from together import Together
 
         client = Together(api_key=config.together_api_key(profile))
-        raw = client.videos.retrieve(job_id).status
+        result = client.videos.retrieve(job_id)
+        raw = result.status
     else:
         raise ValueError("Unsupported provider")
 
+    return _normalize(raw), result
+
+
+def check_submission(profile, submission: dict) -> str:
     # Never forward signed media URLs, raw errors, or generated output.
+    return inspect_submission(profile, submission)[0]
+
+
+def _normalize(raw) -> str:
     status = str(getattr(raw, "value", raw)).lower()
     if status in {"completed", "succeeded", "success"}:
         return "completed"
