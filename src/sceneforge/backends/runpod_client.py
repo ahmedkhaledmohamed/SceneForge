@@ -16,11 +16,13 @@ import json
 import urllib.error
 import urllib.request
 
+from .base import SubmissionRejected
+
 API_BASE = "https://api.runpod.ai/v2"
 
 
-class RunPodUnavailableError(RuntimeError):
-    """Endpoint unreachable or misconfigured — triggers backend fallback."""
+class RunPodUnavailableError(SubmissionRejected):
+    """The endpoint rejected a submission."""
 
 
 def _default_http(url: str, api_key: str, payload: dict | None = None,
@@ -38,11 +40,11 @@ def _default_http(url: str, api_key: str, payload: dict | None = None,
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403, 404) or exc.code >= 500:
+        if payload is not None and exc.code in (401, 403, 404):
             raise RunPodUnavailableError(f"RunPod API {exc.code} for {url}") from exc
         raise
     except urllib.error.URLError as exc:
-        raise RunPodUnavailableError(f"RunPod unreachable: {exc.reason}") from exc
+        raise ConnectionError(f"RunPod unreachable: {exc.reason}") from exc
 
 
 class RunPodClient:

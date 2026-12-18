@@ -11,7 +11,7 @@ import time
 
 from ..config import VIDEO_POLL_INTERVAL_S, together_api_key
 from ..util import download, ffprobe_duration, image_data_uri
-from .base import ClipResult, VideoBackend
+from .base import submitted, ClipResult, VideoBackend
 
 
 class TogetherVideoBackend(VideoBackend):
@@ -36,6 +36,7 @@ class TogetherVideoBackend(VideoBackend):
 
         job = client.videos.create(**kwargs)
         job_id = job.id
+        submitted("Together", job_id)
 
         deadline = time.monotonic() + timeout_s
         while True:

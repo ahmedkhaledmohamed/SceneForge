@@ -1066,7 +1066,7 @@ export default function ProjectBoard() {
           </button>
         )}
       </div>
-      <JobBanner job={proj.job} onRetry={() => generateAll.mutate()} />
+      <JobBanner job={proj.job} />
 
       {profileDoc && !profileDoc.has_keys && (
         <div className="card" style={{ borderColor: "var(--danger)", padding: "12px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>

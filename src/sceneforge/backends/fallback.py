@@ -1,8 +1,8 @@
 """Automatic backend fallback: try the primary, delegate to the fallback
-on any failure, tagging the result so artifacts record what happened.
+after an explicit submission rejection, tagging the result so artifacts record what happened.
 Wired by the factory when a registry entry has a "fallback" key."""
 
-from .base import ImageBackend, VideoBackend
+from .base import ImageBackend, SubmissionRejected, VideoBackend
 
 
 class FallbackImageBackend(ImageBackend):
@@ -16,7 +16,7 @@ class FallbackImageBackend(ImageBackend):
     def generate_image(self, prompt, out_path, **kwargs):
         try:
             return self.primary.generate_image(prompt, out_path, **kwargs)
-        except Exception as exc:
+        except SubmissionRejected as exc:
             self.log(
                 f"WARNING: {self.primary.model['key']} failed ({exc}) — "
                 f"falling back to {self.fallback.model['key']}"
@@ -37,7 +37,7 @@ class FallbackVideoBackend(VideoBackend):
     def generate_clip(self, prompt, out_path, **kwargs):
         try:
             return self.primary.generate_clip(prompt, out_path, **kwargs)
-        except Exception as exc:
+        except SubmissionRejected as exc:
             self.log(
                 f"WARNING: {self.primary.model['key']} failed ({exc}) — "
                 f"falling back to {self.fallback.model['key']}"

@@ -1,3 +1,4 @@
+import JobBanner from "../components/JobBanner";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -12,7 +13,7 @@ export default function QuickGenerate() {
   const [model, setModel] = useState("flux-schnell");
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [generating, setGenerating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const { data: models } = useModels();
 
@@ -25,12 +26,15 @@ export default function QuickGenerate() {
   const resultsQuery = useQuery({
     queryKey: ["quick-results", prof],
     queryFn: () => api.quickResults(prof),
-    refetchInterval: generating ? 2000 : false,
+    refetchInterval: query => query.state.data?.job?.status === "running" ? 2000 : false,
   });
 
   const results = resultsQuery.data;
 
+  const generating = submitting || results?.job?.status === "running";
+
   const handleGenerate = async () => {
+    if (generating) return;
     if (!prompt.trim() && mode === "image") {
       toastError("Enter a prompt");
       return;
@@ -39,7 +43,7 @@ export default function QuickGenerate() {
       toastError("Upload a start image for video");
       return;
     }
-    setGenerating(true);
+    setSubmitting(true);
     try {
       const form = new FormData();
       form.set("prompt", prompt);
@@ -48,14 +52,11 @@ export default function QuickGenerate() {
       if (file) form.set("file", file);
       await api.quickGenerate(prof, form);
       toastOk("Generating...");
-      // Poll results via refetchInterval
-      setTimeout(() => {
-        resultsQuery.refetch();
-        setGenerating(false);
-      }, 3000);
     } catch (e) {
       toastError(String(e));
-      setGenerating(false);
+    } finally {
+      await resultsQuery.refetch();
+      setSubmitting(false);
     }
   };
 
@@ -68,6 +69,7 @@ export default function QuickGenerate() {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 80px)" }}>
+      <JobBanner job={results?.job ?? null} />
       {/* Results area */}
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: 200 }}>
         <h1>Quick Generate</h1>

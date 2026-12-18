@@ -1,9 +1,26 @@
 """Backend interfaces. Blocking/sequential — a call returns when the
 artifact file exists on disk (video backends poll internally)."""
 
+from contextvars import ContextVar
+from collections.abc import Callable
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+class SubmissionRejected(RuntimeError):
+    """The provider declined the initial request before starting a generation."""
+
+
+on_submission: ContextVar[Callable[[str, str], None] | None] = ContextVar(
+    "on_submission", default=None
+)
+
+
+def submitted(provider: str, job_id: str) -> None:
+    callback = on_submission.get()
+    if callback is not None:
+        callback(provider, job_id)
 
 
 @dataclass
