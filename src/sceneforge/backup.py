@@ -65,8 +65,11 @@ def _write_project(zf, project, profile, prefix):
             except KeyError as exc:
                 raise ValueError("A shared character is missing.") from exc
             character.id = f"saved-{cid}"
-            if any(item.id == character.id for item in draft.characters):
-                raise ValueError("A saved character already uses this ID.")
+            used = {item.id for item in draft.characters}
+            suffix = 2
+            while character.id in used:
+                character.id = f"saved-{cid}-{suffix}"
+                suffix += 1
             for index, name in enumerate(character.reference_images):
                 source = _source(profile.root, name)
                 entry = f"refs/characters/{character.id}/{index}/{source.name}"
@@ -135,6 +138,8 @@ def _validate(project):
         ids = [item.id for item in group]
         if len(set(ids)) != len(ids) or any(not re.fullmatch(r"[\w-]+", key) for key in ids):
             raise ValueError("Invalid or duplicate ID in backup.")
+    if any(character.id.startswith("pchar-") for character in project.characters):
+        raise ValueError("Backups must use project-local character IDs.")
     if not isinstance(project.name, str) or not project.name.strip():
         raise ValueError("A project name is required.")
     project.validate_sequence_edits()

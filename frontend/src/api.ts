@@ -233,11 +233,11 @@ export const api = {
     request<string>(`${p(prof, slug)}/scenes/${sid}/links`),
   generateTakesAll: (prof: string, slug: string, body: unknown) =>
     request(`${p(prof, slug)}/generate-takes-all`, json(body)),
-  reorderScenes: (prof: string, slug: string, sceneIds: string[]) =>
+  reorderScenes: (prof: string, slug: string, sceneIds: string[], previousSceneIds: string[]) =>
     request(`${p(prof, slug)}/scenes/reorder`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scene_ids: sceneIds }),
+      body: JSON.stringify({ scene_ids: sceneIds, previous_scene_ids: previousSceneIds }),
     }),
   deleteScene: (prof: string, slug: string, sid: string) =>
     request(`${p(prof, slug)}/scenes/${sid}`, { method: "DELETE" }),
@@ -421,8 +421,9 @@ async function downloadFile(path: string, method: string, filename?: string): Pr
   URL.revokeObjectURL(url);
 }
 
-export async function exportForPlatform(prof: string, slug: string, platform: string, revision: string) {
-  const path = `${p(prof, slug)}/export/${platform}?revision=${encodeURIComponent(revision)}`;
+export async function exportForPlatform(prof: string, slug: string, platform: string, revision: string, cropPosition?: number) {
+  let path = `${p(prof, slug)}/export/${platform}?revision=${encodeURIComponent(revision)}`;
+  if (cropPosition !== undefined) path += "&crop_position=" + cropPosition;
   const filename = `${slug}-${platform}.${platform === "pinterest" ? "zip" : "mp4"}`;
   try {
     await downloadFile(path, "POST", filename);

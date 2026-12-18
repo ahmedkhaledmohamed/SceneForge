@@ -7,8 +7,6 @@ import { useAuth } from "../AuthProvider";
 import EmptyState from "../components/EmptyState";
 import { SkeletonGrid } from "../components/Skeleton";
 import { useProfileScope } from "../hooks";
-import { DEMO_PROFILE, DEMO_PROJECTS } from "../demo";
-import { useIsDemo } from "../DemoContext";
 import { ImportZipButton, setLastProfile } from "./ProfileList";
 import { toastError, toastOk } from "../components/toast";
 import type { ProfileDoc } from "../types";
@@ -136,33 +134,27 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
 
 export default function ProjectList() {
   const { prof = "" } = useParams();
-  const isDemo = useIsDemo();
   useProfileScope(prof);
 
   const { updatePreferences } = useAuth();
   useEffect(() => {
-    if (prof && !isDemo) {
+    if (prof) {
       setLastProfile(prof);
       updatePreferences({ last_profile: prof });
     }
-  }, [prof, isDemo]);
+  }, [prof]);
   const { data: profile } = useQuery({
     queryKey: ["profile", prof],
     queryFn: () => api.profile(prof),
-    enabled: !isDemo,
   });
   const { data: projects, isLoading } = useQuery({
     queryKey: ["projects", prof],
     queryFn: () => api.projects(prof),
-    enabled: !isDemo,
   });
   const { data: stats } = useQuery({
     queryKey: ["stats", prof],
     queryFn: () => api.profileStats(prof),
-    enabled: !isDemo,
   });
-  const effectiveProfile = profile ?? (isDemo ? DEMO_PROFILE : undefined);
-  const effectiveProjects = projects ?? (isDemo ? DEMO_PROJECTS : undefined);
   const [creating, setCreating] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null);
@@ -171,7 +163,7 @@ export default function ProjectList() {
   const { data: templates } = useQuery({
     queryKey: ["templates", prof],
     queryFn: () => api.templates(prof),
-    enabled: !isDemo && showTemplates,
+    enabled: showTemplates,
   });
 
   const invalidateAll = () => {
@@ -199,8 +191,8 @@ export default function ProjectList() {
 
   return (
     <>
-      <h1>{effectiveProfile?.name ?? prof}</h1>
-      {effectiveProfile && <ProfileHeader prof={prof} profile={effectiveProfile} />}
+      <h1>{profile?.name ?? prof}</h1>
+      {profile && <ProfileHeader prof={prof} profile={profile} />}
 
       {stats && (
         <div className="row" style={{ gap: 16, margin: "0 0 14px", flexWrap: "wrap" }}>
@@ -220,36 +212,36 @@ export default function ProjectList() {
         </div>
       )}
 
-      {effectiveProfile && !isDemo && (effectiveProfile.characters.length === 0 || !effectiveProfile.has_keys) && (
+      {profile && (profile.characters.length === 0 || !profile.has_keys) && (
         <div className="card" style={{ borderColor: "var(--gold-dim)", marginBottom: 14, padding: "16px 20px" }}>
           <b>Setup checklist</b>
           <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8, fontSize: "0.88rem" }}>
             <div className="row" style={{ gap: 8 }}>
-              <span style={{ color: effectiveProfile.has_keys ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
-                {effectiveProfile.has_keys ? "✓" : "○"}
+              <span style={{ color: profile.has_keys ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
+                {profile.has_keys ? "✓" : "○"}
               </span>
-              <span className={effectiveProfile.has_keys ? "muted" : ""}>
-                {effectiveProfile.has_keys ? "Text provider configured" : (
+              <span className={profile.has_keys ? "muted" : ""}>
+                {profile.has_keys ? "Text provider configured" : (
                   <>Check the text provider — <Link to={`/${prof}/settings`}>go to Settings</Link></>
                 )}
               </span>
             </div>
             <div className="row" style={{ gap: 8 }}>
-              <span style={{ color: effectiveProfile.characters.length > 0 ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
-                {effectiveProfile.characters.length > 0 ? "✓" : "○"}
+              <span style={{ color: profile.characters.length > 0 ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
+                {profile.characters.length > 0 ? "✓" : "○"}
               </span>
-              <span className={effectiveProfile.characters.length > 0 ? "muted" : ""}>
-                {effectiveProfile.characters.length > 0
-                  ? `Character added (${effectiveProfile.characters[0].name})`
+              <span className={profile.characters.length > 0 ? "muted" : ""}>
+                {profile.characters.length > 0
+                  ? `Character added (${profile.characters[0].name})`
                   : "Add a character — upload reference photos of your subject above"}
               </span>
             </div>
             <div className="row" style={{ gap: 8 }}>
-              <span style={{ color: effectiveProfile.style.anchor ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
-                {effectiveProfile.style.anchor ? "✓" : "○"}
+              <span style={{ color: profile.style.anchor ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
+                {profile.style.anchor ? "✓" : "○"}
               </span>
-              <span className={effectiveProfile.style.anchor ? "muted" : ""}>
-                {effectiveProfile.style.anchor
+              <span className={profile.style.anchor ? "muted" : ""}>
+                {profile.style.anchor
                   ? `Style anchor set`
                   : "Set a style anchor — click \"edit style\" above"}
               </span>
@@ -261,14 +253,10 @@ export default function ProjectList() {
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h2 style={{ margin: 0 }}>Projects</h2>
         <div className="row">
-          {!isDemo && (
-            <>
-              <button className="ghost" onClick={() => api.backupAll(prof).then(() => toastOk("Full backup downloaded")).catch(e => toastError(String(e)))}>
-                Backup all
-              </button>
-              <ImportZipButton prof={prof} onImport={invalidateAll} />
-            </>
-          )}
+          <button className="ghost" onClick={() => api.backupAll(prof).then(() => toastOk("Full backup downloaded")).catch(e => toastError(String(e)))}>
+            Backup all
+          </button>
+          <ImportZipButton prof={prof} onImport={invalidateAll} />
           <button onClick={() => { setShowTemplates(true); setCreating(false); }}>From template</button>
           <button onClick={() => { setCreating(true); setShowTemplates(false); }}>New project</button>
         </div>
@@ -293,14 +281,14 @@ export default function ProjectList() {
           <label>Concept</label>
           <input name="concept" placeholder="what is this post about?" style={{ width: "100%" }} />
           <label>Style anchor (overrides profile default)</label>
-          <input name="anchor" placeholder={effectiveProfile?.style.anchor || "soft studio light, muted pastels"} style={{ width: "100%" }} />
-          {effectiveProfile?.defaults && (
+          <input name="anchor" placeholder={profile?.style.anchor || "soft studio light, muted pastels"} style={{ width: "100%" }} />
+          {profile?.defaults && (
             <div className="muted" style={{ fontSize: "0.72rem", marginTop: 10, lineHeight: 1.8 }}>
               <span className="mono">from profile:</span>{" "}
-              image model: <b>{effectiveProfile.defaults.image_model}</b> ·{" "}
-              video model: <b>{effectiveProfile.defaults.video_model}</b> ·{" "}
-              aspect: <b>{effectiveProfile.defaults.aspect}</b> ·{" "}
-              options: <b>{effectiveProfile.defaults.image_options}</b>
+              image model: <b>{profile.defaults.image_model}</b> ·{" "}
+              video model: <b>{profile.defaults.video_model}</b> ·{" "}
+              aspect: <b>{profile.defaults.aspect}</b> ·{" "}
+              options: <b>{profile.defaults.image_options}</b>
             </div>
           )}
           <div className="row" style={{ marginTop: 12 }}>
@@ -359,9 +347,9 @@ export default function ProjectList() {
         </div>
       )}
 
-      {isLoading && !isDemo && <SkeletonGrid count={4} />}
+      {isLoading && <SkeletonGrid count={4} />}
       <div className="grid-cards">
-        {effectiveProjects?.map((p) => (
+        {projects?.map((p) => (
           <Link key={p.slug} to={`/${prof}/p/${p.slug}`} className="card" style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
             {p.thumbnail && (
               <img
@@ -389,7 +377,7 @@ export default function ProjectList() {
           </Link>
         ))}
       </div>
-      {effectiveProjects?.length === 0 && !creating && (
+      {projects?.length === 0 && !creating && (
         <EmptyState
           title="Start your first project"
           description="Each project is one piece of content — a post, a video, or a look. Start from scratch, use a template, or let the AI Director plan it."

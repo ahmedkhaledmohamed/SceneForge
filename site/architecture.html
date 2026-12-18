@@ -30,12 +30,8 @@
 <section class="no-rule" style="padding-top: 40px">
   <p class="eyebrow">System map</p>
   <h1>Every box is a file.<br>Click one.</h1>
-  <p class="lede">SceneForge is a small system with strong seams: two interfaces over one
-  operations layer, a model registry over pluggable backends, and plain files as the only
-  state. Select any component for its annotation — what it does, where it lives, and the
-  design decision behind it. Or press <b>trace a clip</b> to follow one real
-  <span class="mono">generate-clips</span> job through the graph, including the moment the
-  self-hosted backend fails and the fallback takes over.</p>
+  <p class="lede">Select a component to see where it runs and what it does.
+  Choose <b>trace a clip</b> to follow an example from a selected image to a rendered video.</p>
 
   <div class="board-layout">
     <div class="board" id="board">
@@ -57,8 +53,8 @@
       <div class="lane">
         <span class="lane-label">Backends — one interface, three ways to run a model</span>
         <button class="node" id="n-registry" aria-pressed="false">config.py<small>model registry</small></button>
-        <button class="node" id="n-fallback" aria-pressed="false">fallback.py<small>auto failover</small></button>
-        <button class="node cat-hosted" id="n-together" aria-pressed="false">together_*.py<small>hosted APIs</small></button>
+        <button class="node" id="n-provider" aria-pressed="false">__init__.py<small>provider selection</small></button>
+        <button class="node cat-hosted" id="n-openrouter" aria-pressed="false">openrouter_*.py<small>hosted media</small></button>
         <button class="node cat-selfhosted" id="n-runpod" aria-pressed="false">runpod_*.py<small>rented GPU</small></button>
         <button class="node cat-test" id="n-fake" aria-pressed="false">fake.py<small>$0 tests</small></button>
       </div>
@@ -104,16 +100,14 @@
     <div class="step">
       <span class="tc">seam 2</span>
       <div><h3>The registry is the product surface</h3>
-      <p>Adding a model is a dict entry: price, capabilities, backend, optional fallback.
-      The CLI's cost estimates, the web UI's dropdowns, and the failover chain all read the
-      same entry — so a new model shows up everywhere at once, priced.</p></div>
+      <p>Studio reads model capabilities and estimates from the registry.
+      A provider integration also needs a backend that supports the selected inputs and can retrieve the result.</p></div>
     </div>
     <div class="step">
       <span class="tc">seam 3</span>
-      <div><h3>Files are the only state</h3>
-      <p><span class="mono">project.json</span> is written atomically after every artifact.
-      A crashed batch loses nothing; a re-run picks up where it stopped; the CLI and the web UI
-      can interleave freely. There is no database to migrate and nothing to host.</p></div>
+      <div><h3>Project and account storage</h3>
+      <p>Studio saves project metadata and media in the workspace. Account data lives in SQLite.
+      An interrupted generation can leave a pending provider job. Check the last recorded status before retrying.</p></div>
     </div>
   </div>
 </section>
@@ -134,7 +128,7 @@ const NODES = {
     file: "src/sceneforge/cli.py",
     role: "Typer commands mapping one-to-one onto the creative workflow: create, add-scenes, generate-images, select, generate-clips, stitch, status, models, regenerate, ui.",
     notes: [
-      "Generation commands are idempotent — re-running skips what's done, so a failed batch resumes for free.",
+      "Check accepted requests before retrying an interrupted job. A provider may charge for a request even if a local file is missing.",
       "Guards fail early with the fix in the message: clips refuse to run until every scene has a selected image.",
       "status shows estimated remaining cost before you spend, and actual GPU spend after.",
     ],
@@ -146,7 +140,7 @@ const NODES = {
     notes: [
       "Profile-scoped routes: characters, style defaults, and seeds shared across all projects in a profile.",
       "One background job per project; the SPA polls every 2s while running and refreshes on completion.",
-      "Deployed to Vercel as a static SPA; daily use via `sceneforge studio` which serves API + SPA together.",
+      "The Studio build ships in the Python package. The container also serves the landing pages.",
     ],
   },
   "n-ops": {
@@ -176,7 +170,7 @@ const NODES = {
     notes: [
       "Strict JSON contract with fence-stripping and one self-correcting retry on parse failure.",
       "You confirm the scenes before anything is written — the LLM proposes, you decide.",
-      "Llama 3.3 70B via Together's OpenAI-compatible endpoint; swappable by env var.",
+      "Text generation can use Together AI, OpenRouter or an Ollama model configured on the Studio server.",
     ],
   },
   "n-registry": {
@@ -189,24 +183,23 @@ const NODES = {
       "Prices here drive the CLI's cost estimates; RunPod entries add gpu_price_per_s for measured, per-artifact cost.",
     ],
   },
-  "n-fallback": {
-    title: "Automatic failover",
-    file: "src/sceneforge/backends/fallback.py",
-    role: "A wrapper the factory applies when a registry entry names a fallback: try the primary, log loudly, delegate on any failure.",
+  "n-provider": {
+    title: "Provider selection",
+    file: "src/sceneforge/backends/__init__.py",
+    role: "Resolve the selected model to the backend that handles the request.",
     notes: [
-      "runpod-wan-i2v falls back to seedance-2.0; runpod-flux to flux-schnell — cheap-first, reliable-second.",
-      "The rescued artifact is tagged fallback_from, so the project records what actually happened.",
-      "Composition over inheritance: ops.py never learns that failover exists.",
+      "The model determines which provider receives the prompt and reference media.",
+      "An interrupted request may still be running. Check the recorded job before submitting another.",
     ],
   },
-  "n-together": {
-    title: "Hosted backends (Together AI + OpenRouter)",
-    file: "src/sceneforge/backends/together_*.py · openrouter_video.py",
-    role: "Together AI for images (FLUX, Nano Banana Pro) and Kling video. OpenRouter for Seedance 1.5 Pro ($0.12/clip) and Seedance 2.0 ($0.34/clip).",
+  "n-openrouter": {
+    title: "OpenRouter media generation",
+    file: "src/sceneforge/backends/openrouter_image.py · openrouter_video.py",
+    role: "Submit the selected model and supported inputs to OpenRouter.",
     notes: [
-      "Media downloads use curl with a User-Agent — Together's CDN (and API) 403 Python's default agent. Learned the hard way.",
-      "Image-to-video sends the selected still as a base64 frame_images entry with frame='first'.",
-      "Verified live: Seedance 2.0 does I2V at $0.16/s of 720p output; Kling 2.1 standard is the budget option.",
+      "Image requests return image data directly.",
+      "Video requests return a job ID. Studio polls for completion before downloading the result.",
+      "Studio records an estimate when a reported cost is unavailable.",
     ],
   },
   "n-runpod": {
@@ -214,7 +207,7 @@ const NODES = {
     file: "src/sceneforge/backends/runpod_client.py · runpod_backend.py",
     role: "Submits jobs to a serverless GPU endpoint: raw urllib against three routes — /run, /status, /health. No SDK, on purpose.",
     notes: [
-      "~$0.12 per clip on a rented RTX 4090 vs $0.80 hosted — the whole reason this backend exists.",
+      "The operator configures the endpoint and pays for worker usage.",
       "Cost is computed per artifact from the job's executionTime × the GPU's per-second price and stored in artifact meta.",
       "The client is injectable, so the entire backend is tested offline with scripted HTTP responses.",
     ],
@@ -224,8 +217,8 @@ const NODES = {
     file: "src/sceneforge/backends/fake.py",
     role: "ffmpeg-lavfi 'models': images from prompt-hashed colors, clips from testsrc. Real files, real durations, zero cost.",
     notes: [
-      "The entire test suite — including the web UI end-to-end — runs on these. CI needs no secrets.",
-      "They're registry entries like any model, so you can dry-run a whole project for free.",
+      "Local placeholders let developers exercise the media pipeline without provider credentials.",
+      "Text requests use a separate provider and can still incur charges.",
       "The color is derived from the prompt hash: same prompt, same 'image' — determinism for tests.",
     ],
   },
@@ -277,24 +270,20 @@ const EDGES = [
   ["n-ops", "n-prompts"], ["n-ops", "n-registry"], ["n-ops", "n-project"], ["n-ops", "n-stitch"],
   ["n-ops", "n-profile"],
   ["n-profile", "n-project"],
-  ["n-registry", "n-fallback"],
-  ["n-fallback", "n-runpod"], ["n-fallback", "n-together"],
+  ["n-registry", "n-provider"],
+  ["n-provider", "n-runpod"], ["n-provider", "n-openrouter"],
   ["n-registry", "n-fake"],
   ["n-runpod", "n-worker"],
 ];
 
 const TRACE = [
-  ["n-cli", "sceneforge generate-clips --model runpod-wan-i2v"],
-  ["n-ops", "plan: 3 scenes selected, 0 clips exist → 3 jobs"],
-  ["n-prompts", "anchor + scene description + suffix → the prompt"],
-  ["n-profile", "profile character pchar-1 → resolve refs from profile root"],
-  ["n-registry", "runpod-wan-i2v: $0.10 est · i2v ✓ · fallback: seedance-2.0"],
-  ["n-runpod", "POST /run with the still as base64 … polling /status"],
-  ["n-worker", "Wan2.2-TI2V-5B loads from the volume, 121 frames at 720p"],
-  ["n-fallback", "scene-02: endpoint timeout → falling back"],
-  ["n-together", "seedance-2.0 rescues scene-02 ($0.80, tagged fallback_from)"],
-  ["n-project", "artifacts saved atomically: prompt, model, cost, source image"],
-  ["n-stitch", "normalize 2× → xfade chain → output/final.mp4 · 7.0s"],
+  ["n-web", "Choose a source image and a motion prompt."],
+  ["n-project", "Load the selected shot and its source image."],
+  ["n-registry", "Check the model, duration and estimated cost."],
+  ["n-provider", "Resolve the selected video backend."],
+  ["n-openrouter", "Send the request and poll the recorded job ID."],
+  ["n-project", "Save the downloaded video and its generation details."],
+  ["n-stitch", "Render the edited sequence with FFmpeg."],
 ];
 
 const panel = {
@@ -375,7 +364,7 @@ traceBtn.addEventListener("click", async () => {
     select(id);
     if (!reduce) await new Promise(r => setTimeout(r, 1600));
   }
-  traceStatus.textContent = "done — final.mp4 written. That was one real run.";
+  traceStatus.textContent = "Example complete. The sequence is ready to preview.";
   setTimeout(() => {
     hot.forEach(n => n.classList.remove("hot"));
     svg.querySelectorAll(".hot").forEach(w => w.classList.remove("hot"));

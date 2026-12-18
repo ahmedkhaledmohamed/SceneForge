@@ -19,7 +19,7 @@ export function ModelPills({ kind, value, onChange, duration }: {
         style={{ width: "100%", maxWidth: "100%" }} onChange={e => onChange(e.target.value)}>
         {!selected && <option disabled value={value}>{models ? (kind === "video" && value === "auto" ? "Automatic selection" : value + " unavailable · choose a model") : "Loading models…"}</option>}
         {providers.map(provider => (
-          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider}>
+          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider === "local" ? "On this server" : provider}>
             {entries.filter(([, m]) => (m.backend ?? "Demo") === provider).map(([key, m]) => {
               const seconds = duration && m.estimates?.[duration] !== undefined
                 ? duration : m.default_seconds ?? 5;

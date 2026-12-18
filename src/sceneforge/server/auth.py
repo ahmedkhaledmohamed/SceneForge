@@ -3,6 +3,7 @@
 import hashlib
 import secrets
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -77,6 +78,9 @@ class AuthDB:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        # FastAPI uses both the event loop and worker threads. Keep each query,
+        # its cursor reads and any transaction together on the shared connection.
+        self._lock = threading.Lock()
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
@@ -98,32 +102,35 @@ class AuthDB:
                     avatar_url: str = "") -> dict:
         user_id = str(uuid.uuid4())
         pw_hash = _hash_password(password) if password else ""
-        self.conn.execute(
-            "INSERT INTO users (id, email, name, password_hash, provider, provider_id, avatar_url) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, email.lower().strip(), name, pw_hash, provider, provider_id, avatar_url),
-        )
-        self.conn.commit()
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO users (id, email, name, password_hash, provider, provider_id, avatar_url) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, email.lower().strip(), name, pw_hash, provider, provider_id, avatar_url),
+            )
         return self.get_user(user_id)
 
     def get_user(self, user_id: str) -> dict | None:
-        row = self.conn.execute(
-            "SELECT * FROM users WHERE id = ?", (user_id,)
-        ).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+            return dict(row) if row else None
 
     def get_user_by_email(self, email: str) -> dict | None:
-        row = self.conn.execute(
-            "SELECT * FROM users WHERE email = ?", (email.lower().strip(),)
-        ).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM users WHERE email = ?", (email.lower().strip(),)
+            ).fetchone()
+            return dict(row) if row else None
 
     def get_user_by_provider(self, provider: str, provider_id: str) -> dict | None:
-        row = self.conn.execute(
-            "SELECT * FROM users WHERE provider = ? AND provider_id = ?",
-            (provider, provider_id),
-        ).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM users WHERE provider = ? AND provider_id = ?",
+                (provider, provider_id),
+            ).fetchone()
+            return dict(row) if row else None
 
     def get_or_create_oauth_user(self, email: str, name: str, avatar_url: str,
                                   provider: str, provider_id: str) -> dict:
@@ -141,83 +148,91 @@ class AuthDB:
     def create_session(self, user_id: str) -> str:
         token = secrets.token_urlsafe(32)
         expires = datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS)
-        self.conn.execute(
-            "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-            (token, user_id, expires.isoformat()),
-        )
-        self.conn.commit()
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+                (token, user_id, expires.isoformat()),
+            )
         return token
 
     def validate_session(self, token: str) -> dict | None:
-        row = self.conn.execute(
-            "SELECT u.* FROM sessions s "
-            "JOIN users u ON s.user_id = u.id "
-            "WHERE s.token = ? AND julianday(s.expires_at) > julianday('now')",
-            (token,),
-        ).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT u.* FROM sessions s "
+                "JOIN users u ON s.user_id = u.id "
+                "WHERE s.token = ? AND julianday(s.expires_at) > julianday('now')",
+                (token,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def media_cookie(self, token: str) -> str:
         # A separate credential keeps browser media requests out of the bearer API.
         value = hashlib.sha256(("media:" + token).encode()).hexdigest()
         digest = hashlib.sha256(value.encode()).hexdigest()
-        self.conn.execute(
-            "INSERT OR IGNORE INTO media_sessions (digest, session_token) VALUES (?, ?)",
-            (digest, token),
-        )
-        self.conn.commit()
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO media_sessions (digest, session_token) VALUES (?, ?)",
+                (digest, token),
+            )
         return value
 
     def validate_media_cookie(self, value: str) -> dict | None:
-        row = self.conn.execute(
-            "SELECT u.id FROM media_sessions m JOIN sessions s ON m.session_token = s.token "
-            "JOIN users u ON u.id = s.user_id WHERE m.digest = ? "
-            "AND julianday(s.expires_at) > julianday('now')",
-            (hashlib.sha256(value.encode()).hexdigest(),),
-        ).fetchone()
-        return dict(row) if row else None
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT u.id FROM media_sessions m JOIN sessions s ON m.session_token = s.token "
+                "JOIN users u ON u.id = s.user_id WHERE m.digest = ? "
+                "AND julianday(s.expires_at) > julianday('now')",
+                (hashlib.sha256(value.encode()).hexdigest(),),
+            ).fetchone()
+            return dict(row) if row else None
 
     def revoke_session(self, token: str) -> None:
-        self.conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
-        self.conn.commit()
+        with self._lock, self.conn:
+            self.conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
 
     def save_oauth_state(self, provider: str) -> str:
         state = secrets.token_urlsafe(32)
-        self.conn.execute(
-            "INSERT INTO oauth_states (state, provider) VALUES (?, ?)",
-            (state, provider),
-        )
-        self.conn.commit()
+        with self._lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO oauth_states (state, provider) VALUES (?, ?)",
+                (state, provider),
+            )
         return state
 
     def consume_oauth_state(self, state: str) -> dict | None:
-        row = self.conn.execute(
-            "SELECT * FROM oauth_states WHERE state = ? "
-            "AND created_at > datetime('now', '-10 minutes')",
-            (state,),
-        ).fetchone()
-        if row:
-            self.conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
-            self.conn.commit()
-            return dict(row)
-        return None
+        with self._lock, self.conn:
+            row = self.conn.execute(
+                "SELECT * FROM oauth_states WHERE state = ? "
+                "AND created_at > datetime('now', '-10 minutes')",
+                (state,),
+            ).fetchone()
+            if row:
+                self.conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+                return dict(row)
+            return None
 
     def get_preferences(self, user_id: str) -> dict:
-        rows = self.conn.execute(
-            "SELECT key, value FROM user_preferences WHERE user_id = ?",
-            (user_id,),
-        ).fetchall()
-        return {row["key"]: row["value"] for row in rows}
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT key, value FROM user_preferences WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            return {row["key"]: row["value"] for row in rows}
 
     def set_preferences(self, user_id: str, prefs: dict) -> dict:
-        for key, value in prefs.items():
-            self.conn.execute(
-                "INSERT INTO user_preferences (user_id, key, value) "
-                "VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = ?",
-                (user_id, key, str(value), str(value)),
-            )
-        self.conn.commit()
+        with self._lock, self.conn:
+            for key, value in prefs.items():
+                self.conn.execute(
+                    "INSERT INTO user_preferences (user_id, key, value) "
+                    "VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = ?",
+                    (user_id, key, str(value), str(value)),
+                )
         return self.get_preferences(user_id)
 
+    def check_ready(self):
+        with self._lock:
+            self.conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+
     def close(self):
-        self.conn.close()
+        with self._lock:
+            self.conn.close()

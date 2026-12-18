@@ -169,6 +169,8 @@ export interface Project {
     video_model: string;
     image_options: number;
     aspect: string;
+    width: number;
+    height: number;
     auto_enhance?: boolean;
     clip_speed?: number;
     crossfade?: number;
@@ -341,6 +343,7 @@ export interface QuickImage {
 }
 
 export interface QuickClip {
+  camera?: string | null;
   id: string;
   file: string;
   prompt: string;
@@ -368,7 +371,9 @@ export interface DashboardData {
 
 export interface HistoryRow {
   type: "image" | "clip";
-  scene_id: string;
+  scene_id: string | null;
+  clip_id?: string;
+  source_image?: string;
   file: string;
   prompt: string;
   model: string;

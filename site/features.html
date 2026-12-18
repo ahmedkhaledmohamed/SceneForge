@@ -42,9 +42,9 @@
     <a href="#generating-images">6. Generating Images</a><br>
     <a href="#prompt-enhance">7. Prompt Enhancement</a><br>
     <a href="#selecting">8. Selecting &amp; Comparing</a><br>
-    <a href="#upgrade">9. Draft to Premium Upgrade</a><br>
+    <a href="#upgrade">9. Image variations</a><br>
     <a href="#clips">10. Video Clips</a><br>
-    <a href="#shot-types">11. Shot Types &amp; Smart Routing</a><br>
+    <a href="#shot-types">11. Shot types and model selection</a><br>
     <a href="#batch">12. Batch Generation</a><br>
     <a href="#ai-director">13. AI Director</a><br>
     <a href="#sequence">14. Sequence Builder</a><br>
@@ -88,12 +88,12 @@
 <ul>
   <li><b>Characters</b> — your recurring subjects (a doll, a model, a mascot) with reference photos</li>
   <li><b>Style defaults</b> — the visual look that gets applied to every image (lighting, colors, mood)</li>
-  <li><b>API keys</b> — your Together AI and OpenRouter keys for AI generation</li>
+  <li><b>API keys</b> — credentials for your chosen providers</li>
   <li><b>Projects</b> — individual posts or videos, each with their own scenes and clips</li>
   <li><b>Prompt library</b> — saved prompts you can reuse</li>
   <li><b>Asset library</b> — garment photos, backgrounds, and props you use across projects</li>
 </ul>
-<p><b>Creating a profile:</b> Click "New profile" on the profile list page. Give it a name (e.g. "GenerationStyled"). The name becomes the URL slug.</p>
+<p><b>Creating a profile:</b> Click "New profile" on the profile list page. Give it a name (e.g. "Coastal Stories"). The name becomes the URL slug.</p>
 <p><b>Style anchor:</b> At the top of the profile page, set your style — this text gets automatically added to every image generation prompt. Example: <em>"soft golden hour light, muted earth tones, clean background"</em>. You set it once; every project inherits it.</p>
 <p><b>Why multiple profiles?</b> If you run different content brands with different characters and styles, each gets its own profile. Most people need just one.</p>
 
@@ -151,7 +151,7 @@
 <p>The project list shows <b>thumbnails</b> (from your first selected image), <b>spend per project</b>, and <b>"updated 2h ago"</b> relative timestamps. Each project card gives you a visual preview of what's inside without clicking in.</p>
 
 <h3>Budget</h3>
-<p>You can set a USD budget for the project in settings. When set, SceneForge will warn you before operations that would exceed the budget, and smart model routing will pick cheaper models as you approach the limit.</p>
+<p>Set a project budget in USD to block new media requests when the estimate exceeds the remaining budget. See <a href="pricing.html">what the budget covers</a> before starting a batch.</p>
 
 
 <!-- ============================================================ -->
@@ -177,7 +177,7 @@
 </ul>
 
 <h3>How many refs?</h3>
-<p>Each scene can have up to <b>14 reference images</b> (with the nano-banana-pro model) or <b>8</b> (with flux-2-pro). More refs = more specific result. Typical setup: 1 character (from profile) + 3-5 garment/accessory photos per scene.</p>
+<p>Reference limits depend on the selected image model. Check the number of supported references before generating, especially when several scenes share a character.</p>
 
 <h3>Adding scenes</h3>
 <ul>
@@ -207,16 +207,9 @@
 <p>By default, SceneForge generates <b>2-3 options</b> per scene so you can pick the best one. You can change this number in project settings.</p>
 
 <h3>Choosing a model</h3>
-<p>Each scene card has a model picker. The main image models:</p>
-<table>
-  <thead><tr><th>Model</th><th>Best for</th><th>Max refs</th><th>Price</th></tr></thead>
-  <tbody>
-    <tr><td class="mono">flux-schnell</td><td>Quick drafts</td><td>—</td><td>$0.003</td></tr>
-    <tr><td class="mono">flux-2-pro</td><td>Good quality with refs</td><td>8</td><td>$0.03</td></tr>
-    <tr><td class="mono">nano-banana-pro</td><td>Best quality, most refs</td><td>14</td><td>$0.134</td></tr>
-  </tbody>
-</table>
-<p><b>Tip:</b> Start with <span class="mono">flux-2-pro</span> ($0.03) to test compositions. Once you find a scene you like, upgrade to <span class="mono">nano-banana-pro</span> ($0.134) for the final version.</p>
+<p>Choose an image model that accepts the references and orientation you need.
+If you are testing a composition, start with one option and review the result before creating more.
+See <a href="pricing.html">how Studio estimates costs</a>.</p>
 
 
 <!-- ============================================================ -->
@@ -257,18 +250,11 @@
 
 <!-- ============================================================ -->
 
-<h2 id="upgrade"><span class="n">9</span>Draft to Premium Upgrade</h2>
+<h2 id="upgrade"><span class="n">9</span>Image variations</h2>
 
-<p>Generate cheap drafts first, then upgrade only the ones that work.</p>
-
-<h3>The workflow</h3>
-<ol>
-  <li>Generate images with <span class="mono">flux-schnell</span> or <span class="mono">flux-2-pro</span> (cheap)</li>
-  <li>Pick the composition you like</li>
-  <li>Click <b>Upgrade</b> on that image — it regenerates with <span class="mono">nano-banana-pro</span> (better quality, same composition)</li>
-</ol>
-<p>This saves money: instead of generating 3 options at $0.134 each ($0.40), you generate 3 drafts at $0.03 ($0.09), then upgrade 1 ($0.134) = $0.22 total.</p>
-<p>Upgrade also works on video clips — upgrade a Kling clip to Seedance for better motion quality.</p>
+<p>Compare the draft images in a scene. For eligible generated images, the preview offers
+a Nano Banana 3 action. This submits a new generation that may change details and incur an additional charge.
+Review the displayed estimate before selecting it.</p>
 
 
 <!-- ============================================================ -->
@@ -279,25 +265,15 @@
 
 <h3>Creating a clip</h3>
 <ol>
-  <li>Click <b>+ clip</b></li>
-  <li>Pick a <b>start image</b> from any scene (the first frame of the video)</li>
-  <li>Optionally pick an <b>end image</b> (the AI interpolates between them)</li>
-  <li>Write a <b>motion prompt</b> — what should move? (e.g. "gentle wind blows the dress, character turns slightly")</li>
-  <li>Set <b>duration</b> (3-10 seconds)</li>
-  <li>Pick a <b>model</b> (or use Auto — see <a href="#shot-types">Smart Routing</a>)</li>
-  <li>Click <b>Generate</b></li>
+  <li>Choose a source image and describe the motion you want.</li>
+  <li>Choose a model and a supported duration. Some models treat the image as a visual reference and may change the opening frame.</li>
+  <li>Review the estimated charge and generate the clip.</li>
 </ol>
 
 <h3>Video models</h3>
-<table>
-  <thead><tr><th>Model</th><th>Best for</th><th>Price</th></tr></thead>
-  <tbody>
-    <tr><td class="mono">kling-2.1</td><td>Cheapest, good for B-roll</td><td>$0.18/clip</td></tr>
-    <tr><td class="mono">seedance-1.5-pro</td><td>Best value, good motion</td><td>$0.26/clip</td></tr>
-    <tr><td class="mono">seedance-2.0</td><td>Most realistic motion</td><td>$0.52-0.80/clip</td></tr>
-    <tr><td class="mono">veo-3.0-fast</td><td>Mid-price alternative</td><td>$0.40/clip</td></tr>
-  </tbody>
-</table>
+<p>For a moving subject, choose a hosted video model or a configured RunPod worker.
+For a pan or zoom across a still image, choose the local camera option. You can
+<a href="/demo">preview two camera moves</a> without an account.</p>
 
 <h3>Keep / discard</h3>
 <p>After a clip generates, watch the preview. Click <b>Keep</b> to mark it as a keeper — only kept clips appear in the sequence builder and export. You can generate multiple clips from the same image and keep the best one.</p>
@@ -308,27 +284,21 @@
 
 <!-- ============================================================ -->
 
-<h2 id="shot-types"><span class="n">11</span>Shot Types &amp; Smart Routing</h2>
+<h2 id="shot-types"><span class="n">11</span>Shot types and model selection</h2>
 
 <p><b>Shot types</b> categorize your clips by their role in the final video:</p>
 <ul>
-  <li><b>Hero</b> — the main money shot, your best angle. Uses premium models.</li>
+  <li><b>Hero</b> — the main subject or action</li>
   <li><b>Detail</b> — close-up on texture, label, or stitching</li>
-  <li><b>B-roll</b> — supplementary footage, lifestyle context. Uses cheaper models.</li>
+  <li><b>B-roll</b> — supporting footage that establishes context</li>
   <li><b>Transition</b> — connecting shots between scenes</li>
   <li><b>Wide</b> — full-body or environment establishing shot</li>
   <li><b>Overhead</b> — top-down flat lay angle</li>
 </ul>
 
-<h3>Smart routing (Auto mode)</h3>
-<p>When you set a clip's model to <b>Auto</b>, SceneForge picks the best model based on the shot type and your remaining budget:</p>
-<ul>
-  <li>Hero shots → <span class="mono">seedance-2.0</span> (best quality)</li>
-  <li>B-roll → <span class="mono">kling-2.1</span> (cheapest)</li>
-  <li>Detail → <span class="mono">seedance-1.5-pro</span> (good value)</li>
-  <li>If your budget is running low, it automatically downgrades to cheaper models</li>
-</ul>
-<p>Set the shot type on each clip card using the dropdown, then use Auto for the model.</p>
+<h3>Choosing a model for each shot</h3>
+<p>Use shot types to organize your clips. Select the model and duration on each draft.
+Check the estimate for the full batch before starting generation. A project budget can block a request if the estimate exceeds the remaining amount.</p>
 
 
 <!-- ============================================================ -->
@@ -338,19 +308,11 @@
 <p>Instead of generating one scene or one clip at a time, you can batch everything:</p>
 
 <h3>Generate all scenes</h3>
-<p>In the Scenes tab, click <b>"Generate all scenes"</b>. This generates images for every scene that doesn't have them yet, running in parallel. You see a progress bar and cost estimate before starting.</p>
+<p>Review the scenes and image options included in the batch. Check the estimate before you start.</p>
 
 <h3>Generate all clips</h3>
-<p>In the Clips tab, click <b>"Generate all clips"</b>. This creates and generates clips for all scenes with selected images. Uses smart routing if set to Auto.</p>
-
-<h3>Produce (full pipeline)</h3>
-<p>The <b>Produce</b> button at the top runs the entire pipeline in one click:</p>
-<ol>
-  <li>Generate images for all scenes missing them</li>
-  <li>Auto-select the best image per scene</li>
-  <li>Create and generate clips for each scene</li>
-</ol>
-<p>Shows a cost estimate before starting and progress through each stage.</p>
+<p>Review which clips will be generated and which will be skipped. If a job is interrupted,
+check the recorded provider job before retrying to avoid paying for another generation.</p>
 
 
 <!-- ============================================================ -->
@@ -553,7 +515,7 @@
   <li><b>Spend trend</b> — bar chart of weekly spending</li>
   <li><b>Model performance table</b> — for each model: images generated, clips generated, keep rate, success rate, total spend, and cost per kept clip</li>
 </ul>
-<p>Use this to optimize your model choices. If Kling has a 80% keep rate at $0.18/clip and Seedance has a 60% keep rate at $0.52/clip, Kling is giving you better value — $0.23/kept vs $0.87/kept.</p>
+<p>Compare the estimated cost per kept clip across your own projects. Check your provider account for actual charges, including any interrupted attempts.</p>
 
 
 <!-- ============================================================ -->
@@ -602,17 +564,16 @@
 
 <p>Click <b>Settings</b> in the top navigation to manage your profile settings.</p>
 
-<h3>API keys</h3>
-<p>SceneForge uses external AI services for generation. You need at least one key:</p>
+<h3>Provider settings</h3>
+<p>Choose the provider for each task in your profile.</p>
 <ul>
-  <li><b>Together AI</b> — required for image generation (FLUX models) and some video models. Get a key at <a href="https://api.together.ai">api.together.ai</a></li>
-  <li><b>OpenRouter</b> — optional, for cheaper Seedance video clips. Get a key at <a href="https://openrouter.ai/keys">openrouter.ai/keys</a></li>
-  <li><b>RunPod</b> — optional, for self-hosted GPU generation (advanced)</li>
+  <li><b>OpenRouter</b> supports text, image and video generation.</li>
+  <li><b>Together AI</b> supports text tasks such as shot planning.</li>
+  <li><b>RunPod</b> connects Studio to configured image and video workers.</li>
+  <li><b>Ollama</b> runs text tasks locally when configured on the Studio server.</li>
 </ul>
-<p>Keys are stored in your profile directory on the server. They override any server-level keys.</p>
-
-<h3>Account status</h3>
-<p>Settings shows your API account status — whether your Together AI and RunPod keys are valid and your current credit balance.</p>
+<p>Choosing local text generation still allows images and clips to use paid providers.
+Check the selected media model before submitting a job.</p>
 
 <h3>Account info</h3>
 <p>Shows your login method (Google, GitHub, or email), name, and email address.</p>

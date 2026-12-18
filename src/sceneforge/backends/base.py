@@ -26,15 +26,15 @@ class SubmissionRejected(RuntimeError):
     """The provider declined the initial request before starting a generation."""
 
 
-# Inline image requests have no remote job ID. Their callback reports a
-# known charge or releases the estimate on a definitive rejection.
-SettleImage = Callable[[float | None], None]
-on_submission: ContextVar[Callable[[str, str | None, dict | None], SettleImage | None] | None] = ContextVar(
+# Before a remote job ID is available, reserve the estimate. The callback
+# reports a known charge or releases the estimate on a definitive rejection.
+SettleSubmission = Callable[[float | None], None]
+on_submission: ContextVar[Callable[[str, str | None, dict | None], SettleSubmission | None] | None] = ContextVar(
     "on_submission", default=None
 )
 
 
-def submitted(provider: str, job_id: str | None, model: dict | None = None) -> SettleImage | None:
+def submitted(provider: str, job_id: str | None, model: dict | None = None) -> SettleSubmission | None:
     callback = on_submission.get()
     if callback is not None:
         return callback(provider, job_id, model)

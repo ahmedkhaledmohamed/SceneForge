@@ -3,7 +3,6 @@ import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthProvider";
-import { useIsDemo } from "../DemoContext";
 import { toastError, toastOk } from "../components/toast";
 
 export default function Settings() {
@@ -12,7 +11,6 @@ export default function Settings() {
 }
 
 function ProfileSettings({ prof }: { prof: string }) {
-  const isDemo = useIsDemo();
   const personal = prof.startsWith("_personal-");
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -21,13 +19,12 @@ function ProfileSettings({ prof }: { prof: string }) {
   const { data: profile, error: profileError } = useQuery({
     queryKey: ["profile", prof],
     queryFn: () => api.profile(prof),
-    enabled: !isDemo,
   });
 
   const { data: settings, error: settingsError } = useQuery({
     queryKey: ["settings", prof],
     queryFn: () => api.getSettings(prof),
-    enabled: !isDemo && !!profile?.owned,
+    enabled: !!profile?.owned,
     retry: false,
   });
 
@@ -48,7 +45,7 @@ function ProfileSettings({ prof }: { prof: string }) {
   const { data: balance } = useQuery({
     queryKey: ["balance", prof],
     queryFn: () => api.getBalance(prof),
-    enabled: !isDemo && !!settings,
+    enabled: !!settings,
     retry: false,
     staleTime: 60000,
   });
@@ -79,16 +76,6 @@ function ProfileSettings({ prof }: { prof: string }) {
     },
     onError: (e) => toastError(String(e)),
   });
-
-  if (isDemo) {
-    return (
-      <>
-        <p><Link to={personal ? "/app" : `/${prof}`}>← {personal ? "Projects" : prof}</Link></p>
-        <h1>Settings <span className="pill gold">demo</span></h1>
-        <p className="muted">Settings are not available in demo mode.</p>
-      </>
-    );
-  }
 
   if (profile?.owned === false) {
     return (

@@ -146,11 +146,6 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
-      <Route path="/demo" element={<WithBar><ProfileList /></WithBar>} />
-      <Route path="/demo/:prof" element={<WithBar><ProjectList /></WithBar>} />
-      <Route path="/demo/:prof/p/:slug" element={<WithBar><ProjectBoard /></WithBar>} />
-      <Route path="/demo/:prof/p/:slug/scenes/:sid/takes" element={<WithBar><TakeCompare /></WithBar>} />
-      <Route path="/demo/:prof/p/:slug/history" element={<WithBar><HistoryView /></WithBar>} />
       <Route path="/" element={<AuthRoute><ProfileList /></AuthRoute>} />
       <Route path="/app" element={<AuthRoute><ProfileList /></AuthRoute>} />
       <Route path="/:prof" element={<AuthRoute profileOnly><ProjectList /></AuthRoute>} />
