@@ -117,7 +117,7 @@ class Job:
         state = self.as_dict()
         state.pop("log")
         state["results"] = [
-            {k: v for k, v in result.items() if k in ("scene_id", "clip_id", "status", "images")}
+            {k: v for k, v in result.items() if k in ("scene_id", "shot_id", "clip_id", "status", "images")}
             for result in self.results
         ]
         with NamedTemporaryFile("w", dir=self.root, prefix=".job.", delete=False) as stream:
