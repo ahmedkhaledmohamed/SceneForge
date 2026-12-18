@@ -98,6 +98,36 @@ def _err(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
+def _sequence_inputs(project: Project):
+    clips = {clip.id: clip for clip in project.clips}
+    inputs = []
+    for cid in project.sequence:
+        clip = clips.get(cid)
+        if not clip or clip.status != "completed" or not clip.file:
+            return None
+        path = (project.root / clip.file).resolve()
+        if not path.is_relative_to(project.root.resolve()) or not path.is_file():
+            return None
+        stat = path.stat()
+        inputs.append([cid, clip.file, stat.st_size, stat.st_mtime_ns])
+    settings = project.settings
+    return [settings.width, settings.height, settings.clip_speed, settings.crossfade, inputs]
+
+
+def _current_render(project: Project):
+    if not project.sequence:
+        return None
+    try:
+        record = json.loads((project.root / ".job.render.json").read_text())
+        output = (project.output_dir / "sequence.mp4").stat()
+        if (record["output"] == [output.st_size, output.st_mtime_ns]
+                and record["inputs"] == _sequence_inputs(project)):
+            return {"revision": str(output.st_mtime_ns), "duration": record["duration"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def make_router(home: Path) -> APIRouter:
     router = APIRouter()
     jobs = JobManager()
@@ -168,6 +198,8 @@ def make_router(home: Path) -> APIRouter:
                 scene_doc["prompt_preview"] = None
         job = jobs.get(project.root)
         doc["job"] = job.summary(project) if job else None
+        doc["selected_shots"] = project.selected_sources(named=True)
+        doc["sequence_render"] = _current_render(project)
         doc["clip_targets"] = project.clip_targets(named=False)
         doc["shot_clip_targets"] = project.clip_targets(named=True)
         doc.pop("prior_costs")
@@ -2591,17 +2623,24 @@ def make_router(home: Path) -> APIRouter:
 
     @router.put("/profiles/{prof}/projects/{slug}/sequence")
     def set_sequence(prof: str, slug: str, payload: dict):
-        project = load_project(prof, slug)
-        clip_ids = payload.get("clip_ids", [])
-        if not isinstance(clip_ids, list):
-            raise _err(400, "invalid", "clip_ids must be a list")
-        valid_ids = {c.id for c in project.clips if c.status == "completed"}
-        invalid = [cid for cid in clip_ids if cid not in valid_ids]
-        if invalid:
-            raise _err(400, "invalid",
-                       f"Invalid or non-completed clip IDs: {', '.join(invalid)}")
-        project.sequence = clip_ids
-        project.save()
+        root = project_root(prof, slug)
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "Wait for the current job to finish.")
+        with lock:
+            project = Project.load(root)
+            if "previous" in payload and payload["previous"] != project.sequence:
+                raise _err(409, "changed", "The sequence changed. Review the latest edit.")
+            clip_ids = payload.get("clip_ids", [])
+            if not isinstance(clip_ids, list) or not all(isinstance(cid, str) for cid in clip_ids):
+                raise _err(400, "invalid", "clip_ids must be a list of clip IDs")
+            valid_ids = {c.id for c in project.clips if c.status == "completed"}
+            invalid = [cid for cid in clip_ids if cid not in valid_ids]
+            if invalid:
+                raise _err(400, "invalid",
+                           f"Invalid or non-completed clip IDs: {', '.join(invalid)}")
+            project.sequence = clip_ids
+            project.save()
         return get_sequence(prof, slug)
 
     @router.post("/profiles/{prof}/projects/{slug}/sequence/render",
@@ -2611,24 +2650,34 @@ def make_router(home: Path) -> APIRouter:
         project = load_project(prof, slug)
         if not project.sequence:
             raise _err(400, "invalid", "Sequence is empty")
-        clips_by_id = {c.id: c for c in project.clips}
-        clip_paths = []
-        for cid in project.sequence:
-            clip = clips_by_id.get(cid)
-            if not clip or clip.status != "completed":
-                raise _err(400, "invalid", f"Clip '{cid}' is not completed")
-            clip_paths.append(project.root / clip.file)
+        inputs = _sequence_inputs(project)
+        if inputs is None:
+            raise _err(400, "invalid", "Replace or remove unavailable clips before rendering.")
+        clip_paths = [project.root / item[1] for item in inputs[-1]]
 
         def job(log, _job):
+            from tempfile import TemporaryDirectory
+
+            project.output_dir.mkdir(parents=True, exist_ok=True)
             out_path = project.output_dir / "sequence.mp4"
-            duration = stitch_clips(
-                clip_paths, out_path,
-                work_dir=project.work_dir,
-                width=project.settings.width,
-                height=project.settings.height,
-                speed=project.settings.clip_speed,
-                fade=project.settings.crossfade,
-            )
+            with TemporaryDirectory(dir=project.output_dir) as folder:
+                temp = Path(folder) / "sequence.mp4"
+                duration = stitch_clips(
+                    clip_paths, temp, work_dir=Path(folder) / "work",
+                    width=project.settings.width, height=project.settings.height,
+                    speed=project.settings.clip_speed, fade=project.settings.crossfade,
+                    preserve_audio=True,
+                )
+                if _sequence_inputs(Project.load(project.root)) != inputs:
+                    raise RuntimeError("Sequence changed while rendering. Render again.")
+                stat = temp.stat()
+                record = Path(folder) / ".job.render.json"
+                record.write_text(json.dumps({
+                    "inputs": inputs, "duration": duration,
+                    "output": [stat.st_size, stat.st_mtime_ns],
+                }))
+                os.replace(temp, out_path)
+                os.replace(record, project.root / record.name)
             log(f"sequence rendered: {out_path.name} ({duration:.1f}s)")
 
         return start_job_or_409(prof, slug, "render sequence", job)
@@ -2848,7 +2897,10 @@ def make_router(home: Path) -> APIRouter:
 
         # Find the rendered sequence file, or stitch kept clips
         seq_path = project.output_dir / "sequence.mp4"
-        if not seq_path.is_file():
+        if project.sequence:
+            if not _current_render(project):
+                raise _err(409, "stale", "Render the current sequence before exporting.")
+        else:
             # Try stitching kept clips
             kept = [c for c in project.clips
                     if c.status == "completed" and c.kept and c.file]
@@ -2867,6 +2919,7 @@ def make_router(home: Path) -> APIRouter:
                 height=project.settings.height,
                 speed=project.settings.clip_speed,
                 fade=project.settings.crossfade,
+                preserve_audio=True,
             )
 
         from ..util import run_ffmpeg

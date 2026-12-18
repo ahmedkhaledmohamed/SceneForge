@@ -2062,56 +2062,65 @@ function PromptLibrary({ prof }: { prof: string }) {
 function SequenceTab({ prof, slug, project, refresh, busy }: {
   prof: string; slug: string; project: Project; refresh: () => void; busy: boolean;
 }) {
-  const [localSeq, setLocalSeq] = useState<string[]>(project.sequence);
-  const [rendering, setRendering] = useState(false);
+  const localSeq = project.sequence;
   const [exporting, setExporting] = useState(false);
-  const seqQuery = useQuery({
-    queryKey: ["sequence", prof, slug],
-    queryFn: () => api.getSequence(prof, slug),
-  });
+  const [undo, setUndo] = useState<{ before: string[]; after: string[]; redo: boolean } | null>(null);
   const platformsQuery = useQuery({
     queryKey: ["platforms"],
     queryFn: () => api.platforms(),
   });
-
-  useEffect(() => {
-    setLocalSeq(project.sequence);
-  }, [project.sequence]);
 
   const completedClips = project.clips.filter((c) => c.status === "completed");
   const clipsById = Object.fromEntries(completedClips.map((c) => [c.id, c]));
   const inSequence = new Set(localSeq);
   const available = completedClips.filter((c) => !inSequence.has(c.id));
 
+  const valid = localSeq.filter(id => clipsById[id]);
+  const missing = valid.length !== localSeq.length;
+  const sourceScenes = new Map(project.scenes.flatMap(scene =>
+    scene.images.map(image => [image.file, scene.id] as const)));
+  const additions: string[] = [];
+  let ambiguous = 0;
+  for (const shot of project.selected_shots ?? []) {
+    const takes = completedClips.filter(c => c.source_images[0] === shot.file);
+    if (!takes.length || takes.some(c => inSequence.has(c.id))) continue;
+    const choices = takes.length === 1 ? takes : takes.filter(c => c.kept);
+    if (choices.length === 1) additions.push(choices[0].id);
+    else ambiguous++;
+  }
+
   const saveSeq = useMutation({
-    mutationFn: (ids: string[]) => api.setSequence(prof, slug, ids),
-    onSuccess: () => { toastOk("sequence saved"); refresh(); },
-    onError: (e) => toastError(String(e)),
+    mutationFn: (ids: string[]) => api.setSequence(prof, slug, ids, localSeq),
+    onSuccess: async (_, ids) => {
+      setUndo({ before: localSeq, after: ids, redo: ids === undo?.before && !undo.redo });
+      await refresh();
+    },
+    onError: (e) => { toastError(String(e)); refresh(); },
   });
 
   const doRender = useMutation({
     mutationFn: () => api.renderSequence(prof, slug),
-    onSuccess: () => { toastOk("rendering started"); setRendering(true); refresh(); },
+    onSuccess: () => { toastOk("Rendering started"); return refresh(); },
     onError: (e) => toastError(String(e)),
   });
+  const locked = busy || saveSeq.isPending || doRender.isPending || exporting;
+  const render = project.sequence_render;
+  const preview = render && media(prof, slug, "output/sequence.mp4") + "?v=" + render.revision;
 
   const moveItem = (index: number, dir: -1 | 1) => {
     const next = [...localSeq];
     const j = index + dir;
     [next[index], next[j]] = [next[j], next[index]];
-    setLocalSeq(next);
     saveSeq.mutate(next);
   };
 
   const addToSequence = (clipId: string) => {
     const next = [...localSeq, clipId];
-    setLocalSeq(next);
     saveSeq.mutate(next);
   };
 
   const removeFromSequence = (index: number) => {
     const next = localSeq.filter((_, i) => i !== index);
-    setLocalSeq(next);
     saveSeq.mutate(next);
   };
 
@@ -2136,18 +2145,28 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
     <>
       <div className="row" style={{ marginBottom: 10, justifyContent: "space-between" }}>
         <span className="mono muted">
-          {localSeq.length} clip{localSeq.length !== 1 ? "s" : ""} · {totalDuration.toFixed(1)}s total
+          {localSeq.length} clip{localSeq.length !== 1 ? "s" : ""} · {totalDuration.toFixed(1)}s source footage
         </span>
         <div className="row" style={{ gap: 8 }}>
+          {additions.length > 0 && (
+            <button disabled={locked || missing} onClick={() => saveSeq.mutate([...localSeq, ...additions])}>
+              Append {additions.length} selected shot{additions.length === 1 ? "" : "s"} in order
+            </button>
+          )}
+          {undo && JSON.stringify(localSeq) === JSON.stringify(undo.after) && undo.before.every(id => clipsById[id]) && (
+            <button className="ghost" disabled={locked} onClick={() => saveSeq.mutate(undo.before)}>
+              {undo.redo ? "Redo last edit" : "Undo last edit"}
+            </button>
+          )}
           <button
             onClick={() => doRender.mutate()}
-            disabled={busy || doRender.isPending || localSeq.length === 0}
+            disabled={locked || missing || !localSeq.length}
           >
             Render sequence
           </button>
           <select
             value=""
-            disabled={exporting || busy}
+            disabled={locked || (localSeq.length ? !render : !completedClips.some(c => c.kept))}
             onChange={(e) => {
               if (e.target.value) handlePlatformExport(e.target.value);
             }}
@@ -2162,6 +2181,25 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
           </select>
         </div>
       </div>
+
+      {missing && (
+        <div className="row" role="alert">
+          Some clips are unavailable. Restore them or remove them from this sequence.
+          <button disabled={locked} onClick={() => saveSeq.mutate(valid)}>Remove unavailable clips</button>
+        </div>
+      )}
+      {ambiguous > 0 && (
+        <p className="muted">{ambiguous} shot{ambiguous === 1 ? " has" : "s have"} multiple takes. Mark one as kept or add a take manually.</p>
+      )}
+      {preview && render ? (
+        <div className="card">
+          <video controls preload="metadata" aria-label="Rendered sequence" src={preview}
+            style={{ width: "100%", maxHeight: "45vh" }} />
+          <a href={preview} download={slug + ".mp4"}>Download MP4 · {render.duration.toFixed(1)}s</a>
+        </div>
+      ) : localSeq.length > 0 && !missing && (
+        <p className="muted">Render this sequence to preview or export the current edit.</p>
+      )}
 
       {localSeq.length === 0 && (
         <p className="muted">
@@ -2187,6 +2225,9 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
             <div style={{ flex: 1 }}>
               <div className="row" style={{ marginBottom: 4 }}>
                 <b>{clip.id}</b>
+                {clip.context?.shot_name && (
+                  <span>{[sourceScenes.get(clip.source_images[0]), clip.context.shot_name].filter(Boolean).join(" · ")}</span>
+                )}
                 <span className="pill">{clip.model}</span>
                 {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{clip.duration_s.toFixed(1)}s</span>}
                 {clip.kept && <span className="pill gold">kept</span>}
@@ -2195,15 +2236,15 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
             </div>
             <div className="row" style={{ gap: 4 }}>
               {idx > 0 && (
-                <button className="ghost" onClick={() => moveItem(idx, -1)} title="move up">^</button>
+                <button className="ghost" disabled={locked || missing} onClick={() => moveItem(idx, -1)} title="move up">^</button>
               )}
               {idx < localSeq.length - 1 && (
-                <button className="ghost" onClick={() => moveItem(idx, 1)} title="move down">v</button>
+                <button className="ghost" disabled={locked || missing} onClick={() => moveItem(idx, 1)} title="move down">v</button>
               )}
               <button
                 className="ghost"
                 style={{ color: "var(--danger, #c44)" }}
-                onClick={() => removeFromSequence(idx)}
+                disabled={locked || missing} onClick={() => removeFromSequence(idx)}
                 title="remove from sequence"
               >
                 x
@@ -2228,12 +2269,15 @@ function SequenceTab({ prof, slug, project, refresh, busy }: {
               <div style={{ flex: 1 }}>
                 <div className="row" style={{ marginBottom: 4 }}>
                   <b>{clip.id}</b>
+                {clip.context?.shot_name && (
+                  <span>{[sourceScenes.get(clip.source_images[0]), clip.context.shot_name].filter(Boolean).join(" · ")}</span>
+                )}
                   <span className="pill">{clip.model}</span>
                   {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{clip.duration_s.toFixed(1)}s</span>}
                   {clip.kept && <span className="pill gold">kept</span>}
                 </div>
               </div>
-              <button className="ghost" onClick={() => addToSequence(clip.id)}>
+              <button className="ghost" disabled={locked || missing} onClick={() => addToSequence(clip.id)}>
                 + add
               </button>
             </div>

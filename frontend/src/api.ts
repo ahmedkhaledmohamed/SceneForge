@@ -297,11 +297,11 @@ export const api = {
   getSequence: (prof: string, slug: string) =>
     request<{ sequence: { id: string; file: string; model: string; duration_s: number | null; kept: boolean; status: string }[]; total_duration: number }>(
       `${p(prof, slug)}/sequence`),
-  setSequence: (prof: string, slug: string, clipIds: string[]) =>
+  setSequence: (prof: string, slug: string, clipIds: string[], previous?: string[]) =>
     request(`${p(prof, slug)}/sequence`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clip_ids: clipIds }),
+      body: JSON.stringify({ clip_ids: clipIds, previous }),
     }),
   renderSequence: (prof: string, slug: string) =>
     request(`${p(prof, slug)}/sequence/render`, { method: "POST" }),

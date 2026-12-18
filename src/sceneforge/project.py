@@ -305,7 +305,11 @@ class Project:
     def clip_targets(self, named: bool) -> list[dict]:
         # Pending and failed clips have their own generation and recovery controls.
         used = {source for clip in self.clips for source in clip.source_images}
+        return [target for target in self.selected_sources(named) if target["file"] not in used]
+
+    def selected_sources(self, named: bool) -> list[dict]:
         targets = []
+        used = set()
         for scene in self.scenes:
             ids = [shot.id for shot in scene.shots] if named else [scene.active_shot]
             for key in ids:
