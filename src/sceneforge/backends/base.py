@@ -12,15 +12,15 @@ class SubmissionRejected(RuntimeError):
     """The provider declined the initial request before starting a generation."""
 
 
-on_submission: ContextVar[Callable[[str, str], None] | None] = ContextVar(
+on_submission: ContextVar[Callable[[str, str, dict | None], None] | None] = ContextVar(
     "on_submission", default=None
 )
 
 
-def submitted(provider: str, job_id: str) -> None:
+def submitted(provider: str, job_id: str, model: dict | None = None) -> None:
     callback = on_submission.get()
     if callback is not None:
-        callback(provider, job_id)
+        callback(provider, job_id, model)
 
 
 @dataclass

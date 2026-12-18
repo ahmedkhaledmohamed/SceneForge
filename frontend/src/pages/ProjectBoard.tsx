@@ -920,7 +920,7 @@ export default function ProjectBoard() {
         </div>
         <p className="muted">
           {dp.concept} · <span className="mono">{dp.style.anchor}</span>
-          · <span className="mono">${dp.spent_usd.toFixed(2)} GPU spend</span>
+          · <span className="mono">${dp.spent_usd.toFixed(2)} estimated cost</span>
         </p>
 
         <div className="row">
@@ -1025,8 +1025,9 @@ export default function ProjectBoard() {
         </div>
       </div>
       <p className="muted">
-        {proj.concept} · <span className="mono">{proj.style.anchor}</span>
-        {" · "}<span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(2)} spent{proj.budget_usd > 0 ? ` / $${proj.budget_usd.toFixed(0)} budget` : ""}</span>
+        {proj.concept && <>{proj.concept} · </>}
+        {proj.style.anchor && <span className="mono">{proj.style.anchor} · </span>}
+        <span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(2)} estimated{proj.budget_usd > 0 ? ` / $${proj.budget_usd.toFixed(2)} budget` : ""}</span>
         {consistencyScore && (() => {
           const s = consistencyScore.score;
           const color = s > 0.8 ? "var(--green, #4a4)" : s > 0.6 ? "var(--gold, #daa520)" : "var(--danger, #c44)";
@@ -1809,8 +1810,13 @@ export default function ProjectBoard() {
         fontSize: "0.76rem",
       }}>
         <span className="mono" style={{ color: "var(--gold)" }}>
-          ${proj.spent_usd.toFixed(2)} spent
+          ${proj.spent_usd.toFixed(2)} estimated
         </span>
+        {!!proj.prior_cost_usd && (
+          <span className="mono muted">
+            Includes ${proj.prior_cost_usd.toFixed(2)} from reset or removed work
+          </span>
+        )}
         {proj.budget_usd > 0 && (
           <span className="mono muted">
             ${(proj.budget_usd - proj.spent_usd).toFixed(2)} remaining

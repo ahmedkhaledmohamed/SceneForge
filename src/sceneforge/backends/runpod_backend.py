@@ -101,7 +101,7 @@ class RunPodVideoBackend(_RunPodMixin, VideoBackend):
         if image is not None:
             payload["image_b64"] = image_b64(image)
         job_id = self.client.run(payload)
-        submitted("RunPod", job_id)
+        submitted("RunPod", job_id, self.model)
         data = _await_job(
             self.client, job_id,
             poll_interval=self._poll_interval(),

@@ -36,7 +36,7 @@ class TogetherVideoBackend(VideoBackend):
 
         job = client.videos.create(**kwargs)
         job_id = job.id
-        submitted("Together", job_id)
+        submitted("Together", job_id, self.model)
 
         deadline = time.monotonic() + timeout_s
         while True:

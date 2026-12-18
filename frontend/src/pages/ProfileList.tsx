@@ -67,7 +67,7 @@ export default function ProfileList() {
           </div>
           <div className="card" style={{ padding: 14, textAlign: "center", marginBottom: 0 }}>
             <div className="mono" style={{ fontSize: "1.3rem", color: "var(--gold)" }}>${dash.total_spend_usd.toFixed(2)}</div>
-            <div className="muted" style={{ fontSize: "0.72rem" }}>Total spend</div>
+            <div className="muted" style={{ fontSize: "0.72rem" }}>Estimated cost</div>
           </div>
         </div>
       )}
