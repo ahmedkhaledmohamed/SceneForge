@@ -65,7 +65,7 @@ def enhance_prompt(project: Project, scene: Scene, profile=None) -> str:
     )
 
     text = generate_text(
-        profile=profile,
+        profile=profile, project=project,
         messages=[
             {"role": "system", "content": ENHANCE_SYSTEM},
             {"role": "user", "content": user_prompt},
@@ -189,7 +189,7 @@ def generate_caption(
     platform: str = "instagram",
     tone: str = "playful",
     model: str | None = None,
-    profile=None,
+    profile=None, project=None,
 ) -> dict:
     """Call the LLM to produce a social-media caption with hashtags."""
 
@@ -227,7 +227,7 @@ def generate_caption(
         {"role": "user", "content": user_prompt},
     ]
 
-    return generate_structured_text(messages, _parse_caption, profile=profile, model=model)
+    return generate_structured_text(messages, _parse_caption, profile=profile, model=model, project=project)
 
 
 def _parse_caption(raw: str) -> dict:
@@ -282,7 +282,7 @@ def generate_shot_list(
     character_desc: str = "",
     num_scenes: int = 8,
     model: str | None = None,
-    profile=None,
+    profile=None, project=None,
 ) -> list[dict]:
     """Call the LLM to produce a structured shot list from a concept."""
 
@@ -299,7 +299,7 @@ def generate_shot_list(
         {"role": "user", "content": user_prompt},
     ]
 
-    return generate_structured_text(messages, _parse_shot_list, profile=profile, model=model)
+    return generate_structured_text(messages, _parse_shot_list, profile=profile, model=model, project=project)
 
 
 def _parse_shot_list(raw: str) -> list[dict]:
@@ -342,17 +342,18 @@ def _parse_shot_list(raw: str) -> list[dict]:
     return result
 
 
-def suggest_sequence_edit(profile, instruction, timeline):
+def suggest_sequence_edit(profile, instruction, timeline, project=None):
     """Propose a cut using only numbered positions and numeric edit metadata."""
     import json
 
     system = """Plan changes to a video timeline. Output exactly one JSON object.
-"edits" contains ONLY the positions whose trim or volume changes. Use the 1-based
+"edits" contains ONLY the input positions affected by the instruction. Use the 1-based
 input position (never source number), even when moving that item. Set only changed
 fields. Volume is integer percent 0 to 100. Trim is [start,end] in absolute source
 seconds within duration (minimum 0.1 seconds), or null to restore the full clip.
-To move an item, add "move_to" with its desired 1-based destination. To remove an item,
-set "remove":true. To repeat one immediately after itself, set "repeat":true.
+To move an item, set "move_to" to its 1-based position in the FINAL timeline,
+after all moves, removals and repetitions. Destinations must be unique.
+To remove an item, set "remove":true. To repeat one immediately after itself, set "repeat":true.
 Use ONE object per affected input item. Combine changes to the same item.
 Example: mute the second item -> {"edits":[{"position":2,"volume":0}]}.
 Example: keep the last second of a 4s first item -> {"edits":[{"position":1,"trim":[3,4]}]}.
@@ -363,7 +364,8 @@ You cannot see footage, generate new media or perform actions outside the timeli
     item = {
         "type": "object", "additionalProperties": False, "required": ["position"],
         "properties": {
-            "position": position, "move_to": position,
+            "position": position,
+            "move_to": {"type": "integer", "minimum": 1, "maximum": 2 * len(timeline["items"])},
             "remove": {"type": "boolean"}, "repeat": {"type": "boolean"},
             "volume": {"type": "integer", "minimum": 0, "maximum": 100},
             "trim": {"anyOf": [{"type": "null"}, {"type": "array", "minItems": 2,
@@ -375,19 +377,21 @@ You cannot see footage, generate new media or perform actions outside the timeli
     raw = generate_text([
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps({"instruction": instruction, **timeline})},
-    ], profile=profile, structured=schema, max_tokens=4096)
+    ], profile=profile, project=project, structured=schema, max_tokens=4096)
     try:
         result = json.loads(raw)
         if not isinstance(result, dict) or set(result) != {"edits"} or not isinstance(result["edits"], list):
             raise ValueError
         count = len(timeline["items"])
-        order = list(range(1, count + 1))
         changes = {}
+        removed = set()
+        repeated = set()
+        destinations = {}
         for edit in result["edits"]:
             if not isinstance(edit, dict) or type(edit.get("position")) is not int:
                 raise ValueError
             pos = edit["position"]
-            if pos in changes or pos not in order:
+            if pos in changes or not 1 <= pos <= count:
                 raise ValueError
             remove = edit.pop("remove", False)
             repeat = edit.pop("repeat", False)
@@ -397,16 +401,35 @@ You cannot see footage, generate new media or perform actions outside the timeli
             if remove:
                 if repeat or dest is not None or len(edit) != 1:
                     raise ValueError
-                order.remove(pos)
-                continue
-            if dest is not None:
-                if type(dest) is not int or not 1 <= dest <= len(order):
-                    raise ValueError
-                order.remove(pos)
-                order.insert(dest - 1, pos)
+                removed.add(pos)
             if repeat:
-                order.insert(order.index(pos) + 1, pos)
+                repeated.add(pos)
+            if dest is not None:
+                if type(dest) is not int:
+                    raise ValueError
+                destinations[pos] = dest
             changes[pos] = edit
+
+        # Reserve final positions first so one move cannot shift another.
+        length = count - len(removed) + len(repeated)
+        order = [0] * length
+
+        def place(pos, start):
+            # A repeated item occupies two adjacent slots, starting at its destination.
+            stop = start + (2 if pos in repeated else 1)
+            if start < 0 or stop > length or any(order[start:stop]):
+                raise ValueError
+            order[start:stop] = [pos] * (stop - start)
+
+        for pos, dest in destinations.items():
+            place(pos, dest - 1)
+        free = 0
+        for pos in range(1, count + 1):
+            if pos in removed or pos in destinations:
+                continue
+            while free < length and order[free]:
+                free += 1
+            place(pos, free)
         return [changes.get(i, {"position": i}) for i in order]
     except (ValueError, RecursionError) as exc:
         raise ValueError("The model returned an unreadable edit. Try a simpler instruction.") from exc

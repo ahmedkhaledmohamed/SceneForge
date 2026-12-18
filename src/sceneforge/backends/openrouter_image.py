@@ -35,6 +35,8 @@ class OpenRouterImageBackend(ImageBackend):
                 {"type": "image_url", "image_url": {"url": image_data_uri(path)}} for path in refs
             ]
         headers = {"Authorization": f"Bearer {openrouter_api_key()}"}
+        from ..pricing import verify_media
+        verify_media(self.model)
         settle = submitted("OpenRouter", None, self.model)
         try:
             with httpx.stream("POST", "https://openrouter.ai/api/v1/images", headers=headers,

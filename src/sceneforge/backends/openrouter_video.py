@@ -10,6 +10,8 @@ import httpx
 from ..config import VIDEO_POLL_INTERVAL_S
 from ..util import ffprobe_duration, image_data_uri
 from .base import submitted, ClipResult, VideoBackend
+from .openrouter_image import usage_metadata
+from .status import normalize_status
 
 VIDEOS = "https://openrouter.ai/api/v1/videos"
 
@@ -51,8 +53,25 @@ class OpenRouterVideoBackend(VideoBackend):
             else:
                 body["frame_images"] = [{**source, "frame_type": "first_frame"}]
 
-        response = httpx.post(VIDEOS, json=body, headers=_headers(api_key), timeout=30)
-        resp = response.raise_for_status().json()
+        # A lost POST response can still mean a billable generation.
+        from ..pricing import verify_media
+        verify_media(self.model)
+        settle = submitted("OpenRouter", None, self.model)
+        try:
+            # The first response carries the only recovery ID. Allow a slow
+            # acknowledgement without retrying a potentially billable POST.
+            response = httpx.post(
+                VIDEOS, json=body, headers=_headers(api_key), timeout=httpx.Timeout(30, read=300),
+            )
+            resp = response.raise_for_status().json()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            if settle:
+                settle(None)
+            raise
+        except httpx.HTTPStatusError as exc:
+            if settle and exc.response.status_code in (400, 401, 402, 403, 404, 413, 422, 429):
+                settle(None)
+            raise
         job_id = resp.get("id") or resp.get("job_id")
         if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", job_id):
             raise RuntimeError("OpenRouter did not return a supported video job ID")
@@ -62,10 +81,15 @@ class OpenRouterVideoBackend(VideoBackend):
         while True:
             status_resp = video_status(job_id, api_key)
             status = status_resp.get("status", "")
-            if status in ("completed", "succeeded", "success"):
+            state = normalize_status(status)
+            if state in ("failed", "completed"):
+                # The charge survives a failed download, invalid file or interrupted save.
+                metadata = usage_metadata(status_resp)
+                if settle and "cost_usd" in metadata:
+                    settle(metadata["cost_usd"])
+                if state == "failed":
+                    raise RuntimeError(f"Video job {job_id} ended with status {status}")
                 break
-            if status in ("failed", "error", "cancelled"):
-                raise RuntimeError(f"Video job {job_id} ended with status {status}")
             if time.monotonic() > deadline:
                 raise TimeoutError(f"Video job {job_id} still '{status}' after {timeout_s}s")
             time.sleep(max(VIDEO_POLL_INTERVAL_S, 15))
@@ -83,9 +107,8 @@ class OpenRouterVideoBackend(VideoBackend):
                 raise ValueError("Invalid OpenRouter video")
             pending.replace(out_path)
 
-        from .openrouter_image import usage_metadata
         return ClipResult(
-            meta=usage_metadata(status_resp),
+            meta=metadata,
             path=out_path,
             prompt=prompt,
             model=self.model.get("key", self.model["id"]),

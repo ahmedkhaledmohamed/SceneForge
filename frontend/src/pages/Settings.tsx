@@ -3,8 +3,33 @@ import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthProvider";
-import { useIsDemo } from "../DemoContext";
 import { toastError, toastOk } from "../components/toast";
+
+function TextCost({ prof, provider, model }: { prof: string; provider: string; model: string }) {
+  const [input, setInput] = useState("1000");
+  const [output, setOutput] = useState("500");
+  const rates = useQuery({
+    queryKey: ["text-rates", prof, provider, model],
+    queryFn: () => api.textRates(prof, provider, model),
+    staleTime: 60_000, refetchInterval: 300_000, retry: false,
+  });
+  if (rates.isError) return <p role="alert">No current price. Text requests will wait for verified rates.</p>;
+  const r = rates.data;
+  if (!r) return <p>Checking token prices…</p>;
+  const price = (a: number, b: number) =>
+    (Math.max(0, Number(input)) * a + Math.max(0, Number(output)) * b).toFixed(6);
+  const low = price(r.low_input, r.low_output);
+  const high = price(r.input, r.output);
+  return <div style={{ marginBottom: 16 }}>
+    <div className="row" style={{ flexWrap: "wrap" }}>
+      <label>Input tokens<input type="number" min="0" value={input} onChange={e => setInput(e.target.value)} /></label>
+      <label>Output tokens<input type="number" min="0" value={output} onChange={e => setOutput(e.target.value)} /></label>
+    </div>
+    <b>Estimated per request ${low}{low !== high && ` – $${high}`}</b>
+    <p className="muted">Example only. Rates checked {new Date(r.priced_at * 1000).toLocaleTimeString()}.
+      Actual cost depends on the route and tokens used.</p>
+  </div>;
+}
 
 export default function Settings() {
   const { prof = "" } = useParams();
@@ -12,7 +37,6 @@ export default function Settings() {
 }
 
 function ProfileSettings({ prof }: { prof: string }) {
-  const isDemo = useIsDemo();
   const personal = prof.startsWith("_personal-");
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -21,18 +45,18 @@ function ProfileSettings({ prof }: { prof: string }) {
   const { data: profile, error: profileError } = useQuery({
     queryKey: ["profile", prof],
     queryFn: () => api.profile(prof),
-    enabled: !isDemo,
   });
 
   const { data: settings, error: settingsError } = useQuery({
     queryKey: ["settings", prof],
     queryFn: () => api.getSettings(prof),
-    enabled: !isDemo && !!profile?.owned,
+    enabled: !!profile?.owned,
     retry: false,
   });
 
   type TextSettings = { text_provider: string; text_model: string };
   const [text, setTextDraft] = useState<TextSettings>();
+  const [budget, setBudget] = useState<string>();
   const [revision, setRevision] = useState<string>();
   // Null means explicit removal. Clearing the input leaves a saved key alone.
   const [draft, setDraft] = useState<Record<string, string | null>>({});
@@ -48,7 +72,7 @@ function ProfileSettings({ prof }: { prof: string }) {
   const { data: balance } = useQuery({
     queryKey: ["balance", prof],
     queryFn: () => api.getBalance(prof),
-    enabled: !isDemo && !!settings,
+    enabled: !!settings,
     retry: false,
     staleTime: 60000,
   });
@@ -66,7 +90,7 @@ function ProfileSettings({ prof }: { prof: string }) {
         if (value === null || value.trim()) keys[key] = value ?? "";
       }
       if (revision === undefined) throw new Error("Reload provider settings.");
-      return api.patchSettings(prof, revision, keys, text);
+      return api.patchSettings(prof, revision, keys, text, budget === undefined ? undefined : Number(budget));
     },
     onSuccess: async () => {
       setDraft({});
@@ -75,20 +99,11 @@ function ProfileSettings({ prof }: { prof: string }) {
         client.invalidateQueries({ queryKey: [key, prof] })
       ));
       setTextDraft(undefined);
+      setBudget(undefined);
       toastOk("Provider settings saved");
     },
     onError: (e) => toastError(String(e)),
   });
-
-  if (isDemo) {
-    return (
-      <>
-        <p><Link to={personal ? "/app" : `/${prof}`}>← {personal ? "Projects" : prof}</Link></p>
-        <h1>Settings <span className="pill gold">demo</span></h1>
-        <p className="muted">Settings are not available in demo mode.</p>
-      </>
-    );
-  }
 
   if (profile?.owned === false) {
     return (
@@ -116,6 +131,8 @@ function ProfileSettings({ prof }: { prof: string }) {
   const provider = text?.text_provider ?? settings.text_provider;
   const model = text?.text_model ?? settings.text_model;
   const router = provider === "openrouter";
+  const presets = Object.entries(settings.openrouter_text_models ?? {});
+  const preset = router && presets.some(([id]) => id === model);
   const local = provider === "ollama";
   const unavailable = local && (!settings.ollama_model || model !== settings.ollama_model);
   const activeKey = router ? "openrouter" : "together";
@@ -215,17 +232,39 @@ function ProfileSettings({ prof }: { prof: string }) {
               <option value="ollama" disabled={!settings.ollama_model}>Ollama on the Studio server</option>
             )}
           </select>
-          <label htmlFor="textModel">Text model ID</label>
-          <input id="textModel" readOnly={local} value={model} maxLength={200} disabled={saveKeys.isPending}
-            placeholder={router ? "publisher/model" : settings.default_text_model}
-            onChange={event => setText({ text_provider: provider, text_model: event.target.value })} />
+          {router && presets.length > 0 && <>
+            <label htmlFor="textPreset">Planning and editing model</label>
+            <select id="textPreset" disabled={saveKeys.isPending} value={preset ? model : ""}
+              onChange={event => setText({ text_provider: provider, text_model: event.target.value })}>
+              {presets.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              <option value="">Custom model ID</option>
+            </select>
+          </>}
+          {!preset && <>
+            <label htmlFor="textModel">Text model ID</label>
+            <input id="textModel" readOnly={local} value={model} maxLength={200} disabled={saveKeys.isPending}
+              placeholder={router ? "publisher/model" : settings.default_text_model}
+              onChange={event => setText({ text_provider: provider, text_model: event.target.value })} />
+          </>}
           <p className="muted" style={{ overflowWrap: "anywhere" }}>
             {local ? "Ollama runs on the machine hosting Studio. Text generation uses no provider key. Media generation may still send prompts to paid services." :
-              router ? "Enter the OpenRouter model ID, including its publisher." :
+              preset ? `OpenRouter will use ${model}. Availability and pricing depend on your account.` :
+              router ? "Choose a model or enter its OpenRouter ID, including the publisher." :
               `Leave blank to use ${settings.default_text_model}.`}
             {!local && !hasKey && " Add the corresponding API key below before generating text."}
           </p>
           {unavailable && <p role="alert">The previous local model is unavailable. Choose a provider again.</p>}
+          {!local && (preset || (!text && model) || (!router && !model)) &&
+            <TextCost prof={prof} provider={provider} model={model || settings.default_text_model} />}
+          <h2>Shared budget</h2>
+          <label htmlFor="sharedBudget">Across all projects (USD, 0 = unlimited)</label>
+          <input id="sharedBudget" type="number" min="0" step="0.01" disabled={saveKeys.isPending}
+            value={budget ?? settings.budget_usd ?? 0} onChange={event => {
+              setRevision(revision ?? settings.revision);
+              setBudget(event.target.value);
+            }} />
+          <p className="muted">${(settings.shared_spent_usd ?? 0).toFixed(4)} used or reserved.
+            Project limits still apply. This does not change your provider account.</p>
           <h2>API keys</h2>
           <p className="muted">{personal ? "These keys apply to your standalone projects." : "These keys apply to projects in this profile."} Studio only uses the keys you save here.</p>
 
@@ -261,7 +300,8 @@ function ProfileSettings({ prof }: { prof: string }) {
           </p>}
           <div className="row" style={{ marginTop: 14 }}>
             <button onClick={() => saveKeys.mutate()}
-                    disabled={saveKeys.isPending || (!text && !editedKeys) || (router && !model.trim())}>
+                    disabled={saveKeys.isPending || (!text && !editedKeys && budget === undefined) ||
+                      (budget !== undefined && (!budget || !Number.isFinite(Number(budget)) || Number(budget) < 0)) || (router && !model.trim())}>
               {saveKeys.isPending ? "Saving…" : "Save provider settings"}
             </button>
           </div>

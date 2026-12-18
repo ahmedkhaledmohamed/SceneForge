@@ -129,6 +129,9 @@ class Profile:
     schema_version: int = PROFILE_SCHEMA_VERSION
     root: Path = field(default=Path("."), compare=False)
     direction: Direction = field(default_factory=Direction)
+    next_character_number: int = 1
+    budget_usd: float = 0.0
+    deleted_spend_usd: float = 0.0
 
     @property
     def has_password(self) -> bool:
@@ -164,8 +167,12 @@ class Profile:
 
     def add_character(self, name: str, description: str = "",
                       main: bool = False) -> Character:
-        character = Character(id=f"pchar-{len(self.characters) + 1}",
-                              name=name, description=description, main=main)
+        number = self.next_character_number
+        used = {item.id for item in self.characters}
+        while f"pchar-{number}" in used or (self.root / "refs" / "characters" / f"pchar-{number}").exists():
+            number += 1
+        self.next_character_number = number + 1
+        character = Character(id=f"pchar-{number}", name=name, description=description, main=main)
         if main:
             for other in self.characters:
                 other.main = False
@@ -236,8 +243,14 @@ class Profile:
     @classmethod
     def load(cls, root: Path) -> "Profile":
         data = read_profile(root)
+        # Older profiles allocated IDs by list length and can have gaps.
+        numbers = [item["id"].removeprefix("pchar-") for item in data.get("characters", [])]
+        next_number = max((int(n) for n in numbers if n.isdecimal()), default=0) + 1
         return cls(
+            next_character_number=max(next_number, data.get("next_character_number", 1)),
             name=data["name"],
+            budget_usd=data.get("budget_usd", 0.0),
+            deleted_spend_usd=data.get("deleted_spend_usd", 0.0),
             direction=Direction(**data.get("direction", {})),
             style=ProfileStyle(**data.get("style", {})),
             defaults=ProfileDefaults(**data.get("defaults", {})),

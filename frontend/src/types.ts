@@ -169,6 +169,8 @@ export interface Project {
     video_model: string;
     image_options: number;
     aspect: string;
+    width: number;
+    height: number;
     auto_enhance?: boolean;
     clip_speed?: number;
     crossfade?: number;
@@ -192,6 +194,10 @@ export interface Project {
   spent_usd: number;
   prior_cost_usd?: number;
   unresolved_usd?: number;
+  pending_text?: { model: string; attempt: string; usd: number; created_at: string }[];
+  confirmed_usd?: number;
+  profile_budget_usd?: number;
+  profile_spent_usd?: number;
   notes: string;
   budget_usd: number;
   profile_characters: Character[];
@@ -278,6 +284,9 @@ export interface Job {
 }
 
 export interface ModelInfo {
+  priced_at?: number;
+  price_unavailable?: boolean;
+  variable?: boolean;
   default_seconds?: number;
   backend?: string;
   estimates: Record<number, number>;
@@ -341,6 +350,7 @@ export interface QuickImage {
 }
 
 export interface QuickClip {
+  camera?: string | null;
   id: string;
   file: string;
   prompt: string;
@@ -368,7 +378,9 @@ export interface DashboardData {
 
 export interface HistoryRow {
   type: "image" | "clip";
-  scene_id: string;
+  scene_id: string | null;
+  clip_id?: string;
+  source_image?: string;
   file: string;
   prompt: string;
   model: string;

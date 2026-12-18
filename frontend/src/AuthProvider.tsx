@@ -37,6 +37,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   const [user, setUser] = useState<AuthUser | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>({});
   const [loading, setLoading] = useState(true);
+  const [sessionError, setSessionError] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -52,20 +53,42 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       return;
     }
 
+    const controller = new AbortController();
+    let active = true;
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
     fetch(`${API_BASE}/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
     })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.user) {
+      .then(async response => {
+        if (response.status === 401) return { user: null };
+        if (!response.ok) throw new Error("Session check failed");
+        return response.json();
+      })
+      .then(data => {
+        if (!active) return;
+        if (data?.user === null) {
+          setAuthToken(null);
+        } else if (typeof data?.user?.id === "string" && data.user.id) {
           setUser(data.user);
           setPreferences(data.preferences ?? {});
         } else {
-          setAuthToken(null);
+          setSessionError(true);
         }
       })
-      .catch(() => setAuthToken(null))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (active) setSessionError(true);
+      })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
   }, []);
 
   const logout = async () => {
@@ -100,6 +123,19 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       }
     } catch { /* silent */ }
   };
+
+  if (sessionError) {
+    return (
+      <main className="shell">
+        <h1>We couldn’t verify your session</h1>
+        <p role="alert">Check your connection and try again to open Studio.</p>
+        <div className="row">
+          <button onClick={() => window.location.reload()}>Try again</button>
+          <button className="ghost" onClick={logout}>Sign out</button>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <AuthContext.Provider value={{ user, preferences, loading, logout, updatePreferences }}>

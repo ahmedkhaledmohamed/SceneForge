@@ -177,7 +177,7 @@ def create_project(client, prof=PROF, name="Looks"):
     return r.json()["slug"]
 
 
-def test_generate_caption_endpoint(tmp_path):
+def test_generate_caption_endpoint(tmp_path, text_prices):
     client = make_client(tmp_path)
     prof = create_profile(client)
     slug = create_project(client, prof)
@@ -201,7 +201,7 @@ def test_generate_caption_endpoint(tmp_path):
         assert isinstance(data["hashtags"], list)
 
 
-def test_generate_caption_stores_in_project(tmp_path):
+def test_generate_caption_stores_in_project(tmp_path, text_prices):
     client = make_client(tmp_path)
     prof = create_profile(client)
     slug = create_project(client, prof)
@@ -227,7 +227,7 @@ def test_generate_caption_stores_in_project(tmp_path):
         assert captions["instagram"]["caption"].startswith("Golden hour")
 
 
-def test_generate_caption_includes_product_refs(tmp_path):
+def test_generate_caption_includes_product_refs(tmp_path, text_prices):
     """Captions include product refs from scene refs with URLs."""
     client = make_client(tmp_path)
     prof = create_profile(client)
@@ -276,7 +276,7 @@ def test_get_captions_empty(tmp_path):
     assert r.json() == {}
 
 
-def test_delete_caption(tmp_path):
+def test_delete_caption(tmp_path, text_prices):
     client = make_client(tmp_path)
     prof = create_profile(client)
     slug = create_project(client, prof)

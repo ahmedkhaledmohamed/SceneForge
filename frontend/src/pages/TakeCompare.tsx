@@ -4,37 +4,40 @@ import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import type { Project, Scene } from "../types";
 import { api, media } from "../api";
-import { DEMO_PROJECT } from "../demo";
-import { useIsDemo } from "../DemoContext";
 import JobBanner from "../components/JobBanner";
 import { toastError, toastOk } from "../components/toast";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
 
 export default function TakeCompare() {
   const { prof = "", slug = "", sid = "" } = useParams();
-  const isDemo = useIsDemo();
-  const { data: project, isLoading, error } = useProject(prof, slug);
-  const proj = isDemo ? DEMO_PROJECT : project;
+  const { data: proj, isLoading, error } = useProject(prof, slug);
   const scene = proj?.scenes.find(s => s.id === sid);
-  if (!isDemo && isLoading) return <p className="muted">Loading…</p>;
+  if (isLoading) return <p className="muted">Loading…</p>;
   if (!proj || !scene) return <p role="alert">{error?.message ?? "Scene unavailable."}</p>;
-  return <TakeList key={`${prof}/${slug}/${sid}`} {...{ prof, slug, sid, proj, scene, isDemo }} />;
+  return <TakeList key={`${prof}/${slug}/${sid}/${scene.active_shot ?? ""}`} {...{ prof, slug, sid, proj, scene }} />;
 }
 
-function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
-  prof: string; slug: string; sid: string; proj: Project; scene: Scene; isDemo: boolean;
+function TakeList({ prof, slug, sid, proj, scene }: {
+  prof: string; slug: string; sid: string; proj: Project; scene: Scene;
 }) {
   const refresh = useInvalidateProject(prof, slug);
   const { data: models } = useModels();
   const [model, setModel] = useState<string | null>(null);
-  const [count, setCount] = useState(3);
-  const [imageIndex, setImageIndex] = useState<number | null>(null);
+  const [requestedCount, setCount] = useState(3);
+  const [imageFile, setImageFile] = useState<string | null>(null);
   const [motion, setMotion] = useState("");
   const clipImportRef = useRef<HTMLInputElement>(null);
 
   const videoModel = model ?? proj.settings.video_model;
   const price = models?.[videoModel]?.estimates[models[videoModel].default_seconds ?? 5] ?? 0;
-  const sourceIndex = imageIndex ?? scene.selected_image ?? 0;
+  const local = videoModel === "local-camera";
+  const count = local ? 1 : requestedCount;
+  const active = scene.shots?.find(shot => shot.id === scene.active_shot);
+  const sourceIndex = imageFile !== null
+    ? scene.images.findIndex(img => img.file === imageFile)
+    : scene.selected_image ?? scene.images.findIndex(img =>
+        (img.meta.context?.shot_id ?? null) === (scene.active_shot ?? null));
+  const source = scene.images[sourceIndex];
 
   const generate = useMutation({
     mutationFn: () =>
@@ -42,6 +45,7 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
         count,
         model: videoModel,
         image_index: sourceIndex,
+        source_file: source.file,
         prompt_override: motion || undefined,
       }),
     onSuccess: refresh,
@@ -72,14 +76,14 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
     onSuccess: async () => { await refresh(); toastOk("Take added to the sequence"); },
     onError: error => { toastError(error.message); refresh(); },
   });
-  const busy = isDemo || proj.job?.status === "running" || generate.isPending ||
+  const busy = proj.job?.status === "running" || generate.isPending ||
     keep.isPending || importClip.isPending || append.isPending;
-  const board = `${isDemo ? "/demo" : ""}/${prof}/p/${slug}`;
+  const board = `/${prof}/p/${slug}`;
   return (
     <>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <Link to={board}>← {proj.name}</Link>
-        {!isDemo && <Link to={board + "?tab=sequence"}>Open sequence ({proj.sequence.length})</Link>}
+        <Link to={board + "?tab=sequence"}>Open sequence ({proj.sequence.length})</Link>
       </div>
       <h1>{sid} takes</h1>
       <p className="muted">{scene.description}{scene.pose ? ` — ${scene.pose}` : ""}</p>
@@ -91,8 +95,16 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
             <div
               key={i}
               className={`thumb${sourceIndex === i ? " selected" : ""}`}
-              onClick={() => setImageIndex(i)}
+              onClick={() => setImageFile(img.file)}
               role="button"
+              tabIndex={0}
+              aria-pressed={sourceIndex === i}
+              onKeyDown={event => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setImageFile(img.file);
+                }
+              }}
               title="animate this image"
             >
               <img src={media(prof, slug, img.file)} alt={`option ${i + 1}`} />
@@ -100,10 +112,15 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
             </div>
           ))}
         </div>
+        <p className="muted" aria-live="polite">
+          {source ? `Source: ${source.meta.context?.shot_name ?? "Scene"} · image ${sourceIndex + 1}`
+            : active ? `Choose an image. No source is selected for ${active.name}.` : "Choose a source image."}
+        </p>
+        {local && <p className="muted">Render one camera move over the still. Change the motion direction to compare another move.</p>}
         <div className="row">
           <ModelPills kind="video" value={videoModel} onChange={setModel} />
           <input
-            type="number" min={1} max={6} value={count}
+            aria-label="Number of takes" disabled={local} type="number" min={1} max={6} value={count}
             onChange={(e) => setCount(Number(e.target.value))}
             style={{ width: 60 }}
           />
@@ -113,8 +130,8 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
             onChange={(e) => setMotion(e.target.value)}
             style={{ flex: 1, minWidth: 220 }}
           />
-          <button onClick={() => generate.mutate()} disabled={busy || !scene.images[sourceIndex] || !models?.[videoModel] || !Number.isInteger(count) || count < 1 || count > 6}>
-            generate {count} takes (~${(count * price).toFixed(2)})
+          <button onClick={() => generate.mutate()} disabled={busy || !source || !models?.[videoModel] || !Number.isInteger(count) || count < 1 || count > 6}>
+            generate {count} {count === 1 ? "take" : "takes"} (~${(count * price).toFixed(2)})
           </button>
           <input
             ref={clipImportRef}
@@ -161,7 +178,7 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
             )}
             <div className="row" style={{ justifyContent: "space-between", marginTop: 4 }}>
               <span className="mono muted" style={{ fontSize: "0.68rem" }}>
-                take {clip.take ?? index + 1} · {clip.model}
+                take {clip.take ?? index + 1} · {clip.model}{typeof clip.meta.camera === "string" && " · " + clip.meta.camera}
                 {clip.meta.context?.shot_name && ` · ${clip.meta.context.shot_name}`}
                 {typeof clip.meta?.cost_usd === "number" && ` · $${(clip.meta.cost_usd as number).toFixed(2)}`}
               </span>
@@ -176,7 +193,7 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
                 </button>
               )}
             </div>
-            {!isDemo && clip.status === "completed" && (
+            {clip.status === "completed" && (
               <button disabled={busy || inSequence} style={{ marginTop: 8 }}
                 onClick={() => append.mutate(index)}>
                 {inSequence ? "In sequence" : append.isPending && append.variables === index

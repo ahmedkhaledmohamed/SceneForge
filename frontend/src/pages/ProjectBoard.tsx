@@ -9,11 +9,9 @@ import Lightbox from "../components/Lightbox";
 import MaskEditor from "../components/MaskEditor";
 import { SkeletonProjectBoard } from "../components/Skeleton";
 import { toastError, toastOk } from "../components/toast";
-import { DEMO_PROJECT } from "../demo";
-import { useIsDemo } from "../DemoContext";
 import { ModelPills, CostBadge } from "../components/ModelPills";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
-import type { CaptionResult, Character, ClipTarget, Project, ProjectClip, SavedPrompt, Scene, ShotListItem } from "../types";
+import type { CaptionResult, Character, ClipTarget, PlatformSpec, Project, ProjectClip, SavedPrompt, Scene, ShotListItem } from "../types";
 
 type ImageTarget = [scene: string, shot: string | null, count: number];
 
@@ -46,13 +44,15 @@ function missingImages(project: Project, named: boolean): ImageTarget[] {
 function CharacterPicker({ characters, value, onChange }: {
   characters: Character[]; value: string; onChange: (v: string) => void;
 }) {
-  if (characters.length === 0) return null;
+  if (!characters.length && !value) return null;
   return (
-    <select value={value} onChange={(e) => onChange(e.target.value)}>
+    <select style={{ maxWidth: "100%" }} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">no character</option>
+      {value && !characters.some(c => c.id === value) && <option disabled value={value}>Missing character ({value})</option>}
       {characters.map((c) => (
         <option key={c.id} value={c.id}>
-          {c.name} ({c.id}, {c.reference_images.length} refs){c.main ? " ★" : ""}
+          {c.name} · {c.id.startsWith("pchar-") ? "Profile" : "Project"} · {c.reference_images.length} {c.reference_images.length === 1 ? "ref" : "refs"}{c.main ? " ★" : ""}
+          {characters.some(other => other.id !== c.id && other.name === c.name) && ` (${c.id})`}
         </option>
       ))}
     </select>
@@ -153,7 +153,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
       <label>Image options per scene</label>
       <input type="number" min={1} max={6} value={options}
              onChange={(e) => setOptions(Number(e.target.value))} style={{ width: 60 }} />
-      <label htmlFor="media-budget">Media budget (USD, 0 = unlimited)</label>
+      <label htmlFor="media-budget">Project budget for text and media (USD, 0 = unlimited)</label>
       <input id="media-budget" type="number" min={0} step="any" value={budget}
              onChange={e => setBudget(e.target.value)} style={{ width: 100 }} />
       {!validBudget && <span role="alert">Enter zero or a positive amount.</span>}
@@ -175,11 +175,18 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
   );
 }
 
+function sceneFields({ description, pose, style_override, direction, active_shot }: Scene) {
+  return { description, pose, style_override, direction, active_shot };
+}
+
 function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   prof: string; slug: string; scene: Scene; project: Project;
   onClose: () => void; refresh: () => void;
 }) {
   const [description, setDescription] = useState(scene.description);
+  const characters = [...project.characters, ...project.profile_characters];
+  const [character, setCharacter] = useState(scene.character_id ?? "");
+  const previousCharacter = useRef(scene.character_id);
   const [pose, setPose] = useState(scene.pose ?? "");
   const [styleOverride, setStyleOverride] = useState(scene.style_override ?? "");
   const [model, setModel] = useState(project.settings.image_model);
@@ -190,6 +197,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const dialog = useStudioDialog();
   const [direction, setDirection] = useState(scene.direction ?? inherited);
   const [shots, setShots] = useState(scene.shots ?? []);
+  const previousScene = useRef(sceneFields(scene));
   const previousShots = useRef(scene.shots ?? []);
   const [active, setActive] = useState(scene.active_shot ?? null);
   const shot = shots.find(item => item.id === active);
@@ -209,16 +217,27 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
     direction.text !== (scene.direction?.text ?? "") ||
     direction.mode !== (scene.direction?.mode ?? "extend") ||
     JSON.stringify(editedShots) !== JSON.stringify((scene.shots ?? []).map(({ locked_layers, ...item }) => item)) ||
+    character !== (scene.character_id ?? "") ||
     active !== (scene.active_shot ?? null) ||
     description !== scene.description ||
     pose !== (scene.pose ?? "") ||
     styleOverride !== (scene.style_override ?? "");
 
+  const [saveError, setSaveError] = useState("");
   const saveChanges = async () => {
+    setSaveError("");
     const saved = await api.patchScene(prof, slug, scene.id, {
-      ...changes, previous_shots: previousShots.current,
+      ...changes, previous_scene: previousScene.current, previous_shots: previousShots.current,
+      previous_character_id: previousCharacter.current,
+      ...(character !== (previousCharacter.current ?? "") && { character_id: character || null }),
+    }).catch((error) => {
+      setSaveError(String(error));
+      refresh();
+      throw error;
     });
+    previousScene.current = sceneFields(saved);
     previousShots.current = saved.shots ?? [];
+    previousCharacter.current = saved.character_id;
   };
   const save = useMutation({
     mutationFn: saveChanges,
@@ -256,6 +275,9 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
       <h2 style={{ marginTop: 0 }}>Refine {scene.id}</h2>
       {project.profile_direction?.text && <p>{project.saved_profile_direction ? "Saved profile" : "Profile"} · {project.profile_direction.text}</p>}
       {project.direction?.text && <p>Project ({project.direction.mode}) · {project.direction.text}</p>}
+      {(characters.length > 0 || scene.character_id) && <label>Scene character
+        <CharacterPicker characters={characters} value={character} onChange={setCharacter} />
+      </label>}
       <DirectionField label="Scene direction" value={direction} onChange={setDirection}
         placeholder="Location, time of day, continuity" />
       <div className="shot-controls">
@@ -351,6 +373,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
           style={{ width: 56 }}
         />
       </div>
+      {saveError && <p role="alert">{saveError}</p>}
       <div className="row" style={{ marginTop: 14 }}>
         <button onClick={() => regen.mutate()} disabled={regen.isPending}>
           generate {options} (~${price.toFixed(2)})
@@ -517,7 +540,9 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
         <div>
           <div className="row" style={{ marginBottom: 4 }}>
             <b>{scene.id}</b>
-            {scene.character_id && <span className="pill">{scene.character_id}</span>}
+            {scene.character_id && <span className="pill">
+              {[...project.characters, ...project.profile_characters].find(c => c.id === scene.character_id)?.name ?? "Missing character"}
+            </span>}
             {!!scene.shots?.length && (
               <span className="pill">{scene.shots.length} {scene.shots.length === 1 ? "shot" : "shots"} · {scene.shots.find(s => s.id === scene.active_shot)?.name ?? "Scene only"}</span>
             )}
@@ -801,16 +826,18 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
               </button>
               {viewingImage.model !== "nano-banana-3" && viewingImage.model !== "import" && !viewingImage.inpainted_from && !viewingImage.direction_changes?.includes("removed shot") && (
                 <button className="ghost" onClick={() => {
-                  if (!window.confirm("Send this image to OpenRouter for Nano Banana 3? Estimated $0.13. Token charges may vary.")) return;
+                  const rate = sceneModels?.["nano-banana-3"];
+                  if (!rate || rate.price_unavailable) return toastError("Check the current price before upgrading.");
+                  if (!window.confirm(`Send this image to OpenRouter for Nano Banana 3? Estimated $${rate.price.toFixed(4)}. Token charges may vary.`)) return;
                   api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-3" })
                     .then(() => { toastOk("upgrading to premium"); refresh(); setViewing(null); })
                     .catch((e) => toastError(String(e)));
                 }}>
-                  Nano Banana 3 (~$0.13)
+                  Nano Banana 3 <CostBadge model="nano-banana-3" />
                 </button>
               )}
               {sceneModels?.["flux-fill"] && <button className="ghost" onClick={() => { setEditingImage(viewing); setViewing(null); }}>
-                Edit region ($0.05)
+                Edit region <CostBadge model="flux-fill" />
               </button>}
               {viewingImage.upgraded_from && (
                 <span className="pill gold" style={{ fontSize: "0.68rem" }}>
@@ -917,7 +944,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         </p>}
         {estimate.enhancement && <p>
           {estimate.enhancement.provider} ({estimate.enhancement.model}) will expand the base prompts before generation.
-          {estimate.enhancement.provider !== "ollama" && " Text charges are separate."}
+          {estimate.enhancement.provider !== "ollama" && " Text estimates are included."}
         </p>}
         {estimate.rows.map((row, index) => (
           <details key={index} open={"scene_id" in batch} style={{ marginBottom: 10, overflowWrap: "anywhere" }}>
@@ -930,8 +957,9 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         {estimate.rows.some(row => row.omitted_references.length > 0) && <p>
           The model’s reference limit excludes some files. Expand each entry to review the included references.
         </p>}
-        <b>Estimated image cost ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        <b>Estimated total ${estimate.cost_usd.toFixed(4)}</b>
+        {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for prompt enhancement.</p>}
+        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
@@ -946,6 +974,16 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
 type VideoBatch = { cid: string; action: "generate" | "upgrade"; model?: string } | { pending: true } | {
   pending: false; model: string; seconds: number; named_shots: boolean; targets: ClipTarget[]; unit_price: number;
 };
+
+function clipLabel(clip: ProjectClip) {
+  const label = typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model;
+  return typeof clip.meta?.camera === "string" ? label + " · " + clip.meta.camera : label;
+}
+
+function LocalCameraNote() {
+  return <p className="muted">For local camera clips, Ollama reads the motion prompt on the Studio server.
+    FFmpeg moves the camera over the image. Subjects stay still.</p>;
+}
 
 function VideoBatchDialog({ project, batch, onClose, refresh }: {
   project: Project; batch: VideoBatch; onClose: () => void; refresh: () => void;
@@ -975,6 +1013,7 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
         <p role="alert">{quote.error.message}</p>
       ) : estimate && <>
         {!estimate.rows.length && <p>No clips are waiting for generation.</p>}
+        {estimate.rows.some(row => row.models.includes("local-camera")) && <LocalCameraNote />}
         {estimate.rows.map(row => (
           <div key={row.clip_id} style={{ display: "flex", gap: 12, marginBottom: 16, overflowWrap: "anywhere" }}>
             {row.source && <img alt={`Starting image for ${row.clip_id}`}
@@ -983,7 +1022,7 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             <div style={{ minWidth: 0 }}>
               <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
               <div>{row.seconds}s · {row.models.join(" or ")} · ${row.unit_usd.toFixed(4)}</div>
-              {row.extra_sources && <p>Only the starting image will be sent. The end image won’t be used.</p>}
+              {row.extra_sources && <p>Only the starting image will be used. The end image won’t be used.</p>}
               {row.original && <p>This creates a separate version. {row.original} stays in place.</p>}
               {row.previous_attempt && <p role="alert">The previous request may still finish or incur a charge.
                 Check job history before paying for another generation.</p>}
@@ -994,7 +1033,7 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
           </div>
         ))}
         <b>Estimated video cost ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
@@ -1037,10 +1076,11 @@ function ProductionDialog({ project, onClose, refresh }: {
           {" "}at ${plan.image.unit_usd.toFixed(4)} each.</p>}
         {plan.images > 0 && plan.image.enhancement && <p>
           {plan.image.enhancement.provider} ({plan.image.enhancement.model}) will expand the base prompts.
-          {plan.image.enhancement.provider !== "ollama" && " Text charges are separate."}
+          {plan.image.enhancement.provider !== "ollama" && " Text estimates are included."}
         </p>}
         {plan.clips > 0 && <p>{plan.clips} new {plan.clips === 1 ? "clip" : "clips"} of {plan.seconds} seconds
           {" "}with {plan.video.models.join(" or ")} at ${plan.video.unit_usd.toFixed(4)} each.</p>}
+        {plan.clips > 0 && plan.video.models.includes("local-camera") && <LocalCameraNote />}
         {plan.rows.map(row => {
           const image = plan.image.rows.find(item => item.scene === row.scene_id);
           return <div key={row.scene_id} style={{ display: "flex", gap: 12, marginBottom: 16, overflowWrap: "anywhere" }}>
@@ -1066,8 +1106,9 @@ function ProductionDialog({ project, onClose, refresh }: {
             </div>
           </div>;
         })}
-        <b>Estimated media cost ${plan.cost_usd.toFixed(4)}</b>
-        {plan.image.budget_usd > 0 && <p>Already spent ${plan.image.spent_usd.toFixed(4)} of ${plan.image.budget_usd.toFixed(2)}</p>}
+        <b>Estimated total ${plan.cost_usd.toFixed(4)}</b>
+        {!!plan.image.text_usd && <p>Includes ${plan.image.text_usd.toFixed(4)} for prompt enhancement.</p>}
+        {plan.image.budget_usd > 0 && <p>Used or reserved ${plan.image.spent_usd.toFixed(4)} of ${plan.image.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
@@ -1132,13 +1173,15 @@ function DirectorDialog({ project, character, onClose, refresh }: {
         <p>Generate up to {estimate.images} images with {estimate.image.models.join(" or ")}.
           Use the first image in each scene for up to {estimate.clips} clips of {estimate.seconds} seconds
           each with {estimate.video.models.join(" or ")}.</p>
-        <b>Estimated media cost ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Already spent ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        {estimate.video.models.includes("local-camera") && <LocalCameraNote />}
+        <b>Estimated total ${estimate.cost_usd.toFixed(4)}</b>
+        {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for text generation.</p>}
+        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
         <p className="muted">Includes the higher price when a fallback is available.
           {estimate.text_provider === "ollama" ? (
             <> Planning runs on the Studio server with Ollama ({estimate.planner}). Media providers may still receive prompts and charge for generation.</>
           ) : (
-            <> Planning via {estimate.text_provider === "openrouter" ? "OpenRouter" : "Together AI"} with {estimate.planner} (up to two requests){estimate.auto_enhance ? " and prompt enhancement" : ""} may incur additional charges.</>
+            <> Planning via {estimate.text_provider === "openrouter" ? "OpenRouter" : "Together AI"} with {estimate.planner} (up to two requests){estimate.auto_enhance ? " and prompt enhancement" : ""} is included in this estimate.</>
           )} Actual provider prices may vary.</p>
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
@@ -1202,7 +1245,6 @@ function DuplicateDialog({ project, onClose }: { project: Project; onClose: () =
 
 export default function ProjectBoard() {
   const { prof = "", slug = "" } = useParams();
-  const isDemo = useIsDemo();
   const { data: project, isLoading, error } = useProject(prof, slug);
   const refresh = useInvalidateProject(prof, slug);
   const navigate = useNavigate();
@@ -1235,7 +1277,7 @@ export default function ProjectBoard() {
   const { data: profileDoc } = useQuery({
     queryKey: ["profile", prof],
     queryFn: () => api.profile(prof),
-    enabled: !isDemo && !!prof,
+    enabled: !!prof,
     staleTime: 60000,
   });
   const [consistencyScore, setConsistencyScore] = useState<{score: number; outliers: {scene_id: string; similarity: number}[]} | null>(null);
@@ -1347,97 +1389,15 @@ export default function ProjectBoard() {
   const takesAll = useMutation({
     mutationFn: () => api.generateTakesAll(prof, slug, {
       model: project?.settings.video_model,
-      count: clipCount,
+      count: project?.settings.video_model === "local-camera" ? 1 : clipCount,
     }),
     onSuccess: () => { toastOk("generating takes for all scenes"); refresh(); },
     onError: (e) => toastError(String(e)),
   });
 
-  if (isLoading && !isDemo) return <SkeletonProjectBoard />;
-  if (!project && !isDemo) return <p className="muted">{String(error ?? "not found")}</p>;
-  if (!project && isDemo) {
-    const dp = DEMO_PROJECT;
-    const gradients = [
-      "linear-gradient(135deg, #b8860b 0%, #d4a04a 40%, #f5deb3 100%)",
-      "linear-gradient(135deg, #8b6914 0%, #c4923a 40%, #ffe4b5 100%)",
-      "linear-gradient(135deg, #a0522d 0%, #cd853f 40%, #ffdead 100%)",
-      "linear-gradient(135deg, #996633 0%, #cc9966 40%, #f5e6cc 100%)",
-    ];
-    return (
-      <>
-        <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
-          <h1>{dp.name}</h1>
-          <span className="pill gold">demo mode</span>
-        </div>
-        <p className="muted">
-          {dp.concept} · <span className="mono">{dp.style.anchor}</span>
-          · <span className="mono">${dp.spent_usd.toFixed(2)} estimated cost</span>
-        </p>
-
-        <div className="row">
-          <span className="mono muted">
-            models: {dp.settings.image_model} / {dp.settings.video_model} · {dp.settings.image_options} options/scene
-          </span>
-        </div>
-
-        <h2>Scenes</h2>
-        {dp.scenes.map((scene, si) => (
-          <div key={scene.id} className="card">
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <div>
-                <b>{scene.id}</b> — {scene.description}
-                <div className="muted mono" style={{ fontSize: "0.75rem" }}>
-                  {[scene.character_id, scene.pose].filter(Boolean).join(" · ")}
-                </div>
-              </div>
-              <div className="row">
-                <Link to={`/${prof}/p/${slug}/scenes/${scene.id}/takes`}>
-                  <button className="ghost">
-                    takes ({scene.clips.filter((c) => c.status === "completed").length})
-                  </button>
-                </Link>
-                <Link to={`/${prof}/p/${slug}/history`}>
-                  <button className="ghost">history</button>
-                </Link>
-              </div>
-            </div>
-            <div className="gallery">
-              {scene.images.map((img, i) => (
-                <div key={i} className={`thumb${scene.selected_image === i ? " selected" : ""}`}>
-                  <div style={{
-                    width: "100%", aspectRatio: "9/16",
-                    background: gradients[(si * 2 + i) % gradients.length],
-                    borderRadius: 4,
-                    display: "flex", alignItems: "center", justifyContent: "center",
-                    color: "rgba(0,0,0,0.3)", fontSize: "0.7rem", fontWeight: 700,
-                  }}>
-                    {img.model}
-                  </div>
-                  <div className="cap">
-                    {scene.selected_image === i ? "✓ " : ""}opt {i + 1} · {img.model} · ${(img.meta.cost_usd as number).toFixed(2)}
-                  </div>
-                </div>
-              ))}
-            </div>
-            {scene.clips.filter((c) => c.status === "completed").length > 0 && (
-              <div className="row" style={{ marginTop: 6, gap: 6 }}>
-                {scene.clips.filter((c) => c.status === "completed").map((c, i) => (
-                  <span key={i} className={`pill${c.kept ? " gold" : ""}`}>
-                    take {c.take} · {c.model}{c.kept ? " ✓" : ""}
-                  </span>
-                ))}
-              </div>
-            )}
-            {scene.prompt_preview && (
-              <div className="prompt-preview">{scene.prompt_preview}</div>
-            )}
-          </div>
-        ))}
-      </>
-    );
-  }
-
-  const proj = project!;
+  if (isLoading) return <SkeletonProjectBoard />;
+  if (!project) return <p className="muted">{String(error ?? "not found")}</p>;
+  const proj = project;
   const busy = proj.job?.status === "running" || importFootage.isPending;
   const keptCount = proj.scenes.flatMap((s) => s.clips).filter((c) => c.kept).length;
   const allClipsReady = proj.scenes.length > 0 &&
@@ -1507,7 +1467,7 @@ export default function ProjectBoard() {
         <div className="row">
           <button className="ghost" onClick={() => setSettingsOpen(true)}>settings</button>
           <button className="ghost" onClick={() => saveAsTemplate.mutate()}>save as template</button>
-          <button className="ghost" disabled={busy || isDemo} onClick={() => setDuplicating(true)}>duplicate</button>
+          <button className="ghost" disabled={busy} onClick={() => setDuplicating(true)}>duplicate</button>
           {duplicating && <DuplicateDialog project={proj} onClose={() => setDuplicating(false)} />}
           <button className="ghost" onClick={() => api.backupProject(prof, slug).then(() => toastOk("Backup downloaded")).catch(e => toastError(String(e)))}>backup zip</button>
           <button
@@ -1525,7 +1485,8 @@ export default function ProjectBoard() {
       <p className="muted">
         {proj.concept && <>{proj.concept} · </>}
         {proj.style.anchor && <span className="mono">{proj.style.anchor} · </span>}
-        <span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(2)} estimated{proj.budget_usd > 0 ? ` / $${proj.budget_usd.toFixed(2)} budget` : ""}</span>
+        <span className="mono" style={{ color: "var(--gold)" }}>${proj.spent_usd.toFixed(4)} used or reserved{proj.budget_usd > 0 ? ` · $${(proj.budget_usd - proj.spent_usd).toFixed(4)} remaining` : ""}
+          {!!proj.profile_budget_usd && ` · $${(proj.profile_budget_usd - (proj.profile_spent_usd ?? 0)).toFixed(4)} shared remaining`}</span>
         {consistencyScore && (() => {
           const s = consistencyScore.score;
           const color = s > 0.8 ? "var(--green, #4a4)" : s > 0.6 ? "var(--gold, #daa520)" : "var(--danger, #c44)";
@@ -2027,10 +1988,14 @@ export default function ProjectBoard() {
           isFirst={idx === 0}
           isLast={idx === proj.scenes.length - 1}
           onMove={(dir) => {
-            const ids = proj.scenes.map((s) => s.id);
+            const previous = proj.scenes.map((s) => s.id);
+            const ids = [...previous];
             const j = idx + dir;
             [ids[idx], ids[j]] = [ids[j], ids[idx]];
-            api.reorderScenes(prof, slug, ids).then(refresh).catch((e) => toastError(String(e)));
+            api.reorderScenes(prof, slug, ids, previous).then(refresh).catch((e) => {
+              toastError(String(e));
+              refresh();
+            });
           }}
         />
       ))}
@@ -2152,7 +2117,7 @@ export default function ProjectBoard() {
                     color: shotTypes[clip.shot_type].color,
                   }}>{shotTypes[clip.shot_type].label}</span>
                 )}
-                <span className="pill">{typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model}</span>
+                <span className="pill">{clipLabel(clip)}</span>
                 <span className="pill">{clip.duration_s?.toFixed(2) ?? clip.seconds}s</span>
                 {clip.source_images.length > 1 && <span className="pill gold">Only the first image is used</span>}
                 {clip.status === "pending" && <span className="pill">{clip.meta.attempt ? "Previously started" : "pending"}</span>}
@@ -2296,17 +2261,30 @@ export default function ProjectBoard() {
         borderTop: "1px solid var(--glass-border)",
         padding: "8px 24px",
         zIndex: 15,
-        display: "flex", justifyContent: "center", gap: 24,
+        display: "flex", justifyContent: "center", flexWrap: "wrap", gap: "6px 24px",
+        maxHeight: "22vh", overflowY: "auto", overflowWrap: "anywhere",
         fontSize: "0.76rem",
       }}>
         <span className="mono" style={{ color: "var(--gold)" }}>
-          ${proj.spent_usd.toFixed(2)} estimated
+          ${(proj.confirmed_usd ?? 0).toFixed(4)} confirmed · ${Math.max(0, proj.spent_usd - (proj.confirmed_usd ?? 0) - (proj.unresolved_usd ?? 0)).toFixed(4)} estimated
         </span>
         {!!proj.unresolved_usd && (
           <div className="muted">
-            Includes ${proj.unresolved_usd.toFixed(4)} pending verification
+            ${proj.unresolved_usd.toFixed(4)} reserved pending verification
           </div>
         )}
+        {proj.pending_text?.map(row => (
+          <div key={row.attempt}>
+            {row.model} · {new Date(row.created_at).toLocaleString()} · ${row.usd.toFixed(6)} reserved
+            {profileDoc?.owned && <button className="ghost" disabled={!!busy} onClick={() => {
+              const value = window.prompt("Check provider activity and enter the actual charge in USD. Enter 0 only if no charge was made.");
+              if (!value?.trim()) return;
+              const amount = Number(value);
+              if (!Number.isFinite(amount) || amount < 0) return toastError("Enter a nonnegative amount.");
+              api.confirmTextCharge(prof, slug, row.attempt, amount).then(refresh).catch(e => toastError(String(e)));
+            }}>Record charge</button>}
+          </div>
+        ))}
         {!!proj.prior_cost_usd && (
           <span className="mono muted">
             Includes ${proj.prior_cost_usd.toFixed(2)} from earlier work
@@ -2694,6 +2672,50 @@ function SequenceEditDialog({ project, original, editor, locked, onClose, onAppl
   );
 }
 
+function ExportFrameDialog({ spec, format, preview, horizontal, busy, onExport, onClose }: {
+  spec: PlatformSpec; format: string; preview: string; horizontal: boolean; busy: boolean;
+  onExport: (position?: number) => void; onClose: () => void;
+}) {
+  const dialog = useStudioDialog();
+  const [fill, setFill] = useState(false);
+  const [position, setPosition] = useState(50);
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const ratio = spec.width / spec.height;
+  return (
+    <dialog ref={dialog} aria-labelledby="export-heading" onCancel={onClose}>
+      <h2 id="export-heading" style={{ margin: 0 }}>Export for {spec.label}</h2>
+      <p className="muted">{spec.width} × {spec.height} · {spec.aspect} · {spec.max_duration}s max</p>
+      <video src={preview} aria-label="Export preview" controls playsInline preload="auto"
+        onLoadedData={() => setReady(true)} onError={() => setFailed(true)}
+        style={{ display: "block", margin: "0 auto", background: "#000", borderRadius: 8,
+          aspectRatio: String(ratio), width: `${44 * ratio}vh`, maxWidth: "100%",
+          objectFit: fill ? "cover" : "contain", objectPosition: fill ? `${position}% ${position}%` : "center" }} />
+      {failed && <p role="alert">Preview unavailable. Refresh the project and check the render.</p>}
+      <div className="row" style={{ marginTop: 14 }}>
+        <button disabled={busy} aria-pressed={!fill} className={fill ? "ghost" : ""} onClick={() => setFill(false)}>Fit entire frame</button>
+        <button disabled={busy} aria-pressed={fill} className={fill ? "" : "ghost"} onClick={() => setFill(true)}>Crop to fill</button>
+      </div>
+      {fill ? <>
+        <p className="muted">This crop applies to every shot in this download.</p>
+        <div className="row">
+          <span>{horizontal ? "Left" : "Top"}</span>
+          <input type="range" min={0} max={100} value={position} disabled={busy} aria-label="Crop position"
+            style={{ flex: 1, minWidth: 0, padding: 0, accentColor: "var(--gold)" }}
+            onChange={event => setPosition(Number(event.target.value))} />
+          <span>{horizontal ? "Right" : "Bottom"}</span>
+        </div>
+      </> : <p className="muted">Keep the whole picture and add black bars to fit.</p>}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button disabled={busy || (fill && (!ready || failed))} onClick={() => onExport(fill ? position : undefined)}>
+          {busy ? "Exporting…" : "Download " + format}
+        </button>
+        <button className="ghost" onClick={onClose}>Close</button>
+      </div>
+    </dialog>
+  );
+}
+
 function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
   allowSuggestions: boolean;
   prof: string; slug: string; project: Project; refresh: () => void; busy: boolean;
@@ -2789,12 +2811,16 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
     saveSequence(next);
   };
 
-  const handlePlatformExport = async (platform: string) => {
+  const [framing, setFraming] = useState<{ platform: string; revision: string } | null>(null);
+  const target = framing && platformsQuery.data?.[framing.platform];
+  const { width, height } = project.settings;
+  const handlePlatformExport = async (platform: string, position?: number) => {
     const revision = render?.revision ?? project.kept_revision;
     if (!revision) return;
     setExporting(true);
     try {
-      if (!await exportForPlatform(prof, slug, platform, revision)) return;
+      if (!await exportForPlatform(prof, slug, platform, revision, position)) return;
+      setFraming(null);
       toastOk(`exported for ${platform}`);
     } catch (e) {
       toastError(String(e));
@@ -2854,7 +2880,14 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
             aria-label="Export for platform"
             disabled={locked || !(render || project.kept_revision)}
             onChange={(e) => {
-              if (e.target.value) handlePlatformExport(e.target.value);
+              const platform = e.target.value;
+              const spec = platformsQuery.data?.[platform];
+              if (!spec) return;
+              if (render && width * spec.height !== height * spec.width) {
+                setFraming({ platform, revision: render.revision });
+              } else {
+                handlePlatformExport(platform);
+              }
             }}
             style={{ minWidth: 140 }}
           >
@@ -2893,6 +2926,11 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
       )}
       {ambiguous > 0 && (
         <p className="muted">{ambiguous} shot{ambiguous === 1 ? " has" : "s have"} multiple takes. Mark one as kept or add a take manually.</p>
+      )}
+      {framing && target && preview && framing.revision === render?.revision && (
+        <ExportFrameDialog spec={target} format={framing.platform === "pinterest" ? "ZIP" : "MP4"} preview={preview} horizontal={width * target.height > height * target.width}
+          busy={locked} onClose={() => setFraming(null)}
+          onExport={position => handlePlatformExport(framing.platform, position)} />
       )}
       {preview && render ? (
         <div className="card">
@@ -2945,7 +2983,7 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
                 {clip.context?.shot_name && (
                   <span>{[sourceScenes.get(clip.source_images[0]), clip.context.shot_name].filter(Boolean).join(" · ")}</span>
                 )}
-                <span className="pill">{typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model}</span>
+                <span className="pill">{clipLabel(clip)}</span>
                 {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{trim ? `${trim[0]}–${trim[1]}s` : `${clip.duration_s.toFixed(1)}s`}</span>}
                 {clip.kept && <span className="pill gold">kept</span>}
               </div>
@@ -3010,7 +3048,7 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
                 {clip.context?.shot_name && (
                   <span>{[sourceScenes.get(clip.source_images[0]), clip.context.shot_name].filter(Boolean).join(" · ")}</span>
                 )}
-                  <span className="pill">{typeof clip.meta?.source_name === "string" ? clip.meta.source_name : clip.model}</span>
+                  <span className="pill">{clipLabel(clip)}</span>
                   {clip.duration_s && <span className="mono muted" style={{ fontSize: "0.72rem" }}>{clip.duration_s.toFixed(1)}s</span>}
                   {clip.kept && <span className="pill gold">kept</span>}
                 </div>

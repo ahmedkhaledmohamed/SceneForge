@@ -3,7 +3,6 @@
 import re
 
 from .. import config
-from .openrouter_video import video_status
 from .runpod_client import RunPodClient
 
 
@@ -20,6 +19,8 @@ def inspect_submission(profile, submission: dict):
         result = client.status(job_id)
         raw = result.get("status")
     elif provider == "OpenRouter":
+        from .openrouter_video import video_status
+
         result = video_status(job_id, config.openrouter_api_key(profile))
         raw = result.get("status")
     elif provider == "Together":
@@ -31,7 +32,7 @@ def inspect_submission(profile, submission: dict):
     else:
         raise ValueError("Unsupported provider")
 
-    return _normalize(raw), result
+    return normalize_status(raw), result
 
 
 def check_submission(profile, submission: dict) -> str:
@@ -39,11 +40,11 @@ def check_submission(profile, submission: dict) -> str:
     return inspect_submission(profile, submission)[0]
 
 
-def _normalize(raw) -> str:
+def normalize_status(raw) -> str:
     status = str(getattr(raw, "value", raw)).lower()
     if status in {"completed", "succeeded", "success"}:
         return "completed"
-    if status in {"failed", "error", "cancelled", "canceled", "timed_out"}:
+    if status in {"failed", "error", "cancelled", "canceled", "timed_out", "expired"}:
         return "failed"
     if status in {"pending", "queued", "in_queue", "in_progress", "processing", "running"}:
         return "pending"

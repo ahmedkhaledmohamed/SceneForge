@@ -1,63 +1,71 @@
-import type { HistoryRow } from "../types";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, media } from "../api";
-import { DEMO_HISTORY } from "../demo";
-import { useIsDemo } from "../DemoContext";
 
 export default function HistoryView() {
   const { prof = "", slug = "" } = useParams();
-  const isDemo = useIsDemo();
   const [type, setType] = useState("");
-  const params = type ? `?type=${type}` : "";
-  const { data: rows } = useQuery({
-    queryKey: ["history", prof, slug, type],
-    queryFn: () => api.history(prof, slug, params),
-    enabled: !isDemo,
+  const [changedOnly, setChangedOnly] = useState(false);
+  const { data: rows = [], isLoading, isError, refetch, isFetching } = useQuery({
+    queryKey: ["history", prof, slug],
+    queryFn: () => api.history(prof, slug, ""),
+    gcTime: 0,
   });
 
-  const effectiveRows: HistoryRow[] = rows ?? (isDemo ? DEMO_HISTORY : []);
-  const filtered = type ? effectiveRows.filter((r) => r.type === type) : effectiveRows;
+  const filtered = isError ? [] : rows.filter(row => (!type || row.type === type)
+    && (!changedOnly || row.reference_changes?.length));
   const spend = filtered.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
 
   return (
-    <>
+    <main className="history-page">
       <p><Link to={`/${prof}/p/${slug}`}>← board</Link></p>
-      <h1>History {isDemo && <span className="pill gold">demo</span>}</h1>
+      <h1>Generation history</h1>
+      <p className="muted">Compare the references used for each image with those in the project today. Clips show changes to their source image’s references.</p>
       <div className="row" style={{ margin: "10px 0" }}>
-        <select value={type} onChange={(e) => setType(e.target.value)}>
-          <option value="">everything</option>
-          <option value="image">images</option>
-          <option value="clip">clips</option>
+        <select aria-label="Media type" value={type} onChange={(e) => setType(e.target.value)}>
+          <option value="">All media</option>
+          <option value="image">Images</option>
+          <option value="clip">Clips</option>
         </select>
-        {spend > 0 && <span className="mono muted">tracked GPU spend: ${spend.toFixed(2)}</span>}
+        <label className="row">
+          <input type="checkbox" checked={changedOnly} onChange={e => setChangedOnly(e.target.checked)} />
+          Changed references only
+        </label>
+        <button className="ghost" disabled={isFetching} onClick={() => refetch()}>Refresh</button>
+        {spend > 0 && <span className="mono muted">Estimated total for shown items ${spend.toFixed(4)}</span>}
       </div>
-      <table>
+      {isLoading && <p>Loading history…</p>}
+      {isError && <p role="alert">Couldn’t refresh the history. Try again.</p>}
+      <table className="generation-history">
         <thead>
           <tr>
-            <th></th><th>Scene</th><th>Model</th><th>Prompt</th><th>Cost</th><th>When</th>
+            <th>Media</th><th>Source</th><th>Model</th><th>Prompt</th><th>Cost</th><th>When</th>
           </tr>
         </thead>
         <tbody>
-          {filtered.map((row, i) => (
-            <tr key={i}>
+          {filtered.map(row => (
+            <tr key={JSON.stringify([row.type, row.scene_id, row.file, row.clip_id, row.take, row.created_at])}>
               <td>
                 {row.type === "image" ? (
-                  isDemo ? <span className="pill">img</span> :
                   <img src={media(prof, slug, row.file)} alt="" style={{ width: 44, borderRadius: 4 }} loading="lazy" />
                 ) : (
-                  <span className="pill">{row.kept ? "clip ✓" : "clip"}</span>
+                  <span className="pill">{row.status === "completed" ? (row.kept ? "Kept clip" : "Clip") : row.status}</span>
                 )}
               </td>
-              <td className="mono">{row.scene_id}{row.take ? ` t${row.take}` : ""}</td>
+              <td className="mono">
+                {row.scene_id ?? "Project"}
+                {row.take != null && <div>Take {row.take}</div>}
+                {row.clip_id && <div>{row.clip_id}</div>}
+                {row.source_image && <a href={media(prof, slug, row.source_image)} target="_blank" rel="noreferrer">Source image</a>}
+              </td>
               <td className="mono">{row.model}</td>
               <td className="muted" style={{ maxWidth: 420 }}>
                 {row.shot_name && <strong>{row.shot_name}<br /></strong>}
                 {row.prompt}
-                {row.type === "image" && (
+                {(row.type === "image" || row.source_image) && (
                   <details>
-                    <summary>
+                    <summary className={row.reference_changes?.length ? "changed" : undefined}>
                       {row.reference_changes == null ? "Reference comparison unavailable"
                         : row.reference_changes.length ? `References changed (${row.reference_changes.length})`
                         : row.references?.length ? "References unchanged" : "No reference images"}
@@ -80,13 +88,15 @@ export default function HistoryView() {
                   </details>
                 )}
               </td>
-              <td className="mono">{row.cost_usd ? `$${row.cost_usd.toFixed(3)}` : "–"}</td>
+              <td className="mono">{row.cost_usd != null ? `$${row.cost_usd.toFixed(4)}` : "–"}</td>
               <td className="mono muted">{row.created_at.slice(0, 16).replace("T", " ")}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      {filtered.length === 0 && <p className="muted">Nothing generated yet.</p>}
-    </>
+      {!isLoading && !isError && !filtered.length && (
+        <p className="muted">{rows.length ? "No items match these filters." : "Nothing generated yet."}</p>
+      )}
+    </main>
   );
 }

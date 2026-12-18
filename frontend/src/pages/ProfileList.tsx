@@ -6,8 +6,6 @@ import { useAuth } from "../AuthProvider";
 import { toastError, toastOk } from "../components/toast";
 import { SkeletonGrid } from "../components/Skeleton";
 import { timeAgo } from "../util";
-import { DEMO_PROFILES } from "../demo";
-import { useIsDemo } from "../DemoContext";
 
 export function setLastProfile(slug: string) {
   localStorage.setItem("sf_last_profile", slug);
@@ -52,7 +50,6 @@ export function ImportZipButton({ prof, onImport }: { prof?: string; onImport?: 
 }
 
 export default function ProfileList() {
-  const isDemo = useIsDemo();
   const { preferences } = useAuth();
   const { data: profiles, isLoading, error } = useQuery({
     queryKey: ["profiles"],
@@ -66,12 +63,12 @@ export default function ProfileList() {
   const isExplicitNav = location.pathname === "/app";
 
   useEffect(() => {
-    if (isExplicitNav || isDemo || isLoading || !profiles) return;
+    if (isExplicitNav || isLoading || !profiles) return;
     const lastProfile = preferences.last_profile || localStorage.getItem("sf_last_profile");
     if (lastProfile && profiles.some((p) => p.slug === lastProfile)) {
       navigate(`/${lastProfile}`, { replace: true });
     }
-  }, [profiles, isDemo, isLoading, isExplicitNav, preferences]);
+  }, [profiles, isLoading, isExplicitNav, preferences]);
   const client = useQueryClient();
 
   const create = useMutation({
@@ -86,7 +83,7 @@ export default function ProfileList() {
   const personal = useQuery({
     queryKey: ["personal-templates"],
     queryFn: api.personalTemplates,
-    enabled: starting && !isDemo,
+    enabled: starting,
   });
   const selected = personal.data?.find(item => item.slug === template);
 
@@ -101,14 +98,13 @@ export default function ProfileList() {
   const dashQuery = useQuery({
     queryKey: ["dashboard"],
     queryFn: api.dashboard,
-    enabled: !isDemo,
     staleTime: 0,
   });
   const dash = dashQuery.data;
 
   return (
     <>
-      {!isDemo && <>
+      <>
         <div className="row" style={{ justifyContent: "space-between" }}>
           <h1>Projects</h1>
           {!starting && <div className="row">
@@ -160,7 +156,7 @@ export default function ProfileList() {
             {start.error && <p role="alert">{start.error.message}</p>}
           </form>
         )}
-      </>}
+      </>
 
       {dash && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(160px, 1fr))", gap: 12, marginBottom: 20 }}>
@@ -227,13 +223,11 @@ export default function ProfileList() {
       <p className="muted">
         Create a profile to reuse characters, direction and style across projects.
       </p>
-      {!isDemo && (
-        <div className="row" style={{ margin: "14px 0" }}>
-          <button onClick={() => setCreating(true)}>New profile</button>
-        </div>
-      )}
+      <div className="row" style={{ margin: "14px 0" }}>
+        <button onClick={() => setCreating(true)}>New profile</button>
+      </div>
 
-      {creating && !isDemo && (
+      {creating && (
         <form
           className="card"
           onSubmit={(e) => {
@@ -252,15 +246,9 @@ export default function ProfileList() {
         </form>
       )}
 
-      {isLoading && !isDemo && <SkeletonGrid count={3} />}
-      {isDemo && (
-        <div className="card" style={{ borderColor: "var(--gold-dim, #b06f24)", marginBottom: 14 }}>
-          <b>Demo mode</b> — exploring with sample data.
-          Run <code>sceneforge studio</code> locally to create real content.
-        </div>
-      )}
+      {isLoading && <SkeletonGrid count={3} />}
       <div className="grid-cards">
-        {(profiles ?? (isDemo ? DEMO_PROFILES : []))?.map((p) => (
+        {profiles?.map((p) => (
           <Link key={p.slug} to={`/${p.slug}`} className="card" style={{ display: "block" }}>
             <b>{p.name}</b>
             <div className="row" style={{ marginTop: 10 }}>

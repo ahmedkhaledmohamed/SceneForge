@@ -173,7 +173,7 @@ def create_project(client, prof=PROF, name="Looks"):
     return r.json()["slug"]
 
 
-def test_generate_shot_list_endpoint(tmp_path):
+def test_generate_shot_list_endpoint(tmp_path, text_prices):
     client = make_client(tmp_path)
     prof = create_profile(client)
     slug = create_project(client, prof)

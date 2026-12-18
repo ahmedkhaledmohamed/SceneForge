@@ -55,7 +55,7 @@ const patch = (body: unknown): RequestInit => ({
 });
 
 type ImageEstimate = {
-  unit_usd: number; models: string[]; images: number; cost_usd: number;
+  text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
   rows: { scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
     references: string[]; omitted_references: string[] }[];
@@ -75,7 +75,7 @@ function p(prof: string, slug: string) {
 }
 
 export const api = {
-  models: () => request<Record<string, ModelInfo>>("/models"),
+  models: () => request<Record<string, ModelInfo>>("/models?refresh=true"),
   shotTypes: () => request<Record<string, ShotTypeInfo>>("/shot-types"),
   platforms: () => request<Record<string, PlatformSpec>>("/platforms"),
   audioTypes: () => request<Record<string, AudioTypeInfo>>("/audio-types"),
@@ -110,12 +110,19 @@ export const api = {
       together: { status: string; dashboard?: string };
       runpod: { status: string; credit_balance?: number; spend_per_hr?: number };
     }>(`/profiles/${prof}/balance`),
+  confirmTextCharge: (prof: string, slug: string, attempt: string, usd: number) =>
+    request(`${p(prof, slug)}/text-charges/${attempt}`, json({ usd })),
+  textRates: (prof: string, provider: string, model: string) =>
+    request<{ input: number; output: number; low_input: number; low_output: number; priced_at: number }>(
+      `/profiles/${prof}/text-rates?${new URLSearchParams({ provider, model })}`),
   getSettings: (prof: string) =>
     request<{
       revision: string; text_provider: string; text_model: string; default_text_model: string; ollama_model: string;
+      budget_usd: number; shared_spent_usd: number;
+      openrouter_text_models?: Record<string, string>;
       keys: { together: string; openrouter: string; runpod_api: string; runpod_endpoint: string }; has_together: boolean; has_openrouter: boolean; has_runpod: boolean }>(`/profiles/${prof}/settings`),
-  patchSettings: (prof: string, revision: string, keys: Record<string, string>, text?: { text_provider: string; text_model: string }) =>
-    request(`/profiles/${prof}/settings`, patch({ revision, keys, ...text })),
+  patchSettings: (prof: string, revision: string, keys: Record<string, string>, text?: { text_provider: string; text_model: string }, budget_usd?: number) =>
+    request(`/profiles/${prof}/settings`, patch({ revision, keys, ...text, budget_usd })),
   addProfileCharacter: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/characters`, { method: "POST", body: form }),
   addProfileCharacterRef: (prof: string, cid: string, form: FormData) =>
@@ -233,11 +240,11 @@ export const api = {
     request<string>(`${p(prof, slug)}/scenes/${sid}/links`),
   generateTakesAll: (prof: string, slug: string, body: unknown) =>
     request(`${p(prof, slug)}/generate-takes-all`, json(body)),
-  reorderScenes: (prof: string, slug: string, sceneIds: string[]) =>
+  reorderScenes: (prof: string, slug: string, sceneIds: string[], previousSceneIds: string[]) =>
     request(`${p(prof, slug)}/scenes/reorder`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scene_ids: sceneIds }),
+      body: JSON.stringify({ scene_ids: sceneIds, previous_scene_ids: previousSceneIds }),
     }),
   deleteScene: (prof: string, slug: string, sid: string) =>
     request(`${p(prof, slug)}/scenes/${sid}`, { method: "DELETE" }),
@@ -316,7 +323,7 @@ export const api = {
       confirmation: string; images: number; clips: number; seconds: number;
       cost_usd: number; budget_usd: number; spent_usd: number;
       image: { models: string[]; unit_usd: number }; video: { models: string[]; unit_usd: number };
-      planner: string; text_provider: string; auto_enhance: boolean; brief: string; style: string; character: string;
+      text_usd: number; planner: string; text_provider: string; auto_enhance: boolean; brief: string; style: string; character: string;
     }>(`${p(prof, slug)}/direct/estimate`, json(body)),
   direct: (prof: string, slug: string, body: unknown) =>
     request<{ started: string; estimate: { num_scenes: number; images: number; clips: number; cost_usd: number } }>(
@@ -421,8 +428,9 @@ async function downloadFile(path: string, method: string, filename?: string): Pr
   URL.revokeObjectURL(url);
 }
 
-export async function exportForPlatform(prof: string, slug: string, platform: string, revision: string) {
-  const path = `${p(prof, slug)}/export/${platform}?revision=${encodeURIComponent(revision)}`;
+export async function exportForPlatform(prof: string, slug: string, platform: string, revision: string, cropPosition?: number) {
+  let path = `${p(prof, slug)}/export/${platform}?revision=${encodeURIComponent(revision)}`;
+  if (cropPosition !== undefined) path += "&crop_position=" + cropPosition;
   const filename = `${slug}-${platform}.${platform === "pinterest" ? "zip" : "mp4"}`;
   try {
     await downloadFile(path, "POST", filename);

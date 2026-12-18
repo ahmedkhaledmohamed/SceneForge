@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
-import App from "./App";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
 import AuthProvider from "./AuthProvider";
-import { DemoProvider } from "./DemoContext";
+import HarbourDemo from "./pages/HarbourDemo";
+import App from "./App";
 import "./styles.css";
 
 const queryClient = new QueryClient({
@@ -48,11 +48,12 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <AuthProvider>
-            <DemoProvider>
-              <App />
-            </DemoProvider>
-          </AuthProvider>
+          <Routes>
+            <Route path="/demo" element={<HarbourDemo />} />
+            <Route path="/demo/:prof" element={<HarbourDemo />} />
+            <Route path="/demo/:prof/p/:slug/*" element={<HarbourDemo />} />
+            <Route path="*" element={<AuthProvider><App /></AuthProvider>} />
+          </Routes>
         </BrowserRouter>
       </QueryClientProvider>
     </ErrorBoundary>

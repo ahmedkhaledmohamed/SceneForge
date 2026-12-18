@@ -30,10 +30,9 @@
 <section class="hero no-rule">
   <p class="eyebrow">AI video production studio</p>
   <h1>Concept to final cut,<br>one consistent look.</h1>
-  <p class="lede">SceneForge turns a concept into a finished short-form video — shot list, images,
-  clips, sequence, platform export, captions — all from a web-based Studio. AI Director mode does
-  it in one click. A project-level <em>style anchor</em> keeps every scene visually consistent
-  without manual prompt engineering. 13 models across 3 providers, pay-per-generation only.</p>
+  <p class="lede">Start with an idea, plan the shots and generate images and clips.
+  Share visual direction across scenes, compare takes and edit the sequence before export.</p>
+  <p><a href="/demo">Preview Harbour at dusk</a> · An eight-second illustrated sequence you can explore without signing in.</p>
 
   <div class="filmstrip" id="filmstrip" aria-label="A scene moving through the SceneForge pipeline">
     <div class="frame" data-stage="0">
@@ -115,9 +114,8 @@
     <div class="step">
       <span class="tc">00:01</span>
       <div><h3>Generate images</h3>
-      <p>Multi-reference composition: character refs + scene refs → composed image.
-      LLM-enhanced prompts, multiple options per scene. Use the prompt library to reuse
-      prompts that worked. Draft at $0.003, then one-click upgrade to premium.</p></div>
+      <p>Combine a scene description with character and location references.
+      Generate options, compare them and save prompts to reuse in later scenes.</p></div>
     </div>
     <div class="step">
       <span class="tc">00:05</span>
@@ -128,9 +126,8 @@
     <div class="step">
       <span class="tc">00:06</span>
       <div><h3>Create clips + audio</h3>
-      <p>Tag shot types (hero, detail, B-roll). Smart routing picks the optimal model per
-      clip based on shot type and budget. Attach ambient sound, music, or voiceover and merge
-      into the clip directly.</p></div>
+      <p>Choose a video model and duration for each draft. Review the estimated cost
+      before generating, then add music, ambient sound or narration.</p></div>
     </div>
     <div class="step">
       <span class="tc">00:10</span>
@@ -151,12 +148,12 @@
       <p>Describe a concept. AI plans the shot list, generates all images, selects the best, creates clips. One button.</p>
     </div>
     <div class="feat">
-      <h3>Smart model routing</h3>
-      <p>"Auto" picks the optimal model per clip — Seedance for hero shots, Kling for B-roll — based on shot type and remaining budget.</p>
+      <h3>Model selection</h3>
+      <p>Choose the model for a clip without changing the rest of your project. Review supported durations before you submit.</p>
     </div>
     <div class="feat">
-      <h3>Draft → Premium</h3>
-      <p>Generate cheap drafts at $0.003. Pick the best composition. One-click upgrade to premium at $0.134. No wasted spend.</p>
+      <h3>Image variations</h3>
+      <p>Try several compositions, then generate another version of the image you prefer. Each hosted generation can incur a charge.</p>
     </div>
     <div class="feat">
       <h3>Prompt library</h3>
@@ -199,33 +196,19 @@
 
 <section>
   <p class="eyebrow">Models</p>
-  <h2>Pick the model per run,<br>see the price before you spend.</h2>
-  <p class="lede">Model choice is a workflow decision, not a config constant. Three providers —
-  Together AI for images, OpenRouter for cheap Seedance clips, RunPod for self-hosted —
-  swap per generation, fall back automatically when a provider is down.</p>
-  <table>
-    <thead><tr><th>Model</th><th>Kind</th><th>Provider</th><th>Price</th></tr></thead>
-    <tbody>
-      <tr><td class="mono">flux-schnell</td><td>image</td><td><span class="tag hosted">Together AI</span></td><td>$0.003</td></tr>
-      <tr><td class="mono">flux-2-pro</td><td>image (8 refs)</td><td><span class="tag hosted">Together AI</span></td><td>$0.03</td></tr>
-      <tr><td class="mono">nano-banana-pro</td><td>image (14 refs)</td><td><span class="tag hosted">Together AI</span></td><td>$0.134</td></tr>
-      <tr><td class="mono">seedance-1.5-pro</td><td>video</td><td><span class="tag hosted" style="background:#2a4">OpenRouter</span></td><td>$0.12 / clip</td></tr>
-      <tr><td class="mono">seedance-2.0</td><td>video</td><td><span class="tag hosted" style="background:#2a4">OpenRouter</span></td><td>$0.34 / clip</td></tr>
-      <tr><td class="mono">kling-2.1</td><td>video</td><td><span class="tag hosted">Together AI</span></td><td>$0.18 / clip</td></tr>
-      <tr><td class="mono">runpod-flux</td><td>image</td><td><span class="tag selfhosted">RunPod (self-hosted)</span></td><td>~$0.005</td></tr>
-      <tr><td class="mono">runpod-wan-i2v</td><td>video (720p)</td><td><span class="tag selfhosted">RunPod (self-hosted)</span></td><td>~$0.10 / clip</td></tr>
-      <tr><td class="mono">fake-image / fake-video</td><td>both</td><td><span class="tag test">test (ffmpeg)</span></td><td>$0</td></tr>
-    </tbody>
-  </table>
+  <h2>Choose how to create each shot</h2>
+  <p class="lede">Use an image or video model through OpenRouter, or connect a RunPod worker.
+  Check the model and estimated cost in Studio before generating. Your provider determines the final charge.</p>
+  <p>For a rough cut, import stills and use local camera moves to try a pan or zoom.
+  This keeps the subject still and uses FFmpeg on the Studio server.</p>
 </section>
 
 <section>
   <p class="eyebrow">Simple storage</p>
   <h2>A project is a folder.</h2>
-  <p class="lede">No complex database — profiles and projects are plain directories with
-  <span class="mono">profile.json</span> and <span class="mono">project.json</span> next to your media.
-  Export any project as a zip, import it anywhere. Deploy on Railway, run locally, or self-host
-  with Docker. 100 endpoints, 279 tests.</p>
+  <p class="lede">Studio keeps the project file and media together. Download a project backup
+  to move your edit to another Studio installation. To recover an entire server, keep a separate
+  backup of the workspace, account database and credential key.</p>
   <div class="term" role="img" aria-label="A SceneForge home directory tree">
 <pre style="margin:0">~/SceneForge/
 └── my-brand/

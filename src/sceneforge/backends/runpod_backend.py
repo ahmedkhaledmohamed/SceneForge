@@ -52,6 +52,25 @@ def _cost_meta(data: dict, model: dict) -> dict:
 
 
 class _RunPodMixin:
+    def _submit(self, payload):
+        from .base import SubmissionRejected
+        if self.model.get("price_unavailable"):
+            raise ValueError("Review the RunPod job allowance before generating.")
+        if self.model.get("priced_at"):
+            from ..pricing import media_rate
+            if media_rate(self.model["key"]).get("price") != self.model["price"]:
+                raise ValueError("RunPod pricing expired or changed. Review the estimate.")
+        client = self.client
+        settle = submitted("RunPod", None, self.model)
+        try:
+            job_id = client.run(payload)
+        except SubmissionRejected:
+            if settle:
+                settle(None)
+            raise
+        submitted("RunPod", job_id, self.model)
+        return job_id
+
     def __init__(self, model: dict, client: RunPodClient | None = None):
         super().__init__(model)
         self._client = client
@@ -76,8 +95,7 @@ class RunPodImageBackend(_RunPodMixin, ImageBackend):
         payload = {"task": "image", "prompt": prompt, "width": width, "height": height}
         if seed is not None:
             payload["seed"] = seed
-        job_id = self.client.run(payload)
-        submitted("RunPod", job_id, self.model)
+        job_id = self._submit(payload)
         data = _await_job(
             self.client, job_id,
             poll_interval=self._poll_interval(),
@@ -104,8 +122,7 @@ class RunPodVideoBackend(_RunPodMixin, VideoBackend):
             payload["image_b64"] = image_b64(image)
         else:
             payload.update(width=width, height=height)
-        job_id = self.client.run(payload)
-        submitted("RunPod", job_id, self.model)
+        job_id = self._submit(payload)
         data = _await_job(
             self.client, job_id,
             poll_interval=self._poll_interval(),

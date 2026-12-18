@@ -358,7 +358,7 @@ def create_app(home: Path) -> FastAPI:
                 if any(name.endswith(".js") for name in assets) and all(
                     (web_dist / "assets" / name).stat().st_size for name in assets
                 ):
-                    auth_db.conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+                    auth_db.check_ready()
                     with TemporaryFile(dir=home) as probe:
                         probe.write(b"1")
                         probe.flush()
@@ -367,11 +367,12 @@ def create_app(home: Path) -> FastAPI:
             pass
         return JSONResponse({"ready": False}, status_code=503)
 
-    _landing_env = os.environ.get("SCENEFORGE_LANDING_DIR")
-    if _landing_env:
-        site_dir = Path(_landing_env)
-    else:
-        site_dir = Path(__file__).resolve().parent.parent.parent.parent / "site"
+    site_dir = web_dist / "landing"
+    if custom_site := os.environ.get("SCENEFORGE_LANDING_DIR"):
+        site_dir = Path(custom_site).resolve()
+    elif not site_dir.is_dir() and (web_dist.parents[2] / "pyproject.toml").is_file():
+        # Keep local source checkouts usable before the Studio build.
+        site_dir = web_dist.parents[2] / "site"
 
     has_landing = site_dir.is_dir() and (site_dir / "index.html").is_file()
 
@@ -395,8 +396,8 @@ def create_app(home: Path) -> FastAPI:
                 return FileResponse(candidate)
             if not path or path.endswith("/"):
                 return FileResponse(site_dir / "index.html")
-            html = site_dir / (path + ".html")
-            if html.is_file():
+            html = (site_dir / (path + ".html")).resolve()
+            if html.is_relative_to(site_dir) and html.is_file():
                 return FileResponse(html)
             return FileResponse(site_dir / "index.html")
 

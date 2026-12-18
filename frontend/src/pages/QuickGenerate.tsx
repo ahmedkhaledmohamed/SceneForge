@@ -110,7 +110,7 @@ export default function QuickGenerate() {
                     style={{ width: "100%", borderRadius: 10 }}
                   />
                   <div className="cap" style={{ fontSize: "0.68rem", color: "var(--taupe)", padding: 4 }}>
-                    {clip.model} · {clip.duration_s?.toFixed(1)}s · ${(clip.cost_usd ?? 0).toFixed(2)}
+                    {clip.model}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · ${(clip.cost_usd ?? 0).toFixed(2)}
                   </div>
                 </div>
               ))}

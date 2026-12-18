@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sceneforge"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Local-first AI video production: concept to stitched short-form video with consistent visual style"
 license = "MIT"
 authors = [{name = "Ahmed Khaled"}]
@@ -40,6 +40,9 @@ Studio = "https://sceneforge-studio-three.vercel.app"
 
 [project.scripts]
 sceneforge = "sceneforge.cli:app"
+
+[tool.setuptools.dynamic]
+version = {attr = "sceneforge.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
