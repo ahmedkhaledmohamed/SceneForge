@@ -112,10 +112,10 @@ export const api = {
     }>(`/profiles/${prof}/balance`),
   getSettings: (prof: string) =>
     request<{
-      text_provider: string; text_model: string; default_text_model: string; ollama_model: string;
+      revision: string; text_provider: string; text_model: string; default_text_model: string; ollama_model: string;
       keys: { together: string; openrouter: string; runpod_api: string; runpod_endpoint: string }; has_together: boolean; has_openrouter: boolean; has_runpod: boolean }>(`/profiles/${prof}/settings`),
-  patchSettings: (prof: string, keys: Record<string, string>, text?: { text_provider: string; text_model: string }) =>
-    request(`/profiles/${prof}/settings`, patch({ keys, ...text })),
+  patchSettings: (prof: string, revision: string, keys: Record<string, string>, text?: { text_provider: string; text_model: string }) =>
+    request(`/profiles/${prof}/settings`, patch({ revision, keys, ...text })),
   addProfileCharacter: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/characters`, { method: "POST", body: form }),
   addProfileCharacterRef: (prof: string, cid: string, form: FormData) =>

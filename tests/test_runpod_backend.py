@@ -159,10 +159,7 @@ def test_cost_meta_without_price():
     assert meta["execution_ms"] == 5000
 
 
-def test_factory_wires_fallback():
+def test_factory_uses_runpod_directly():
     backend = get_video_backend("runpod-wan-i2v")
-    assert isinstance(backend, FallbackVideoBackend)
-    assert isinstance(backend.primary, RunPodVideoBackend)
+    assert isinstance(backend, RunPodVideoBackend)
     assert backend.supports_i2v is True
-    # constructing the backend must not require RunPod env vars
-    assert backend.fallback.model["key"] == "seedance-1.5-pro"

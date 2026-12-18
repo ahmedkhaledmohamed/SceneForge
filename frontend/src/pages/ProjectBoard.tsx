@@ -13,7 +13,7 @@ import { DEMO_PROJECT } from "../demo";
 import { useIsDemo } from "../DemoContext";
 import { ModelPills, CostBadge } from "../components/ModelPills";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
-import type { CaptionResult, Character, ClipTarget, Project, SavedPrompt, Scene, ShotListItem } from "../types";
+import type { CaptionResult, Character, ClipTarget, Project, ProjectClip, SavedPrompt, Scene, ShotListItem } from "../types";
 
 type ImageTarget = [scene: string, shot: string | null, count: number];
 
@@ -67,6 +67,47 @@ function useStudioDialog() {
     return () => dialog?.close();
   }, []);
   return ref;
+}
+
+function DraftModelDialog({ project, clip, onClose, refresh }: {
+  project: Project; clip: ProjectClip; onClose: () => void; refresh: () => void;
+}) {
+  const dialog = useStudioDialog();
+  const { data: models } = useModels();
+  const [model, setModel] = useState(clip.model || project.settings.video_model);
+  const [seconds, setSeconds] = useState(clip.seconds);
+  const rates = models?.[model]?.kind === "video" ? models[model].estimates : undefined;
+  const price = rates?.[seconds];
+  const save = useMutation({
+    mutationFn: () => api.patchClip(project.profile, project.slug, clip.id, {
+      model, seconds, previous_model: clip.model, previous_seconds: clip.seconds,
+    }),
+    onSuccess: () => { refresh(); onClose(); },
+    onError: () => refresh(),
+  });
+
+  return (
+    <dialog ref={dialog} onCancel={onClose} aria-label="Edit draft model">
+      <h2 style={{ marginTop: 0 }}>Video settings · {clip.id}</h2>
+      <p>Saving updates this draft only. You can review the cost before generating.</p>
+      <ModelPills kind="video" value={model} duration={seconds} onChange={key => {
+        setModel(key);
+        if (models?.[key]?.estimates[seconds] === undefined) setSeconds(models?.[key]?.default_seconds ?? 5);
+      }} />
+      {rates && <div className="row" style={{ margin: "16px 0" }}>
+        <label htmlFor="draft-duration">Duration</label>
+        <select id="draft-duration" value={seconds} onChange={e => setSeconds(Number(e.target.value))}>
+          {price === undefined && <option value={seconds} disabled>{seconds}s unavailable</option>}
+          {Object.keys(rates).map(s => <option key={s} value={s}>{s}s</option>)}
+        </select>
+      </div>}
+      {save.error && <p role="alert">{save.error.message}</p>}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button disabled={save.isPending || price === undefined} onClick={() => save.mutate()}>Save draft</button>
+        <button className="ghost" disabled={save.isPending} onClick={onClose}>Cancel</button>
+      </div>
+    </dialog>
+  );
 }
 
 function SettingsDialog({ prof, slug, project, onClose, refresh }: {
@@ -434,7 +475,8 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
     onError: (e) => toastError(String(e)),
   });
   const { data: sceneModels } = useModels();
-  const [sceneModel, setSceneModel] = useState(project.settings.image_model);
+  const [sceneOverride, setSceneModel] = useState<string | null>(null);
+  const sceneModel = sceneOverride ?? project.settings.image_model;
   const [request, setRequest] = useState<ImageBatch | null>(null);
   const active = scene.active_shot ?? null;
   const outstanding = scene.unresolved_images?.[active ?? ""] ?? 0;
@@ -609,10 +651,10 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           onClick={() => imgImportRef.current?.click()}>
           {importImg.isPending ? "Importing…" : "Import image"}
         </button>
-        {scene.images.length > 0 && scene.images.every((img) => img.model !== "nano-banana-pro") && (
+        {scene.images.length > 0 && scene.images.every((img) => img.model !== "nano-banana-3") && (
           <button className="ghost" style={{ fontSize: "0.72rem" }}
-            onClick={() => reviewImages("nano-banana-pro", true)}
-            disabled={busy || !sceneModels?.["nano-banana-pro"]}>
+            onClick={() => reviewImages("nano-banana-3", true)}
+            disabled={busy || !sceneModels?.["nano-banana-3"]}>
             Review premium image
           </button>
         )}
@@ -757,18 +799,19 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
               }}>
                 + clip
               </button>
-              {viewingImage.model !== "nano-banana-pro" && viewingImage.model !== "import" && !viewingImage.inpainted_from && !viewingImage.direction_changes?.includes("removed shot") && (
+              {viewingImage.model !== "nano-banana-3" && viewingImage.model !== "import" && !viewingImage.inpainted_from && !viewingImage.direction_changes?.includes("removed shot") && (
                 <button className="ghost" onClick={() => {
-                  api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-pro" })
+                  if (!window.confirm("Send this image to OpenRouter for Nano Banana 3? Estimated $0.13. Token charges may vary.")) return;
+                  api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-3" })
                     .then(() => { toastOk("upgrading to premium"); refresh(); setViewing(null); })
                     .catch((e) => toastError(String(e)));
                 }}>
-                  ↑ upgrade ($0.13)
+                  Nano Banana 3 (~$0.13)
                 </button>
               )}
-              <button className="ghost" onClick={() => { setEditingImage(viewing); setViewing(null); }}>
+              {sceneModels?.["flux-fill"] && <button className="ghost" onClick={() => { setEditingImage(viewing); setViewing(null); }}>
                 Edit region ($0.05)
-              </button>
+              </button>}
               {viewingImage.upgraded_from && (
                 <span className="pill gold" style={{ fontSize: "0.68rem" }}>
                   upgraded from {viewingImage.upgraded_from}
@@ -1042,12 +1085,14 @@ function DirectorDialog({ project, character, onClose, refresh }: {
   const dialog = useStudioDialog();
   const [count, setCount] = useState(8);
   const { profile, slug, settings } = project;
+  const { data: models } = useModels();
   const plan = {
-    num_scenes: count, seconds: 5, image_model: settings.image_model,
+    num_scenes: count, seconds: models?.[settings.video_model]?.default_seconds ?? 5, image_model: settings.image_model,
     video_model: settings.video_model, character_id: character || undefined,
   };
   const quote = useQuery({
     queryKey: ["director-estimate", profile, slug, plan, project.concept, settings.image_options],
+    enabled: !!models,
     queryFn: () => api.directorEstimate(profile, slug, plan),
     retry: false,
   });
@@ -1203,8 +1248,9 @@ export default function ProjectBoard() {
   const [creatingClip, setCreatingClip] = useState(false);
   const [clipStartImage, setClipStartImage] = useState("");
   const [clipPrompt, setClipPrompt] = useState("");
+  const [editingDraft, setEditingDraft] = useState<ProjectClip | null>(null);
   const [clipModel, setClipModel] = useState("");
-  const [clipSeconds, setClipSeconds] = useState(5);
+  const [requestedSeconds, setClipSeconds] = useState(5);
   const [clipShotType, setClipShotType] = useState("");
   const { data: models } = useModels();
   const { data: shotTypes } = useQuery({ queryKey: ["shot-types"], queryFn: api.shotTypes, staleTime: Infinity });
@@ -1420,7 +1466,8 @@ export default function ProjectBoard() {
       </button>
     );
   }
-  const vidPrice = models?.[proj.settings.video_model]?.estimates[5] ?? 0;
+  const vidSeconds = models?.[proj.settings.video_model]?.default_seconds ?? 5;
+  const vidPrice = models?.[proj.settings.video_model]?.estimates[vidSeconds] ?? 0;
   function videoBatchButton(named: boolean, targets: ClipTarget[] = []) {
     if (!targets.length) return null;
     const estimate = (targets.length * vidPrice).toFixed(2);
@@ -1429,15 +1476,22 @@ export default function ProjectBoard() {
     return (
       <button disabled={busy || !models?.[model]}
         onClick={() => setVideoBatch({
-          pending: false, model, seconds: 5, named_shots: named, targets, unit_price: vidPrice,
+          pending: false, model, seconds: vidSeconds, named_shots: named, targets, unit_price: vidPrice,
         })}>
         {label} · {targets.length} (~${estimate})
       </button>
     );
   }
-  const clipRates = models?.[clipModel || proj.settings.video_model]?.estimates;
+  const clipInfo = models?.[clipModel || proj.settings.video_model];
+  const clipRates = clipInfo?.estimates;
+  const clipSeconds = clipRates?.[requestedSeconds] === undefined ? clipInfo?.default_seconds ?? 5 : requestedSeconds;
   const pending = proj.clips.filter(c => c.status === "pending" && !c.meta.attempt);
-  const ratesFor = (model: string) => models?.[model || proj.settings.video_model]?.estimates;
+  const ratesFor = (model: string) => {
+    const info = models?.[model || proj.settings.video_model];
+    return info?.kind === "video" ? info.estimates : undefined;
+  };
+  const needsModel = (clip: ProjectClip) => (clip.model || proj.settings.video_model) !== "auto"
+    && ratesFor(clip.model)?.[clip.seconds] === undefined;
   const pendingRates = pending.map(c => ratesFor(c.model)?.[c.seconds]);
   const pendingTotal = pendingRates.every(rate => rate !== undefined)
     ? pendingRates.reduce((sum, rate) => sum + rate, 0) : undefined;
@@ -1984,12 +2038,14 @@ export default function ProjectBoard() {
       </>}
 
       {activeTab === "clips" && <>
+      {editingDraft && <DraftModelDialog project={proj} clip={editingDraft}
+        onClose={() => setEditingDraft(null)} refresh={refresh} />}
       <div className="row" style={{ marginBottom: 10 }}>
         <button className="ghost" onClick={() => setCreatingClip(true)}>+ clip</button>
         {videoBatch && <VideoBatchDialog project={proj} batch={videoBatch}
           onClose={() => setVideoBatch(null)} refresh={refresh} />}
         <button className="ghost" onClick={() => setVideoBatch({ pending: true })}
-          disabled={busy || pending.length === 0 || !models || pending.some(c => ratesFor(c.model) && ratesFor(c.model)?.[c.seconds] === undefined)}>
+          disabled={busy || pending.length === 0 || !models || pending.some(needsModel)}>
           Generate {pending.length} pending{pending.length > 0 && pendingTotal !== undefined && ` (~$${pendingTotal.toFixed(3)})`}
         </button>
         {videoBatchButton(false, proj.clip_targets)}
@@ -2034,9 +2090,9 @@ export default function ProjectBoard() {
             )}
             <label>Video model</label>
             <div className="row">
-              <ModelPills kind="video" value={clipModel || proj.settings.video_model} onChange={key => {
+              <ModelPills kind="video" duration={clipSeconds} value={clipModel || proj.settings.video_model} onChange={key => {
                 setClipModel(key);
-                if (models?.[key]?.estimates[clipSeconds] === undefined) setClipSeconds(5);
+                if (models?.[key]?.estimates[clipSeconds] === undefined) setClipSeconds(models?.[key]?.default_seconds ?? 5);
               }} />
               {(clipModel || proj.settings.video_model) === "auto" && clipShotType && shotTypes?.[clipShotType] && (
                 <span className="mono muted" style={{ fontSize: "0.68rem" }}>
@@ -2085,7 +2141,7 @@ export default function ProjectBoard() {
       {proj.clips.map((clip) => (
         <div key={clip.id} className="card">
           <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-start" }}>
-            <div style={{ flex: 1 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
               <div className="row" style={{ marginBottom: 6 }}>
                 <b>{clip.id}</b>
                 {clip.context?.shot_name && <span className="pill">{clip.context.shot_name}</span>}
@@ -2101,12 +2157,15 @@ export default function ProjectBoard() {
                 {clip.source_images.length > 1 && <span className="pill gold">Only the first image is used</span>}
                 {clip.status === "pending" && <span className="pill">{clip.meta.attempt ? "Previously started" : "pending"}</span>}
                 {typeof clip.meta.refined_from === "string" && <span className="pill">Version of {clip.meta.refined_from}</span>}
-                {clip.status === "pending" && !clip.meta.attempt && ratesFor(clip.model) && ratesFor(clip.model)?.[clip.seconds] === undefined && (
-                  <span role="alert">No estimate for this length.{" "}
-                    <button className="ghost" disabled={busy}
-                      onClick={() => api.patchClip(prof, slug, clip.id, { seconds: 5 }).then(refresh)
-                        .catch(e => toastError(String(e)))}>Use 5 seconds</button>
-                  </span>
+                {clip.status === "pending" && !clip.meta.attempt && models && (
+                  <>
+                    {needsModel(clip) && <span role="alert">
+                      {ratesFor(clip.model) ? "Choose a supported duration." : "Choose an available video model."}
+                    </span>}
+                    <button className="ghost" disabled={busy} onClick={() => setEditingDraft(clip)}>
+                      Edit model and duration
+                    </button>
+                  </>
                 )}
                 {clip.status === "failed" && <span className="pill" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}>failed</span>}
                 {clip.kept && <span className="pill gold">✓ kept</span>}
@@ -2184,16 +2243,16 @@ export default function ProjectBoard() {
                     Refine in new draft
                   </button>
                 )}
-                {!clip.meta?.take_source && !clip.meta?.imported && clip.status === "completed" && clip.model !== "seedance-2.0-or" && clip.model !== "seedance-2.0" && (
+                {!clip.meta?.take_source && !clip.meta?.imported && clip.status === "completed" && clip.model !== "seedance-2.5" && (
                   <button className="ghost"
                     disabled={busy}
-                    onClick={() => setVideoBatch({ cid: clip.id, action: "upgrade", model: "seedance-2.0-or" })}>
+                    onClick={() => setVideoBatch({ cid: clip.id, action: "upgrade", model: "seedance-2.5" })}>
                     ↑ upgrade
                   </button>
                 )}
                 {clip.status === "pending" && !clip.meta.attempt && (
                   <button onClick={() => setVideoBatch({ cid: clip.id, action: "generate" })}
-                    disabled={busy || !models || (!!ratesFor(clip.model) && ratesFor(clip.model)?.[clip.seconds] === undefined)}>
+                    disabled={busy || !models || needsModel(clip)}>
                     generate {ratesFor(clip.model)?.[clip.seconds] !== undefined &&
                       `(~$${ratesFor(clip.model)?.[clip.seconds].toFixed(3)})`}
                   </button>

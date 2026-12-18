@@ -7,6 +7,9 @@ from .base import ImageBackend, VideoBackend
 
 
 def _image_backend(model: dict) -> ImageBackend:
+    if model["backend"] == "openrouter":
+        from .openrouter_image import OpenRouterImageBackend
+        return OpenRouterImageBackend(model)
     if model["backend"] == "together":
         from .together_image import TogetherImageBackend
         return TogetherImageBackend(model)

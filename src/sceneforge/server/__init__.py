@@ -62,7 +62,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
 def create_container_app() -> FastAPI:
     """Require a separate data mount before initializing any accounts or projects."""
-    from ..profile import home_dir
+    from ..profile import deployment_key, home_dir
 
     home = home_dir().resolve()
     # Linux bind mounts can share the parent device, so ismount() alone misses them.
@@ -73,6 +73,7 @@ def create_container_app() -> FastAPI:
         if target != str(home) or target == "/":
             continue
         if "rw" in fields[5].split(",") and filesystem.split()[0] not in ("tmpfs", "ramfs"):
+            deployment_key()
             return create_app(home)
     raise RuntimeError(f"Mount a writable persistent volume at {home} before starting Studio.")
 
@@ -82,6 +83,37 @@ def create_app_from_env() -> FastAPI:
     home = home_dir()
     home.mkdir(parents=True, exist_ok=True)
     return create_app(home)
+
+
+def _prepare_credentials(home: Path) -> None:
+    from ..profile import CREDENTIAL_ENV, PROFILE_FILE, deployment_key, read_profile, write_profile
+    from .jobs import claim_project
+
+    hosted = CREDENTIAL_ENV in os.environ
+    if hosted:
+        deployment_key()
+
+    def needs_migration(data):
+        return data.get("schema_version", 0) < 3 or (
+            hosted and (data.get("encrypted_keys") or "").startswith("local:")
+        )
+
+    migrate = []
+    # Validate all existing secrets before changing any legacy files.
+    for path in home.glob(f"*/{PROFILE_FILE}"):
+        if path.is_symlink() or path.parent.is_symlink():
+            raise RuntimeError("Studio requires profile files inside its own data directory.")
+        data = read_profile(path.parent)
+        if needs_migration(data):
+            migrate.append(path.parent)
+    for root in migrate:
+        lock = claim_project(root)
+        if lock is None:
+            raise RuntimeError("Profile is busy. Retry Studio startup after the current write.")
+        with lock:
+            data = read_profile(root)
+            if needs_migration(data):
+                write_profile(root, data)
 
 
 def create_app(home: Path) -> FastAPI:
@@ -100,6 +132,7 @@ def create_app(home: Path) -> FastAPI:
         expose_headers=["Content-Disposition"],
     )
 
+    _prepare_credentials(home.resolve())
     db_path = home.resolve() / "sceneforge_auth.db"
     auth_db = AuthDB(db_path)
     app.state.auth_db = auth_db

@@ -59,7 +59,7 @@ def test_profile_crud(tmp_path):
 
     doc = client.get(f"/api/profiles/{prof}").json()
     assert doc["name"] == "Test Brand"
-    assert doc["defaults"]["image_model"] == "flux-2-pro"
+    assert doc["defaults"]["image_model"] == "muse-image-2"
 
     updated = client.patch(f"/api/profiles/{prof}",
                            json={"anchor": "moody", "video_model": "kling-2.1"}).json()
@@ -492,5 +492,5 @@ def test_auth_and_settings(tmp_path):
 def test_models_route(tmp_path):
     client = make_client(tmp_path)
     models = client.get("/api/models").json()
-    assert models["nano-banana-pro"]["max_refs"] == 14
-    assert models["flux-2-pro"]["price"] == 0.03
+    assert models["nano-banana-3"]["max_refs"] == 14
+    assert models["muse-image-2"]["price"] == 0.01

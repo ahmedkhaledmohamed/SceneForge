@@ -1,3 +1,4 @@
+import { ModelPills } from "../components/ModelPills";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -16,7 +17,6 @@ import { timeAgo } from "../util";
 function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc }) {
   const client = useQueryClient();
   const refresh = () => client.invalidateQueries({ queryKey: ["profile", prof] });
-  const { data: models } = useQuery({ queryKey: ["models"], queryFn: api.models, staleTime: Infinity });
   const [editingStyle, setEditingStyle] = useState(false);
   const [common, setCommon] = useState(profile.direction?.text ?? "");
   const [anchor, setAnchor] = useState(profile.style.anchor);
@@ -67,20 +67,12 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
               <button className="ghost" onClick={() => { setCommon(profile.direction?.text ?? ""); setAnchor(profile.style.anchor); setEditingStyle(true); }}>
                 edit profile direction
               </button>
-              <select className="mono" style={{ fontSize: "0.72rem" }}
-                value={profile.defaults.image_model}
-                onChange={(e) => api.patchProfile(prof, { image_model: e.target.value }).then(refresh)}>
-                {Object.entries(models ?? {}).filter(([,m]) => m.kind === "image").map(([k]) => (
-                  <option key={k} value={k}>{k}</option>
-                ))}
-              </select>
-              <select className="mono" style={{ fontSize: "0.72rem" }}
-                value={profile.defaults.video_model}
-                onChange={(e) => api.patchProfile(prof, { video_model: e.target.value }).then(refresh)}>
-                {Object.entries(models ?? {}).filter(([,m]) => m.kind === "video").map(([k]) => (
-                  <option key={k} value={k}>{k}</option>
-                ))}
-              </select>
+              <ModelPills kind="image" value={profile.defaults.image_model}
+                onChange={key => api.patchProfile(prof, { image_model: key }).then(refresh)
+                  .catch(e => toastError(String(e)))} />
+              <ModelPills kind="video" value={profile.defaults.video_model}
+                onChange={key => api.patchProfile(prof, { video_model: key }).then(refresh)
+                  .catch(e => toastError(String(e)))} />
             </div>
           </>
         )}

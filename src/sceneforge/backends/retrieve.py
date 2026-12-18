@@ -52,6 +52,9 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
                 raise ValueError("Missing or oversized output")
             target.write(base64.b64decode(encoded, validate=True))
         else:
+            if provider == "OpenRouter" and metadata is not None:
+                from .openrouter_image import usage_metadata
+                metadata.update(usage_metadata(result))
             download_media(provider, submission["job_id"], result, profile, target)
 
     if provider == "RunPod" and not output.get("video_b64"):

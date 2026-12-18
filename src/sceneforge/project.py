@@ -50,8 +50,8 @@ class Settings:
     image_options: int = 3
     clip_speed: float = 2.0
     crossfade: float = 0.3
-    image_model: str = "flux-schnell"
-    video_model: str = "seedance-2.0"
+    image_model: str = "muse-image-2"
+    video_model: str = "wan-3.0"
     auto_enhance: bool = False
 
 

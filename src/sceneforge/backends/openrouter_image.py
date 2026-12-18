@@ -1,0 +1,76 @@
+"""OpenRouter's synchronous Images API. Keep reference bytes and outputs inline."""
+import base64
+import io
+import json
+import math
+
+import httpx
+from PIL import Image
+
+from ..config import openrouter_api_key
+from ..util import image_data_uri
+from .base import ImageBackend, ImageResult, submitted
+
+
+def usage_metadata(response):
+    usage = response.get("usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    if type(cost) in (float, int) and math.isfinite(cost) and cost >= 0:
+        return {"cost_usd": cost, "provider_reported": True}
+    return {}
+
+
+class OpenRouterImageBackend(ImageBackend):
+    def generate_image(self, prompt, out_path, *, width, height, reference_images=None, seed=None):
+        refs = reference_images or []
+        if len(refs) > self.max_reference_images:
+            raise ValueError("Too many references for the selected image model.")
+        body = {
+            "model": self.model["id"], "prompt": prompt, "response_format": "b64_json",
+            "aspect_ratio": "9:16" if height > width else "16:9" if width > height else "1:1",
+            **self.model.get("image_options", {}),
+        }
+        if refs:
+            body["input_references"] = [
+                {"type": "image_url", "image_url": {"url": image_data_uri(path)}} for path in refs
+            ]
+        headers = {"Authorization": f"Bearer {openrouter_api_key()}"}
+        settle = submitted("OpenRouter", None, self.model)
+        try:
+            with httpx.stream("POST", "https://openrouter.ai/api/v1/images", headers=headers,
+                              json=body, timeout=300, follow_redirects=False) as response:
+                response.raise_for_status()
+                data = bytearray()
+                for block in response.iter_bytes(65536):
+                    if len(data) + len(block) > 48 * 1024 * 1024:
+                        raise ValueError("OpenRouter image response exceeds 48 MB.")
+                    data.extend(block)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            if settle:
+                settle(None)
+            raise
+        except httpx.HTTPStatusError as exc:
+            if settle and exc.response.status_code in (400, 401, 402, 403, 404, 413, 422, 429):
+                settle(None)
+            raise
+
+        try:
+            payload = json.loads(data)
+        except ValueError:
+            raise ValueError("OpenRouter returned an invalid image response.") from None
+        if not isinstance(payload, dict):
+            raise ValueError("OpenRouter returned an invalid image response.")
+        metadata = usage_metadata(payload)
+        if settle and "cost_usd" in metadata:
+            settle(metadata["cost_usd"])
+        try:
+            raw = base64.b64decode(payload["data"][0]["b64_json"], validate=True)
+            with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
+                if image.width * image.height > 24_000_000 or getattr(image, "is_animated", False):
+                    raise ValueError
+                result = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+        except (IndexError, KeyError, TypeError, ValueError, OSError, Image.DecompressionBombError):
+            raise ValueError("OpenRouter did not return a usable still image.") from None
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        result.save(out_path, format="PNG")
+        return ImageResult(out_path, prompt, self.model["key"], metadata)

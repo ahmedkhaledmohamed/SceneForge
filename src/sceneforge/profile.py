@@ -22,14 +22,19 @@ import hashlib
 import json
 import os
 import secrets
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .context import Direction
 
 from .project import Character, Project, now_iso
 
-PROFILE_SCHEMA_VERSION = 2
+PROFILE_SCHEMA_VERSION = 3
 
 PROFILE_FILE = "profile.json"
 
@@ -82,9 +87,9 @@ class ProfileStyle:
 
 @dataclass
 class ProfileDefaults:
-    image_model: str = "flux-2-pro"
-    final_image_model: str = "nano-banana-pro"
-    video_model: str = "kling-2.1"
+    image_model: str = "muse-image-2"
+    final_image_model: str = "nano-banana-3"
+    video_model: str = "wan-3.0"
     aspect: str = "9:16"
     image_options: int = 2
 
@@ -112,7 +117,8 @@ class Profile:
     seeds: list[Seed] = field(default_factory=list)
     saved_prompts: list[SavedPrompt] = field(default_factory=list)
     assets: list[Asset] = field(default_factory=list)
-    keys: ProfileKeys = field(default_factory=ProfileKeys)
+    keys: ProfileKeys = field(default_factory=ProfileKeys, repr=False)
+    provider_revision: str = ""
     text_provider: str = "together"
     text_model: str = ""
     owner_id: str = ""
@@ -225,18 +231,11 @@ class Profile:
     def save(self) -> None:
         data = asdict(self)
         data.pop("root")
-        tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n")
-        os.replace(tmp, self.path)
+        write_profile(self.root, data)
 
     @classmethod
     def load(cls, root: Path) -> "Profile":
-        data = json.loads((root / PROFILE_FILE).read_text())
-        version = data.get("schema_version", 0)
-        if version > PROFILE_SCHEMA_VERSION:
-            raise ValueError(
-                f"profile.json schema v{version} is newer than this tool"
-            )
+        data = read_profile(root)
         return cls(
             name=data["name"],
             direction=Direction(**data.get("direction", {})),
@@ -247,6 +246,7 @@ class Profile:
             saved_prompts=[SavedPrompt(**p) for p in data.get("saved_prompts", [])],
             assets=[Asset(**a) for a in data.get("assets", [])],
             keys=ProfileKeys(**data.get("keys", {})),
+            provider_revision=data.get("provider_revision", ""),
             text_provider=data.get("text_provider", "together"),
             text_model=data.get("text_model", ""),
             owner_id=data.get("owner_id", ""),
@@ -257,6 +257,105 @@ class Profile:
             schema_version=PROFILE_SCHEMA_VERSION,
             root=root,
         )
+
+
+CREDENTIAL_ENV = "SCENEFORGE_CREDENTIAL_KEY"
+LOCAL_KEY = ".sceneforge-key"
+
+
+def deployment_key() -> bytes:
+    value = os.environ.get(CREDENTIAL_ENV, "")
+    if len(value) != 64 or any(char not in "0123456789abcdefABCDEF" for char in value):
+        raise RuntimeError(f"Set {CREDENTIAL_ENV} to a persistent 32-byte hex secret.")
+    return bytes.fromhex(value)
+
+
+def _local_key(home: Path, *, create: bool) -> bytes:
+    path = home / LOCAL_KEY
+    if create and not path.exists():
+        # Losing a local key must not silently strand credentials under two keys.
+        for profile in home.glob(f"*/{PROFILE_FILE}"):
+            if (json.loads(profile.read_text()).get("encrypted_keys") or "").startswith("local:"):
+                if not path.exists():
+                    raise RuntimeError(f"Restore the missing {LOCAL_KEY} before saving provider keys.")
+                break
+        # Publish a complete key once, even when two profiles save concurrently.
+        with NamedTemporaryFile(dir=home, delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                stream.write(secrets.token_bytes(32))
+                stream.flush()
+                os.fsync(stream.fileno())
+                try:
+                    path.hardlink_to(tmp)
+                except FileExistsError:
+                    pass
+            finally:
+                tmp.unlink(missing_ok=True)
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o077 and info.st_uid == os.geteuid():
+                key = stream.read(33)
+                if len(key) == 32:
+                    return key
+    except OSError:
+        pass
+    raise RuntimeError(f"Restore the original private {LOCAL_KEY} file with permissions 0600.")
+
+
+def _credential_context(root: Path, data: dict) -> bytes:
+    return json.dumps(["sceneforge-v1", root.resolve().name, data.get("owner_id", ""),
+                       data.get("provider_revision", "")]).encode()
+
+
+def read_profile(root: Path) -> dict:
+    data = json.loads((root / PROFILE_FILE).read_text())
+    version = data.get("schema_version", 0)
+    if version > PROFILE_SCHEMA_VERSION:
+        raise ValueError(f"profile.json schema v{version} is newer than this tool")
+    if version < 3:
+        if "encrypted_keys" in data:
+            raise RuntimeError("Encrypted credentials require profile schema 3.")
+        return data
+    if "keys" in data or "encrypted_keys" not in data:
+        raise RuntimeError("Invalid provider credential record.")
+    sealed = data["encrypted_keys"]
+    if sealed is not None:
+        try:
+            source, encoded = sealed.split(":", 1)
+            if source not in ("local", "deployment"):
+                raise ValueError
+            key = deployment_key() if source == "deployment" else _local_key(root.resolve().parent, create=False)
+            raw = bytes.fromhex(encoded)
+            clear = AESGCM(key).decrypt(raw[:12], raw[12:], _credential_context(root, data))
+            data["keys"] = json.loads(clear)
+        except (InvalidTag, ValueError, AttributeError):
+            raise RuntimeError("Cannot unlock provider settings. Check the original key and profile.") from None
+    return data
+
+
+def write_profile(root: Path, data: dict) -> None:
+    data = dict(data)
+    keys = data.pop("keys", {})
+    data["schema_version"] = PROFILE_SCHEMA_VERSION
+    data["encrypted_keys"] = None
+    if any(keys.values()):
+        source = "deployment" if CREDENTIAL_ENV in os.environ else "local"
+        key = deployment_key() if source == "deployment" else _local_key(root.resolve().parent, create=True)
+        nonce = secrets.token_bytes(12)
+        sealed = AESGCM(key).encrypt(nonce, json.dumps(keys).encode(), _credential_context(root, data))
+        data["encrypted_keys"] = source + ":" + (nonce + sealed).hex()
+    with NamedTemporaryFile("w", dir=root, delete=False) as stream:
+        tmp = Path(stream.name)
+        try:
+            json.dump(data, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(tmp, root / PROFILE_FILE)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def create_profile(name: str, home: Path | None = None, *, owner_id: str = "") -> Profile:

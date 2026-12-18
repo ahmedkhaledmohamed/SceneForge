@@ -34,17 +34,22 @@ class OpenRouterVideoBackend(VideoBackend):
         body: dict = {
             "model": self.model["id"],
             "prompt": prompt,
-            "resolution": "720p",
+            "resolution": self.model.get("resolutions", ["720p"])[0],
             "aspect_ratio": "9:16" if height > width else "16:9",
         }
-        if seconds:
-            body["duration"] = seconds
+        if self.model.get("quality"):
+            body["quality"] = self.model["quality"]
+        if seconds is not None or self.model.get("default_seconds"):
+            duration = self.model.get("default_seconds") if seconds is None else seconds
+            if self.model.get("durations") and duration not in self.model["durations"]:
+                raise ValueError("Unsupported clip duration for this model.")
+            body["duration"] = duration
         if image is not None:
-            body["frame_images"] = [{
-                "type": "image_url",
-                "image_url": {"url": image_data_uri(image)},
-                "frame_type": "first_frame",
-            }]
+            source = {"type": "image_url", "image_url": {"url": image_data_uri(image)}}
+            if self.model.get("reference_only"):
+                body["input_references"] = [source]
+            else:
+                body["frame_images"] = [{**source, "frame_type": "first_frame"}]
 
         response = httpx.post(VIDEOS, json=body, headers=_headers(api_key), timeout=30)
         resp = response.raise_for_status().json()
@@ -78,7 +83,9 @@ class OpenRouterVideoBackend(VideoBackend):
                 raise ValueError("Invalid OpenRouter video")
             pending.replace(out_path)
 
+        from .openrouter_image import usage_metadata
         return ClipResult(
+            meta=usage_metadata(status_resp),
             path=out_path,
             prompt=prompt,
             model=self.model.get("key", self.model["id"]),

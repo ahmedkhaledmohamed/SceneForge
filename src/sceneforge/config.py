@@ -112,21 +112,6 @@ MODELS = {
         "timeout_s": 600,
         "notes": "Seedance 1.5 Pro via OpenRouter — $0.26/5s clip at 720p",
     },
-    "seedance-2.0-or": {
-        "kind": "video",
-        "backend": "openrouter",
-        "id": "bytedance/seedance-2.0",
-        "price": 0.52,
-        "price_per_s": 0.104,
-        "supports_i2v": True,
-        "supports_last_frame": True,
-        "resolutions": ["480p", "720p", "1080p"],
-        "aspect_ratios": ["16:9", "9:16", "1:1", "4:3", "3:4"],
-        "durations": [4, 5, 6, 7, 8, 9, 10],
-        "params": ["seed", "duration", "resolution", "aspect_ratio"],
-        "timeout_s": 600,
-        "notes": "Seedance 2.0 via OpenRouter — 57% cheaper than Together",
-    },
     # --- self-hosted (RunPod) ---
     "runpod-flux": {
         "kind": "image",
@@ -138,7 +123,6 @@ MODELS = {
         "resolutions": ["720x1280", "1280x720"],
         "params": ["seed", "width", "height"],
         "timeout_s": 600,
-        "fallback": "flux-schnell",
         "notes": "self-hosted FLUX on RunPod 4090",
     },
     "runpod-wan-i2v": {
@@ -152,7 +136,6 @@ MODELS = {
         "durations": [5],
         "params": ["num_frames"],
         "timeout_s": 1800,
-        "fallback": "seedance-1.5-pro",
         "notes": "self-hosted Wan2.2 on RunPod 4090, 720p 24fps",
     },
     # --- inpainting ---
@@ -189,6 +172,96 @@ MODELS = {
     },
 }
 
+# Snapshot of /api/v1/images/models/{id}/endpoints and /api/v1/videos/models,
+# 2026-12-17. Only expose routes supporting both Studio orientations.
+for _key, _entry in MODELS.items():
+    if _entry["backend"] == "together" or _key == "seedance-1.5-pro":
+        _entry["retired"] = True
+
+
+def _image(model_id, price, refs, *, resolution=None, quality=None, note=""):
+    options = {}
+    if resolution:
+        options["resolution"] = resolution
+    if quality:
+        options["quality"] = quality
+    return {
+        "kind": "image", "backend": "openrouter", "id": model_id,
+        "price": price, "max_refs": refs, "image_options": options,
+        "resolutions": ["16:9", "9:16"], "params": ["aspect_ratio", *options],
+        "notes": note or " ".join(options.values()) or "Native resolution",
+    }
+
+
+def _video(model_id, rate, low, high, *, fee=0, durations=None, quality=None,
+           resolution="720p", reference=False, note=""):
+    lengths = durations or list(range(low, high + 1))
+    seconds = 5 if 5 in lengths else lengths[0]
+    return {
+        "kind": "video", "backend": "openrouter", "id": model_id,
+        "price": round(seconds * rate + fee, 8), "price_per_s": rate, "input_fee": fee,
+        "supports_i2v": True, "resolutions": [resolution], "aspect_ratios": ["16:9", "9:16"],
+        "reference_only": reference,
+        "durations": lengths, "default_seconds": seconds, "quality": quality,
+        "params": ["duration", "resolution", "aspect_ratio"],
+        "notes": note or f"{resolution} · first frame",
+    }
+
+
+# Token-priced images use planning allowances, never a promised flat fee.
+_TOKEN_NOTE = "Token billing. Estimate assumes 4,096 output tokens and 4,096 input tokens. References can increase the cost."
+MODELS.update({
+    "muse-image-2": _image("meta/muse-image-2", 0.01, 10),
+    "nano-banana-3": _image("google/gemini-nano-banana-3", 0.129024, 14, resolution="1K", note=_TOKEN_NOTE),
+    "flux-3.1": _image("black-forest-labs/flux-3-1-image", 0.0225, 10, resolution="1K", quality="high"),
+    "flux-3-klein": _image("black-forest-labs/flux-3-image-klein", 0.009, 10, resolution="1K"),
+    "seedream-5.5": _image("bytedance-seed/seedream-5-5", 0.10, 10, resolution="1K",
+                           note="1K · estimate includes all 10 reference slots at $0.008 each."),
+    "seedream-5-flash": _image("bytedance-seed/seedream-5-0-flash", 0.018, 14, resolution="1K"),
+    "gpt-image-2.6-flare": _image("openai/gpt-image-2.6-flare", 0.155648, 16, quality="medium", note=_TOKEN_NOTE),
+    "gpt-image-2.6-sunburst": _image("openai/gpt-image-2.6-sunburst", 0.155648, 16, quality="medium", note=_TOKEN_NOTE),
+    "mai-image-2.7": _image("microsoft/mai-image-2.7", 0.172032, 5, note=_TOKEN_NOTE),
+    "mai-image-2.7-flash": _image("microsoft/mai-image-2.7-flash", 0.0512, 5, note=_TOKEN_NOTE),
+    "qwen-image-2.1-pro": _image("qwen/qwen-image-2.1-pro", 0.046, 10, resolution="1K"),
+    "qwen-image-2.1-turbo": _image("qwen/qwen-image-2.1-turbo", 0.0184, 10, resolution="1K"),
+    "minimax-h3-image": _image("minimax/minimax-h3-image", 0.0249856, 16, resolution="1K", note=_TOKEN_NOTE),
+    "minimax-h3-image-highspeed": _image("minimax/minimax-h3-image-highspeed", 0.0434176, 16, resolution="1K", note=_TOKEN_NOTE),
+    "muse-video-2": _video("meta/muse-video-2", 0.08, 4, 30, reference=True,
+                           note="720p · visual reference only. The opening frame can differ."),
+    "hailuo-3-max": _video("minimax/hailuo-3-max", 0.08, 5, 15, resolution="768p"),
+    "hailuo-3": _video("minimax/hailuo-3", 0.13, 5, 15, resolution="2K", fee=0.04,
+                       note="2K · first frame. Estimate includes a $0.04 image allowance."),
+    "heygen-video-1": _video("heygen/heygen-video-1", 0.05, 5, 30, resolution="768p", fee=0.04,
+                             note="768p · first frame. Estimate allows for reference pricing."),
+    "flux-3.1-video": _video("black-forest-labs/flux-3-1-video", 0.12, 5, 20, quality="high"),
+    "happywan-prime": _video("alibaba/happywan-prime", 0.14, 2, 45),
+    "happywan": _video("alibaba/happywan", 0.10, 2, 45),
+    "gemini-omni-1.2-flash": _video("google/gemini-omni-1.2-flash", 0.069504, 3, 15),
+    "grok-imagine-1.5-lite": _video("x-ai/grok-imagine-video-1.5-lite", 0.03, 1, 15, fee=0.01),
+    "grok-imagine-1.5": _video("x-ai/grok-imagine-video-1.5", 0.14, 1, 15, fee=0.01),
+    "wan-3.0": _video("alibaba/wan-3.0", 0.10, 2, 30),
+    "wan-3.0-prime": _video("alibaba/wan-3.0-prime", 0.14, 2, 30),
+    "runway-gen-4.5": _video("runway/gen-4.5", 0.12, 2, 10),
+    "veo-3.1": _video("google/veo-3.1", 0.40, 4, 8, durations=[4, 6, 8]),
+    "veo-3.1-fast": _video("google/veo-3.1-fast", 0.10, 4, 8, durations=[4, 6, 8]),
+    "veo-3.1-lite": _video("google/veo-3.1-lite", 0.05, 4, 8, durations=[4, 6, 8]),
+})
+
+# 720p at 24 fps, billed per 1,024 pixels per frame.
+for _name, _rate, _limit in [
+    ("seedance-2.5", 0.0000107, 30), ("seedance-2.5-flash", 0.000007, 30),
+    ("seedance-2.0-mini", 0.0000035, 15), ("seedance-2.0-fast", 0.0000056, 15),
+    ("seedance-2.0", 0.000007, 15),
+]:
+    MODELS[_name + "-or" if _name == "seedance-2.0" else _name] = _video(
+        "bytedance/" + _name, _rate * 21600, 4, _limit, note="720p · token estimate at 24 fps",
+    )
+
+
+def default_seconds(key):
+    return MODELS.get(key, {}).get("default_seconds", 5) if isinstance(key, str) else 5
+
+
 AUDIO_TYPES = {
     "ambient": {"label": "Ambient", "description": "Background atmosphere and environmental sounds"},
     "music": {"label": "Music", "description": "Background music or beat"},
@@ -196,8 +269,8 @@ AUDIO_TYPES = {
     "none": {"label": "None", "description": "No audio"},
 }
 
-DEFAULT_IMAGE_MODEL = os.environ.get("SCENEFORGE_IMAGE_MODEL", "flux-schnell")
-DEFAULT_VIDEO_MODEL = os.environ.get("SCENEFORGE_VIDEO_MODEL", "seedance-1.5-pro")
+DEFAULT_IMAGE_MODEL = os.environ.get("SCENEFORGE_IMAGE_MODEL", "muse-image-2")
+DEFAULT_VIDEO_MODEL = os.environ.get("SCENEFORGE_VIDEO_MODEL", "wan-3.0")
 DEFAULT_LLM_MODEL = os.environ.get(
     "SCENEFORGE_LLM_MODEL", "meta-llama/Llama-3.3-70B-Instruct-Turbo"
 )
@@ -210,37 +283,37 @@ SHOT_TYPES = {
         "label": "Hero shot",
         "description": "Key product or character moment — highest quality",
         "color": "#d4a04a",
-        "recommended_video": "seedance-2.0-or",
+        "recommended_video": "seedance-2.5",
     },
     "detail": {
         "label": "Detail / Close-up",
         "description": "Tight on product details, textures, accessories",
         "color": "#5b9bd5",
-        "recommended_video": "seedance-1.5-pro",
+        "recommended_video": "gemini-omni-1.2-flash",
     },
     "transition": {
         "label": "Transition",
         "description": "Scene change, pan, or connecting shot",
         "color": "#888888",
-        "recommended_video": "kling-2.1",
+        "recommended_video": "grok-imagine-1.5-lite",
     },
     "broll": {
         "label": "B-roll",
         "description": "Ambient, atmosphere, background movement",
         "color": "#6baa75",
-        "recommended_video": "kling-2.1",
+        "recommended_video": "grok-imagine-1.5-lite",
     },
     "wide": {
         "label": "Wide / Establishing",
         "description": "Full scene, setting, or environment",
         "color": "#9b72aa",
-        "recommended_video": "kling-2.1",
+        "recommended_video": "grok-imagine-1.5-lite",
     },
     "overhead": {
         "label": "Overhead / Flat lay",
         "description": "Top-down product arrangement",
         "color": "#c47a5a",
-        "recommended_video": "kling-2.1",
+        "recommended_video": "grok-imagine-1.5-lite",
     },
 }
 
@@ -260,7 +333,7 @@ def recommend_model(shot_type: str = "", budget_remaining: float | None = None,
     if budget_remaining is not None and budget_remaining < 1.0:
         cheapest = min(
             (k for k, m in MODELS.items()
-             if m["kind"] == "video" and k not in ("fake-video",)),
+             if m["kind"] == "video" and k != "fake-video" and not m.get("retired") and 5 in m.get("durations", [5])),
             key=lambda k: MODELS[k]["price"],
             default=fallback,
         )
@@ -432,8 +505,10 @@ def runpod_endpoint_id(profile=None) -> str:
     return _credential(profile, "runpod_endpoint", "RUNPOD_ENDPOINT_ID", "RunPod endpoint ID")
 
 
-def media_quote(key: str, kind: str, seconds: int = 5) -> dict:
+def media_quote(key: str, kind: str, seconds: int | None = None) -> dict:
     """Estimate the most expensive eligible route after a submission rejection."""
+    if seconds is None:
+        seconds = default_seconds(key)
     candidates = []
     prices = []
     while key not in candidates:
@@ -449,7 +524,7 @@ def media_quote(key: str, kind: str, seconds: int = 5) -> dict:
                 if seconds != 5 and "price_per_s" not in model:
                     raise ValueError(f"Only five-second pricing is available for {key}.")
             if "price_per_s" in model:
-                price = model["price_per_s"] * seconds
+                price = model["price_per_s"] * seconds + model.get("input_fee", 0)
         if not math.isfinite(price) or price < 0:
             raise ValueError("Check the model price.")
         prices.append(round(price, 8))
@@ -463,8 +538,10 @@ def resolve_model(key: str, kind: str) -> dict:
     """Look up a model by registry key, enforcing kind ('image' or 'video')."""
     model = MODELS.get(key)
     if model is None:
-        valid = ", ".join(k for k, m in MODELS.items() if m["kind"] == kind)
+        valid = ", ".join(k for k, m in MODELS.items() if m["kind"] == kind and not m.get("retired"))
         raise ValueError(f"Unknown {kind} model '{key}'. Valid options: {valid}")
+    if model.get("retired"):
+        raise ValueError(f"{key} is no longer available. Choose another {kind} model in settings.")
     if model["kind"] != kind:
         raise ValueError(f"Model '{key}' is a {model['kind']} model, not {kind}")
     return {"key": key, **model}

@@ -120,9 +120,10 @@ class ImageAttempt:
     scene: Scene
     snapshot: dict
     id: str | None = None
+    on_saved: Callable[[], None] | None = None
 
 
-# The worker records this snapshot only if the backend returns a submission ID.
+# Only asynchronous requests need a recovery snapshot in the project.
 take_attempt: ContextVar[tuple[Project, str, ClipArtifact] | None] = ContextVar("take_attempt", default=None)
 image_attempt: ContextVar[ImageAttempt | None] = ContextVar("image_attempt", default=None)
 
@@ -220,6 +221,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 **{**attempt.snapshot, "meta": meta},
             ))
             project.save()
+            if attempt.on_saved:
+                attempt.on_saved()
             if generated_hashes is not None:
                 generated_hashes[sc.images[-1].file] = reference_digest(out)
             count += 1
@@ -266,7 +269,7 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
             check_generation()
             result = backend.generate_clip(
                 prompt, pending,
-                image=image, seconds=5,
+                image=image, seconds=config.default_seconds(model_key),
                 width=project.settings.width, height=project.settings.height,
                 timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
             )
@@ -363,7 +366,7 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
         try:
             result = backend.generate_clip(
                 prompt, pending,
-                image=image, seconds=5,
+                image=image, seconds=config.default_seconds(model_key),
                 width=project.settings.width, height=project.settings.height,
                 timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
             )

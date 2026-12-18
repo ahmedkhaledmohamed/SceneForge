@@ -48,10 +48,12 @@ function CheckSubmission({ jobId, index, receipt }: {
 
   return (
     <div className="row">
-      <button className="ghost" disabled={busy}
+      {receipt.job_id === null ? (
+        <span>Image unavailable. This request has no remote job to retrieve. Check billing before retrying.</span>
+      ) : <button className="ghost" disabled={busy}
         onClick={() => { restore.reset(); download.reset(); check.mutate(); }}>
         {check.isPending ? "Checking…" : "Check provider status"}
-      </button>
+      </button>}
       {check.data?.status === "completed" && (
         <button disabled={busy} onClick={() => download.mutate()}>
           {download.isPending ? "Retrieving…" : "Download result"}
@@ -95,9 +97,10 @@ function CheckSubmission({ jobId, index, receipt }: {
 function Receipts({ job }: { job: Job }) {
   return job.submissions?.map((receipt, index) => {
     const { provider, job_id, step, clip_id, scene_id, take, shot_name } = receipt;
+    if (job_id === null && receipt.recorded_usd == null) return null;
     return (
       <div key={[job.id, index, provider, job_id].join("/")}>
-        {[scene_id, shot_name, take && `Take ${take}`, clip_id || (!scene_id && step), provider].filter(Boolean).join(" · ")} · <code>{job_id}</code>
+        {[scene_id, shot_name, take && `Take ${take}`, clip_id || (!scene_id && step), provider].filter(Boolean).join(" · ")}{job_id && <> · <code>{job_id}</code></>}
         {job.id && <CheckSubmission jobId={job.id} index={index} receipt={receipt} />}
       </div>
     );

@@ -1,6 +1,7 @@
 .git
 .venv
 .env
+**/.sceneforge-key
 __pycache__
 *.pyc
 *.egg-info

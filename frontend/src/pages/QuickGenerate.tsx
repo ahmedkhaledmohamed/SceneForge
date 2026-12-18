@@ -1,6 +1,6 @@
 import JobBanner from "../components/JobBanner";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
 import { CostBadge, ModelPills } from "../components/ModelPills";
@@ -10,18 +10,16 @@ import { useModels } from "../hooks";
 export default function QuickGenerate() {
   const { prof = "" } = useParams();
   const [mode, setMode] = useState<"image" | "video">("image");
-  const [model, setModel] = useState("flux-schnell");
+  const [choices, setChoices] = useState<Record<string, string>>({});
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const { data: models } = useModels();
 
-  // Switch default model when mode changes
-  useEffect(() => {
-    if (mode === "image") setModel("flux-schnell");
-    else setModel("kling-2.1");
-  }, [mode]);
+  const { data: profile } = useQuery({ queryKey: ["profile", prof], queryFn: () => api.profile(prof) });
+  const model = choices[mode] ?? (mode === "image" ? profile?.defaults.image_model : profile?.defaults.video_model) ?? "";
+  const available = models?.[model]?.kind === mode;
 
   const resultsQuery = useQuery({
     queryKey: ["quick-results", prof],
@@ -34,7 +32,7 @@ export default function QuickGenerate() {
   const generating = submitting || results?.job?.status === "running";
 
   const handleGenerate = async () => {
-    if (generating) return;
+    if (generating || !available) return;
     if (!prompt.trim() && mode === "image") {
       toastError("Enter a prompt");
       return;
@@ -71,7 +69,7 @@ export default function QuickGenerate() {
     <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 80px)" }}>
       <JobBanner job={results?.job ?? null} />
       {/* Results area */}
-      <div style={{ flex: 1, overflowY: "auto", paddingBottom: 200 }}>
+      <div style={{ flex: 1, overflowY: "auto", paddingBottom: 24 }}>
         <h1>Quick Generate</h1>
         <p className="muted" style={{ marginBottom: 20 }}>
           Generate images or videos without creating a project. Results can be saved to any project later.
@@ -145,15 +143,13 @@ export default function QuickGenerate() {
 
       {/* Prompt bar — pinned at bottom */}
       <div style={{
-        position: "fixed",
+        position: "sticky",
         bottom: 0,
-        left: 0,
-        right: 0,
         background: "rgba(10, 10, 15, 0.85)",
         backdropFilter: "blur(20px)",
         WebkitBackdropFilter: "blur(20px)",
         borderTop: "1px solid var(--glass-border)",
-        padding: "16px 24px 20px",
+        padding: "16px 0 20px",
         zIndex: 20,
       }}>
         <div style={{ maxWidth: 1160, margin: "0 auto" }}>
@@ -176,11 +172,11 @@ export default function QuickGenerate() {
               </button>
             </div>
 
-            <ModelPills kind={mode === "image" ? "image" : "video"} value={model} onChange={setModel} />
+            <ModelPills kind={mode} value={model} onChange={key => setChoices({ ...choices, [mode]: key })} />
           </div>
 
           {/* Upload area + prompt + generate */}
-          <div className="row" style={{ gap: 10 }}>
+          <div className="row quick-prompt" style={{ gap: 10 }}>
             {/* File upload */}
             <button
               className="ghost"
@@ -223,7 +219,7 @@ export default function QuickGenerate() {
             {/* Generate button */}
             <button
               onClick={handleGenerate}
-              disabled={generating}
+              disabled={generating || !available}
               style={{ flexShrink: 0, padding: "10px 20px", fontSize: "0.85rem" }}
             >
               {generating ? "..." : "Generate"}
