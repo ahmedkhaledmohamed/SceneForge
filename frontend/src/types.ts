@@ -171,6 +171,8 @@ export interface Project {
   clips: ProjectClip[];
   clip_targets?: ClipTarget[];
   shot_clip_targets?: ClipTarget[];
+  selected_shots?: ClipTarget[];
+  sequence_render?: { revision: string; duration: number } | null;
   sequence: string[];
   captions: Record<string, CaptionResult>;
   job: Job | null;
