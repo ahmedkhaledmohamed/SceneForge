@@ -59,6 +59,7 @@ export interface Scene {
   images: ImageArtifact[];
   selected_image: number | null;
   clips: ClipArtifact[];
+  applied_direction?: Record<string, string>;
   prompt_preview?: string | null;
 }
 

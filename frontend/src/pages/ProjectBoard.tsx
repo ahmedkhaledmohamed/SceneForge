@@ -2812,7 +2812,11 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
     onSuccess: () => refresh(),
     onError: error => { toastError(String(error)); refresh(); },
   });
-  const locked = busy || saving || doRender.isPending || exporting || timing.isPending || stepHistory.isPending;
+  const downloadClips = useMutation({
+    mutationFn: () => api.downloadClips(prof, slug, history!.revision),
+    onError: error => { toastError(String(error)); refresh(); },
+  });
+  const locked = busy || saving || downloadClips.isPending || doRender.isPending || exporting || timing.isPending || stepHistory.isPending;
   const render = project.sequence_render;
   const preview = render && media(prof, slug, "output/sequence.mp4") + "?v=" + render.revision;
 
@@ -2897,6 +2901,10 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
           >
             Render sequence
           </button>
+          <button className="ghost" disabled={locked || missing || !history || !localSeq.length}
+            onClick={() => downloadClips.mutate()}>
+            {downloadClips.isPending ? "Preparing clips…" : "Download original clips"}
+          </button>
           <select
             value=""
             aria-label="Export for platform"
@@ -2964,6 +2972,10 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
         <p className="muted">Render this sequence to preview or export the current edit.</p>
       )}
 
+      {localSeq.length > 0 && <p className="muted">
+        Original clips are numbered in sequence order for CapCut or another editor.
+        Render the sequence to include trims, timing and volume changes.
+      </p>}
       {localSeq.length === 0 && (
         <p className="muted">
           Import an MP4 or MOV up to 200 MB, or add completed clips from below.

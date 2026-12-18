@@ -381,6 +381,8 @@ export const api = {
         volumes, previous_volumes: previousVolumes, edit_revision, history_revision,
       }),
     }),
+  downloadClips: (prof: string, slug: string, revision: string) =>
+    downloadFile(`${p(prof, slug)}/sequence/originals.zip?revision=${encodeURIComponent(revision)}`, "GET", `${slug}-clips.zip`),
   renderSequence: (prof: string, slug: string) =>
     request(`${p(prof, slug)}/sequence/render`, { method: "POST" }),
 
