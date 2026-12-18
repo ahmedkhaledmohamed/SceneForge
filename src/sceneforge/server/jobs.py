@@ -37,7 +37,7 @@ class Job:
             raise ValueError("Invalid job identifier")
         return self.root / f".job.stop.{self.id}"
 
-    def submitted(self, provider: str, job_id: str, model: dict | None = None):
+    def submitted(self, provider: str, job_id: str | None, model: dict | None = None):
         receipt = {"provider": provider, "job_id": job_id, "step": self.current}
         attempt = image_attempt.get()
         if attempt and model and model.get("kind") == "image":
@@ -56,6 +56,28 @@ class Job:
         self.submissions.append(receipt)
         self.save()
         if attempt and attempt.id:
+            if job_id is None:
+                # Reserve before sending. A lost response cannot be polled or replayed.
+                project = attempt.project
+                project.record_submission(receipt)
+
+                def clear():
+                    self.submissions.remove(receipt)
+                    self.save()
+
+                def settle(amount):
+                    cost = project.submission_cost(attempt.id)
+                    if amount is None:
+                        project.prior_costs.remove(cost)
+                        project.save()
+                        clear()
+                    else:
+                        cost.usd = amount
+                        cost.confirmed = True
+                        project.save()
+
+                attempt.on_saved = clear
+                return settle
             # Keep creative inputs in the project, never in the job checkpoint.
             attempt.scene.pending_images[attempt.id] = attempt.snapshot
             attempt.project.record_submission(receipt)
@@ -75,7 +97,7 @@ class Job:
 
         def estimated_cost():
             if "price_per_s" in model and clip.seconds:
-                return round(model["price_per_s"] * clip.seconds, 8)
+                return round(model["price_per_s"] * clip.seconds + model.get("input_fee", 0), 8)
             return model.get("price", 0)
 
         def capture(provider, job_id, submitted_model):

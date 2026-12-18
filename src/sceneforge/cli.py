@@ -133,6 +133,8 @@ def models(kind: str = typer.Argument(None, help="Filter: image or video")):
         _fail("Kind must be 'image' or 'video'")
     typer.echo(f"{'MODEL':<18} {'KIND':<6} {'PRICE':<8} {'I2V':<10} {'REFS':<5} NOTES")
     for key, model in config.MODELS.items():
+        if model.get("retired"):
+            continue
         if kind and model["kind"] != kind:
             continue
         i2v = {True: "yes", False: "no", None: "unverified"}.get(
@@ -532,12 +534,8 @@ def assign_profile(
     directory: Path = typer.Option(None, "--dir", help="SceneForge home directory"),
 ):
     """Assign an unowned legacy profile locally. Existing owners cannot be replaced."""
-    import fcntl
-    import json
-    import os
-    from tempfile import NamedTemporaryFile
-
-    from .profile import PROFILE_FILE, home_dir
+    from .profile import PROFILE_FILE, home_dir, read_profile, write_profile
+    from .server.jobs import claim_project
     from .server.auth import AuthDB
 
     home = (directory or home_dir()).resolve()
@@ -553,28 +551,17 @@ def assign_profile(
     if not user:
         raise typer.BadParameter("No Studio account has this ID.")
 
-    # Lock the directory because the profile file is atomically replaced.
-    fd = os.open(root, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        data = json.loads(path.read_text())
+    lock = claim_project(root)
+    if lock is None:
+        raise typer.BadParameter("Profile is busy. Try again when the current write finishes.")
+    with lock:
+        data = read_profile(root)
         if data.get("owner_id"):
             raise typer.BadParameter("This profile already has an owner.")
         typer.confirm(f"Assign {slug} to {user['email']} ({user_id}) and clear prior shares?",
                       abort=True)
-        data.update(owner_id=user_id, shared_with=[])
-        with NamedTemporaryFile("w", dir=root, delete=False) as stream:
-            tmp = Path(stream.name)
-            try:
-                json.dump(data, stream, indent=2)
-                stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-                os.replace(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
-    finally:
-        os.close(fd)
+        data.update(owner_id=user_id, shared_with=[], provider_users=[])
+        write_profile(root, data)
     typer.echo(f"Assigned {slug}.")
 
 

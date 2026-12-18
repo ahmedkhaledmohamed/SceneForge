@@ -1,3 +1,4 @@
+import { ModelPills } from "../components/ModelPills";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -32,7 +33,7 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
   const clipImportRef = useRef<HTMLInputElement>(null);
 
   const videoModel = model ?? proj.settings.video_model;
-  const price = models?.[videoModel]?.estimates[5] ?? 0;
+  const price = models?.[videoModel]?.estimates[models[videoModel].default_seconds ?? 5] ?? 0;
   const sourceIndex = imageIndex ?? scene.selected_image ?? 0;
 
   const generate = useMutation({
@@ -100,13 +101,7 @@ function TakeList({ prof, slug, sid, proj, scene, isDemo }: {
           ))}
         </div>
         <div className="row">
-          <select value={videoModel} onChange={(e) => setModel(e.target.value)}>
-            {Object.entries(models ?? {})
-              .filter(([, m]) => m.kind === "video")
-              .map(([key, m]) => (
-                <option key={key} value={key}>{key} (${m.estimates[5]}/clip)</option>
-              ))}
-          </select>
+          <ModelPills kind="video" value={videoModel} onChange={setModel} />
           <input
             type="number" min={1} max={6} value={count}
             onChange={(e) => setCount(Number(e.target.value))}

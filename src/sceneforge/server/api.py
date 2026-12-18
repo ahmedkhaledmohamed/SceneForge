@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import zipfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
@@ -159,7 +160,7 @@ def _sequence_editor(project, profile):
     durations = [lengths[cid] for cid in project.sequence]
     if not all(durations) or project.settings.clip_speed <= 0:
         return None
-    state = [profile.root.name, project.root.name, settings, inputs, durations]
+    state = [profile.root.name, profile.provider_revision, project.root.name, settings, inputs, durations]
     return {**settings, "revision": hashlib.sha256(json.dumps(state).encode()).hexdigest()}
 
 
@@ -394,6 +395,7 @@ def make_router(home: Path) -> APIRouter:
             profile = load_profile(prof)
 
             actor = getattr(request.state, "provider_actor", None)
+            revision = getattr(request.state, "provider_revision", None)
 
             def wrapped(log, job):
                 from ..backends.base import check_generation, stop_requested
@@ -401,7 +403,13 @@ def make_router(home: Path) -> APIRouter:
                 stop = stop_requested.get()
                 token = None
                 if actor:
-                    token = stop_requested.set(lambda: (stop and stop()) or not can_generate(load_profile(prof), actor))
+                    def should_stop():
+                        if stop and stop():
+                            return True
+                        current = load_profile(prof)
+                        return current.provider_revision != revision or not can_generate(current, actor)
+
+                    token = stop_requested.set(should_stop)
                 config.set_active_profile(profile)
                 try:
                     check_generation()
@@ -442,8 +450,8 @@ def make_router(home: Path) -> APIRouter:
         profile = load_profile(prof)
         if not can_generate(profile, actor):
             raise _err(403, "provider_access", "The profile owner must allow provider use in Settings.")
-        if actor != profile.owner_id:
-            request.state.provider_actor = actor
+        request.state.provider_actor = actor
+        request.state.provider_revision = profile.provider_revision
 
     profile_write = [Depends(reserve_profile)]
     provider_access = [Depends(require_provider)]
@@ -455,6 +463,8 @@ def make_router(home: Path) -> APIRouter:
     def models():
         result = {}
         for key, model in config.MODELS.items():
+            if model.get("retired"):
+                continue
             prices = {}
             for seconds in model.get("durations", [5]):
                 try:
@@ -464,7 +474,7 @@ def make_router(home: Path) -> APIRouter:
             result[key] = {**model, "estimates": prices}
         return result
 
-    def unit_price(key, kind, seconds=5):
+    def unit_price(key, kind, seconds=None):
         try:
             return config.media_quote(key, kind, seconds)["unit_usd"]
         except (ValueError, TypeError, KeyError) as exc:
@@ -508,12 +518,14 @@ def make_router(home: Path) -> APIRouter:
     @router.post("/profiles/{prof}/quick-generate", status_code=202, dependencies=provider_access)
     async def quick_generate(prof: str, request: Request,
                              prompt: str = Form(""),
-                             model: str = Form("flux-schnell"),
+                             model: str = Form("muse-image-2"),
                              mode: str = Form("image"),
                              file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = _quick_project(prof)
 
+        if mode in ("image", "video"):
+            unit_price(model, mode)
         if mode == "image":
             scene_id = f"qg-{len(project.scenes) + 1:04d}"
             # Auto-attach profile's main character for multi-ref composition
@@ -550,6 +562,7 @@ def make_router(home: Path) -> APIRouter:
                 prompt=prompt or "gentle motion",
                 model=model,
             )
+            clip.seconds = config.default_seconds(model)
             project.save()
 
             def job(log, _job=None):
@@ -760,6 +773,7 @@ def make_router(home: Path) -> APIRouter:
         doc["owned"] = actor == profile.owner_id
         doc["can_generate"] = can_generate(profile, actor)
         doc.pop("keys", None)
+        doc.pop("provider_revision", None)
         doc["slug"] = prof
         doc["has_keys"] = (bool(profile.text_model and profile.text_model == config.ollama_model())
                            if profile.text_provider == "ollama"
@@ -844,6 +858,7 @@ def make_router(home: Path) -> APIRouter:
             return s[:4] + "..." + s[-4:]
 
         return {
+            "revision": profile.provider_revision,
             "keys": {
                 "together": mask(profile.keys.together),
                 "openrouter": mask(profile.keys.openrouter),
@@ -911,6 +926,9 @@ def make_router(home: Path) -> APIRouter:
     @router.patch("/profiles/{prof}/settings", dependencies=profile_write)
     def patch_settings(prof: str, request: Request, payload: dict):
         profile = require_owner(request, prof)
+        if payload.get("revision", profile.provider_revision) != profile.provider_revision:
+            raise _err(409, "changed", "Provider settings changed. Reload before saving.")
+        previous = (replace(profile.keys), profile.text_provider, profile.text_model)
         if "text_provider" in payload or "text_model" in payload:
             provider = payload.get("text_provider")
             model = payload.get("text_model")
@@ -930,6 +948,8 @@ def make_router(home: Path) -> APIRouter:
             if field not in {"together", "openrouter", "runpod_api", "runpod_endpoint"} or not isinstance(value, str):
                 raise _err(400, "invalid", "Check provider settings.")
             setattr(profile.keys, field, value.strip())
+        if previous != (profile.keys, profile.text_provider, profile.text_model):
+            profile.provider_revision = secrets.token_hex(16)
         profile.save()
         return get_settings(prof, request)
 
@@ -1638,7 +1658,7 @@ def make_router(home: Path) -> APIRouter:
             if scene.pose:
                 concept += f"\nPose: {scene.pose}"
         brief = with_direction(resolve(profile, project, scene, shared_only=True), concept)
-        state = [profile.root.name, project.root.name, brief, style, character_id, character_desc,
+        state = [profile.root.name, profile.provider_revision, project.root.name, brief, style, character_id, character_desc,
                  sid, [shot.id for shot in scene.shots] if scene else [sc.id for sc in project.scenes]]
         revision = hashlib.sha256(json.dumps(state).encode()).hexdigest()
         return scene, brief, style, character_desc, revision
@@ -1883,7 +1903,7 @@ def make_router(home: Path) -> APIRouter:
         shot_id = source.meta.get("context", {}).get("shot_id")
         if shot_id and not any(shot.id == shot_id for shot in scene.shots):
             raise _err(409, "changed", "The original shot has been removed.")
-        upgrade_model = payload.get("model", "nano-banana-pro")
+        upgrade_model = payload.get("model", "nano-banana-3")
         if source.model == upgrade_model:
             raise _err(400, "invalid", f"Image already uses {upgrade_model}")
         try:
@@ -2108,7 +2128,7 @@ def make_router(home: Path) -> APIRouter:
                     "budget_usd": project.budget_usd, "spent_usd": project.spent_usd}
         checkpoint = project.root / ".job.json"
         previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
-        state = [profile.root.name, project.root.name, previous, named, single, additional, targets, estimate, hashes,
+        state = [profile.root.name, profile.provider_revision, project.root.name, previous, named, single, additional, targets, estimate, hashes,
                  asdict(project), asdict(profile.direction), [asdict(c) for c in profile.characters]]
         estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
         return estimate, todo, hashes
@@ -2339,7 +2359,7 @@ def make_router(home: Path) -> APIRouter:
             raise _err(400, "invalid", "Invalid history offset.")
         return jobs.history(load_project(prof, slug), offset)
 
-    def saved_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
+    def saved_submission(prof: str, slug: str, job_id: str, index: int, request: Request, *, billing=False):
         require_access(request, prof)
         root = project_root(prof, slug)
         job = jobs.get(root)
@@ -2351,6 +2371,8 @@ def make_router(home: Path) -> APIRouter:
             raise _err(409, "conflict", "Only stopped, failed or interrupted jobs can be checked.")
         if not 0 <= index < len(job.submissions):
             raise _err(404, "not_found", "No such submission.")
+        if not billing and job.submissions[index].get("job_id") is None:
+            raise _err(409, "inline", "This image request has no remote job to retrieve.")
         return job.submissions[index]
 
     @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}", dependencies=provider_access)
@@ -2370,7 +2392,7 @@ def make_router(home: Path) -> APIRouter:
         import math
 
         require_owner(request, prof)
-        receipt = saved_submission(prof, slug, job_id, index, request)
+        receipt = saved_submission(prof, slug, job_id, index, request, billing=True)
         project = load_project(prof, slug)
         cost = project.submission_cost(receipt.get("attempt"))
         if not cost or cost.confirmed:
@@ -2539,7 +2561,7 @@ def make_router(home: Path) -> APIRouter:
             prompt=payload.get("prompt", ""),
             model=payload.get("model") or project.settings.video_model,
         )
-        clip.seconds = payload.get("seconds", 5)
+        clip.seconds = payload.get("seconds", config.default_seconds(clip.model))
         if type(clip.seconds) is not int or clip.seconds <= 0:
             raise _err(400, "invalid", "Choose a positive whole number of seconds.")
         shot_type = (payload.get("shot_type") or "").strip()
@@ -2595,7 +2617,7 @@ def make_router(home: Path) -> APIRouter:
         if cid is not None:
             clip = find_or_404(project.find_clip, cid)
             if upgrade:
-                clip = clip_draft(project, clip, payload.get("model") or "seedance-2.0-or")
+                clip = clip_draft(project, clip, payload.get("model") or "seedance-2.5")
             elif clip.status != "pending" or clip.meta.get("attempt"):
                 raise _err(409, "changed", "Review the previous job or create a new draft with Refine.")
             clips = [clip]
@@ -2607,7 +2629,7 @@ def make_router(home: Path) -> APIRouter:
         else:
             targets = project.clip_targets(named)
             model = video_route(project, payload.get("model", "auto"))
-            seconds = payload.get("seconds", 5)
+            seconds = payload.get("seconds", config.default_seconds(model))
             if "targets" in payload and (payload["targets"] != targets or
                                          payload.get("unit_price") != unit_price(model, "video", seconds)):
                 raise _err(409, "changed", "Selection or price changed. Review the batch again.")
@@ -2645,7 +2667,8 @@ def make_router(home: Path) -> APIRouter:
                     "spent_usd": project.spent_usd}
         checkpoint = project.root / ".job.json"
         previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
-        state = [project.root.parent.parent.name, project.root.name, revision, previous,
+        profile = load_profile(project.root.parent.parent.name)
+        state = [profile.root.name, profile.provider_revision, project.root.name, revision, previous,
                  pending, named, cid, upgrade, estimate, digests]
         estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
         return estimate, clips, digests
@@ -2797,6 +2820,13 @@ def make_router(home: Path) -> APIRouter:
             raise _err(409, "changed", "Refine this clip in a new draft to preserve the previous job.")
         if clip.status != "pending" and payload.keys() - {"shot_type"}:
             raise _err(409, "changed", "Use Refine to edit the generation request.")
+        if (payload.get("previous_model", clip.model) != clip.model
+                or payload.get("previous_seconds", clip.seconds) != clip.seconds):
+            raise _err(409, "changed", "This draft changed. Close and reopen it to review the current settings.")
+        if "model" in payload or "seconds" in payload:
+            model = payload.get("model", clip.model or project.settings.video_model)
+            if model != "auto":
+                unit_price(model, "video", payload.get("seconds", clip.seconds))
         if "prompt" in payload:
             clip.prompt = payload["prompt"]
         if "model" in payload:
@@ -2935,7 +2965,7 @@ def make_router(home: Path) -> APIRouter:
         image, todo, hashes = image_batch_plan(profile, project, {"model": payload.get("image_model")})
         model = video_route(project, payload.get("video_model") or project.settings.video_model,
                             reserved=image["cost_usd"])
-        seconds = payload.get("seconds", 5)
+        seconds = payload.get("seconds", config.default_seconds(model))
         try:
             video = config.media_quote(model, "video", seconds)
         except (TypeError, KeyError, ValueError) as exc:
@@ -3064,7 +3094,7 @@ def make_router(home: Path) -> APIRouter:
             raise _err(409, "changed", "The project already has scenes or generated clips. Continue from the board.")
         num_scenes = payload.get("num_scenes", 8)
         options = project.settings.image_options
-        seconds = payload.get("seconds", 5)
+        seconds = payload.get("seconds", config.default_seconds(payload.get("video_model") or project.settings.video_model))
         if (type(num_scenes) is not int or not 1 <= num_scenes <= 20
                 or type(options) is not int or not 1 <= options <= 4
                 or type(seconds) is not int or seconds <= 0):
@@ -3111,7 +3141,7 @@ def make_router(home: Path) -> APIRouter:
             "style": project.style.anchor or "", "character": character_desc,
         }
         revision = hashlib.sha256(json.dumps(asdict(project), sort_keys=True, default=str).encode()).hexdigest()
-        state = [revision, profile.root.name, project.root.name, asdict(profile.direction),
+        state = [revision, profile.root.name, profile.provider_revision, project.root.name, asdict(profile.direction),
                  character_desc, hashes, estimate]
         fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
         checkpoint = project.root / ".job.json"

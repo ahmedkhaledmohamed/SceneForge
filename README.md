@@ -97,16 +97,16 @@ site/                   static landing page
 # Railway (recommended — auto-deploy from GitHub, ~$5/month)
 # 1. Connect repo at railway.app
 # 2. Add volume at /data
-# 3. Set env: TOGETHER_API_KEY, OPENROUTER_API_KEY, SCENEFORGE_PASSWORD
+# 3. Generate SCENEFORGE_CREDENTIAL_KEY once with openssl rand -hex 32. Store it as a deployment secret and keep it for restores.
 # 4. Deploy — Dockerfile handles everything
 
-# Or Docker directly:
+# Or Docker with the same persistent secret exported in your shell:
 docker build -t sceneforge .
 docker run -p 8000:8000 -v sceneforge-data:/data \
-  -e TOGETHER_API_KEY=key -e SCENEFORGE_PASSWORD=pass sceneforge
+  -e SCENEFORGE_CREDENTIAL_KEY sceneforge
 ```
 
-API keys can also be set per-profile in Settings.
+Set provider API keys per profile in Settings.
 
 ## Development
 

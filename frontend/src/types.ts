@@ -260,7 +260,7 @@ export interface Job {
     kind?: "image" | "take";
     take?: number;
     scene_id?: string;
-    job_id: string;
+    job_id: string | null;
     step: string;
     clip_id?: string;
     shot_name?: string;
@@ -278,6 +278,8 @@ export interface Job {
 }
 
 export interface ModelInfo {
+  default_seconds?: number;
+  backend?: string;
   estimates: Record<number, number>;
   fallback?: string;
   kind: "image" | "video";

@@ -1,6 +1,9 @@
 import { useModels } from "../hooks";
 
-export function ModelPills({ kind, value, onChange }: {
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+
+export function ModelPills({ kind, value, onChange, duration }: {
+  duration?: number;
   kind: "image" | "video" | "inpaint";
   value: string;
   onChange: (v: string) => void;
@@ -8,39 +11,38 @@ export function ModelPills({ kind, value, onChange }: {
   const { data: models } = useModels();
   const entries = Object.entries(models ?? {}).filter(([, m]) => m.kind === kind);
 
+  const selected = entries.find(([key]) => key === value)?.[1];
+  const providers = [...new Set(entries.map(([, m]) => m.backend ?? "Demo"))];
   return (
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-      {entries.map(([key, m]) => (
-        <button
-          key={key}
-          className={value === key ? "" : "ghost"}
-          onClick={() => onChange(key)}
-          style={{
-            fontSize: "0.72rem",
-            padding: "5px 12px",
-            borderRadius: 20,
-            whiteSpace: "nowrap",
-          }}
-          title={m.fallback ? `Estimate includes fallback to ${m.fallback}. ${m.notes ?? ""}` : m.notes ?? ""}
-        >
-          {key}
-          <span className="muted" style={{ marginLeft: 4, fontSize: "0.64rem" }}>
-            ${m.estimates[5]}{kind === "video" ? " / 5s" : ""}
-          </span>
-          {m.max_refs ? (
-            <span className="muted" style={{ marginLeft: 2, fontSize: "0.58rem" }}>
-              {m.max_refs}refs
-            </span>
-          ) : null}
-        </button>
-      ))}
+    <div style={{ minWidth: 0, maxWidth: "100%" }}>
+      <select aria-label={kind + " model"} value={value} disabled={!entries.length}
+        style={{ width: "100%", maxWidth: "100%" }} onChange={e => onChange(e.target.value)}>
+        {!selected && <option disabled value={value}>{models ? (kind === "video" && value === "auto" ? "Automatic selection" : value + " unavailable · choose a model") : "Loading models…"}</option>}
+        {providers.map(provider => (
+          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider}>
+            {entries.filter(([, m]) => (m.backend ?? "Demo") === provider).map(([key, m]) => {
+              const seconds = duration && m.estimates?.[duration] !== undefined
+                ? duration : m.default_seconds ?? 5;
+              const price = m.estimates?.[seconds] ?? m.price;
+              return <option key={key} value={key}>
+                {key} · ~{usd.format(price)}{kind === "video" ? " / " + seconds + "s" : ""}
+                {m.max_refs ? " · " + m.max_refs + " refs" : ""}
+              </option>;
+            })}
+          </optgroup>
+        ))}
+      </select>
+      {selected && <small className="muted" style={{ display: "block", marginTop: 4 }}>
+        {selected.backend === "openrouter" ? "OpenRouter · " : ""}{selected.notes}
+      </small>}
     </div>
   );
 }
 
 export function CostBadge({ model, count = 1 }: { model: string; count?: number }) {
   const { data: models } = useModels();
-  const price = models?.[model]?.estimates[5] ?? 0;
+  const entry = models?.[model];
+  const price = entry?.estimates?.[entry.default_seconds ?? 5] ?? entry?.price ?? 0;
   const total = price * count;
   if (total === 0) return null;
   return (

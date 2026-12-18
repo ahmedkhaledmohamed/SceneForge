@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../AuthProvider";
@@ -31,11 +31,19 @@ function ProfileSettings({ prof }: { prof: string }) {
     retry: false,
   });
 
-  const [text, setText] = useState<{ text_provider: string; text_model: string }>();
-  const [togetherKey, setTogetherKey] = useState("");
-  const [openrouterKey, setOpenrouterKey] = useState("");
-  const [runpodApi, setRunpodApi] = useState("");
-  const [runpodEndpoint, setRunpodEndpoint] = useState("");
+  type TextSettings = { text_provider: string; text_model: string };
+  const [text, setTextDraft] = useState<TextSettings>();
+  const [revision, setRevision] = useState<string>();
+  // Null means explicit removal. Clearing the input leaves a saved key alone.
+  const [draft, setDraft] = useState<Record<string, string | null>>({});
+  const setText = (value: TextSettings) => {
+    setRevision(revision ?? settings?.revision);
+    setTextDraft(value);
+  };
+  const edit = (key: string, value: string | null) => {
+    setRevision(revision ?? settings?.revision);
+    setDraft({ ...draft, [key]: value });
+  };
 
   const { data: balance } = useQuery({
     queryKey: ["balance", prof],
@@ -54,21 +62,19 @@ function ProfileSettings({ prof }: { prof: string }) {
   const saveKeys = useMutation({
     mutationFn: () => {
       const keys: Record<string, string> = {};
-      if (togetherKey.trim()) keys.together = togetherKey;
-      if (openrouterKey.trim()) keys.openrouter = openrouterKey;
-      if (runpodApi.trim()) keys.runpod_api = runpodApi;
-      if (runpodEndpoint.trim()) keys.runpod_endpoint = runpodEndpoint;
-      return api.patchSettings(prof, keys, text);
+      for (const [key, value] of Object.entries(draft)) {
+        if (value === null || value.trim()) keys[key] = value ?? "";
+      }
+      if (revision === undefined) throw new Error("Reload provider settings.");
+      return api.patchSettings(prof, revision, keys, text);
     },
     onSuccess: async () => {
-      setTogetherKey("");
-      setOpenrouterKey("");
-      setRunpodApi("");
-      setRunpodEndpoint("");
+      setDraft({});
+      setRevision(undefined);
       await Promise.all(["settings", "balance", "profile", "director-estimate"].map(key =>
         client.invalidateQueries({ queryKey: [key, prof] })
       ));
-      setText(undefined);
+      setTextDraft(undefined);
       toastOk("Provider settings saved");
     },
     onError: (e) => toastError(String(e)),
@@ -112,8 +118,15 @@ function ProfileSettings({ prof }: { prof: string }) {
   const router = provider === "openrouter";
   const local = provider === "ollama";
   const unavailable = local && (!settings.ollama_model || model !== settings.ollama_model);
-  const hasKey = router ? settings.has_openrouter || openrouterKey.trim() : settings.has_together || togetherKey.trim();
-  const editedKeys = [togetherKey, openrouterKey, runpodApi, runpodEndpoint].some(key => key.trim());
+  const activeKey = router ? "openrouter" : "together";
+  const hasKey = draft[activeKey] !== null && (draft[activeKey]?.trim() || settings.keys[activeKey]);
+  const editedKeys = Object.values(draft).some(value => value === null || value.trim());
+  const credentials = [
+    ["together", "togetherKey", "Together AI", "paste Together API key"],
+    ["openrouter", "openrouterKey", "OpenRouter", "paste OpenRouter API key"],
+    ["runpod_api", "runpodApi", "RunPod API Key", "paste RunPod API key"],
+    ["runpod_endpoint", "runpodEndpoint", "RunPod Endpoint ID", "endpoint ID"],
+  ] as const;
 
   return (
     <>
@@ -188,7 +201,7 @@ function ProfileSettings({ prof }: { prof: string }) {
         <div className="card">
           <h2 style={{ marginTop: 0 }}>Text generation</h2>
           <p className="muted">This provider receives the brief and relevant context for AI Director,
-            brainstorming, shot lists, prompt enhancement and captions. Image and video providers stay unchanged.</p>
+            brainstorming, shot lists, prompt enhancement and captions. For images and video, choose OpenRouter or a configured RunPod worker in project settings.</p>
           <label htmlFor="textProvider">Text provider</label>
           <select id="textProvider" value={provider} disabled={saveKeys.isPending}
             onChange={event => setText({
@@ -216,50 +229,36 @@ function ProfileSettings({ prof }: { prof: string }) {
           <h2>API keys</h2>
           <p className="muted">{personal ? "These keys apply to your standalone projects." : "These keys apply to projects in this profile."} Studio only uses the keys you save here.</p>
 
-          <label htmlFor="togetherKey">Together AI</label>
-          <div className="row">
-            {settings.has_together && (
-              <span className="mono muted">{settings.keys.together}</span>
-            )}
-            <input id="togetherKey" type="password" disabled={saveKeys.isPending} autoComplete="off" value={togetherKey}
-                   onChange={(e) => setTogetherKey(e.target.value)}
-                   placeholder={settings.has_together ? "replace key" : "paste Together API key"}
-                   style={{ flex: 1 }} />
-          </div>
-
-          <label htmlFor="openrouterKey">OpenRouter</label>
-          <div className="row">
-            {settings.has_openrouter && (
-              <span className="mono muted">{settings.keys.openrouter}</span>
-            )}
-            <input id="openrouterKey" type="password" disabled={saveKeys.isPending} autoComplete="off" value={openrouterKey}
-                   onChange={(e) => setOpenrouterKey(e.target.value)}
-                   placeholder={settings.has_openrouter ? "replace key" : "paste OpenRouter API key"}
-                   style={{ flex: 1 }} />
-          </div>
-
-          <label htmlFor="runpodApi">RunPod API Key</label>
-          <div className="row">
-            {settings.has_runpod && (
-              <span className="mono muted">{settings.keys.runpod_api}</span>
-            )}
-            <input id="runpodApi" type="password" disabled={saveKeys.isPending} autoComplete="off" value={runpodApi}
-                   onChange={(e) => setRunpodApi(e.target.value)}
-                   placeholder={settings.has_runpod ? "replace key" : "paste RunPod API key"}
-                   style={{ flex: 1 }} />
-          </div>
-
-          <label htmlFor="runpodEndpoint">RunPod Endpoint ID</label>
-          <div className="row">
-            {settings.keys.runpod_endpoint && (
-              <span className="mono muted">{settings.keys.runpod_endpoint}</span>
-            )}
-            <input id="runpodEndpoint" type="text" disabled={saveKeys.isPending} autoComplete="off" value={runpodEndpoint}
-                   onChange={(e) => setRunpodEndpoint(e.target.value)}
-                   placeholder="endpoint ID"
-                   style={{ flex: 1 }} />
-          </div>
-
+          {credentials.map(([key, id, label, placeholder]) => {
+            const saved = settings.keys[key];
+            const removing = draft[key] === null;
+            const endpoint = key === "runpod_endpoint";
+            return (
+              <Fragment key={key}>
+                <label htmlFor={id}>{label}</label>
+                <div className="row">
+                  {saved && <span className="mono muted" style={{ overflowWrap: "anywhere" }}>{saved}</span>}
+                  {removing ? <span role="status">Will remove on save</span> : (
+                    <input id={id} type={endpoint ? "text" : "password"} disabled={saveKeys.isPending}
+                      autoComplete="off" value={draft[key] ?? ""} onChange={event => edit(key, event.target.value)}
+                      placeholder={saved && !endpoint ? "replace key" : placeholder} style={{ flex: 1, minWidth: 120 }} />
+                  )}
+                  {saved && (
+                    <button type="button" className="ghost" disabled={saveKeys.isPending}
+                      aria-label={`${removing ? "Keep" : "Remove"} ${label}`}
+                      onClick={() => edit(key, removing ? "" : null)}>
+                      {removing ? "Keep" : "Remove"}
+                    </button>
+                  )}
+                </div>
+              </Fragment>
+            );
+          })}
+          {(editedKeys || text) && <p className="muted">
+            Changing provider settings stops active generation batches after the current request.
+            Accepted requests may still incur charges.
+            {Object.values(draft).includes(null) && " Removing a key here leaves it active with the provider."}
+          </p>}
           <div className="row" style={{ marginTop: 14 }}>
             <button onClick={() => saveKeys.mutate()}
                     disabled={saveKeys.isPending || (!text && !editedKeys) || (router && !model.trim())}>

@@ -1,5 +1,6 @@
 # Secrets
 .env
+**/.sceneforge-key
 
 # Python
 __pycache__/
