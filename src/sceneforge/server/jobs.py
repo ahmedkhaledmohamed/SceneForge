@@ -37,6 +37,35 @@ class Job:
             raise ValueError("Invalid job identifier")
         return self.root / f".job.stop.{self.id}"
 
+    def _video_submission(self, project, receipt):
+        # Attach the returned job ID to the reservation for this exact attempt.
+        if receipt["job_id"] is not None:
+            for existing in reversed(self.submissions):
+                if (existing.get("attempt") == receipt["attempt"]
+                        and existing["provider"] == receipt["provider"] and existing["job_id"] is None):
+                    existing["job_id"] = receipt["job_id"]
+                    self.save()
+                    return
+        self.submissions.append(receipt)
+        self.save()
+        project.record_submission(receipt)
+        if receipt["job_id"] is None:
+            return self._settlement(project, receipt)
+
+    def _settlement(self, project, receipt):
+        def settle(amount):
+            cost = project.submission_cost(receipt["attempt"])
+            if amount is None:
+                project.prior_costs.remove(cost)
+                project.save()
+                self.submissions.remove(receipt)
+                self.save()
+            else:
+                cost.usd = amount
+                cost.confirmed = True
+                project.save()
+        return settle
+
     def submitted(self, provider: str, job_id: str | None, model: dict | None = None):
         receipt = {"provider": provider, "job_id": job_id, "step": self.current}
         attempt = image_attempt.get()
@@ -53,6 +82,9 @@ class Job:
             receipt.update(kind="take", scene_id=scene_id, take=take.take, attempt=take.meta["attempt"],
                            shot_id=context.get("shot_id"), shot_name=context.get("shot_name"),
                            model=model["key"], estimate_usd=model.get("price", 0), cost_at=now_iso())
+            return self._video_submission(project, receipt)
+        if job_id is None and model and model.get("kind") == "video":
+            return
         self.submissions.append(receipt)
         self.save()
         if attempt and attempt.id:
@@ -65,24 +97,11 @@ class Job:
                     self.submissions.remove(receipt)
                     self.save()
 
-                def settle(amount):
-                    cost = project.submission_cost(attempt.id)
-                    if amount is None:
-                        project.prior_costs.remove(cost)
-                        project.save()
-                        clear()
-                    else:
-                        cost.usd = amount
-                        cost.confirmed = True
-                        project.save()
-
                 attempt.on_saved = clear
-                return settle
+                return self._settlement(project, receipt)
             # Keep creative inputs in the project, never in the job checkpoint.
             attempt.scene.pending_images[attempt.id] = attempt.snapshot
             attempt.project.record_submission(receipt)
-        elif active_take and receipt.get("kind") == "take":
-            project.record_submission(receipt)
 
     def generate_clip(self, project, clip, backend, *args, **kwargs):
         """Persist the attempt before submission so a restart can identify its clip."""
@@ -92,7 +111,9 @@ class Job:
         project.retain_cost(clip)
         cost_at = now_iso()
         model = backend.model
-        clip.meta["attempt"] = attempt
+        # A local render can be restarted without duplicating a provider job.
+        if model["backend"] != "local":
+            clip.meta["attempt"] = attempt
         project.save()
 
         def estimated_cost():
@@ -103,7 +124,7 @@ class Job:
         def capture(provider, job_id, submitted_model):
             nonlocal model
             model = submitted_model or model
-            self.submissions.append({
+            return self._video_submission(project, {
                 "provider": provider, "job_id": job_id, "step": self.current,
                 "attempt": attempt, "clip_id": clip.id,
                 "shot_id": clip.context.get("shot_id"),
@@ -111,8 +132,6 @@ class Job:
                 "model": model["key"], "estimate_usd": estimated_cost(),
                 "cost_at": cost_at,
             })
-            self.save()
-            project.record_submission(self.submissions[-1])
 
         token = on_submission.set(capture)
         try:
@@ -143,7 +162,7 @@ class Job:
     @staticmethod
     def destination(project, submission):
         attempt = submission.get("attempt")
-        if not attempt:
+        if not attempt or submission.get("job_id") is None:
             return None
         if submission.get("kind") in ("image", "take"):
             scene = next((sc for sc in project.scenes if sc.id == submission["scene_id"]), None)

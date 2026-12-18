@@ -136,6 +136,12 @@ class Clip:
     audio_type: str = ""  # ambient | music | voiceover | none
 
 
+def generation_key(clip: Clip | ClipArtifact) -> tuple:
+    """Identify the original media when a scene take also exists as a project clip."""
+    file = (clip.original_video or clip.file) if isinstance(clip, Clip) else clip.file
+    return file, clip.created_at, clip.model, clip.job_id
+
+
 @dataclass
 class Scene:
     id: str
@@ -646,9 +652,18 @@ class Project:
                             duration_s=ca.duration_s,
                             job_id=ca.job_id,
                             created_at=ca.created_at,
-                            meta=ca.meta,
+                            meta=ca.meta.copy(),
                             kept=ca.kept,
                         ))
+
+        # Older migrations copied the entire take, including its charge. Keep
+        # the receipt on the scene take even when reopening an already migrated file.
+        takes = {generation_key(take): take
+                 for scene in scenes for take in scene.clips if take.file}
+        for clip in project_clips:
+            take = takes.get(generation_key(clip))
+            if take and "cost_usd" in clip.meta and take.meta.get("cost_usd") == clip.meta["cost_usd"]:
+                cls._clear_cost(clip)
 
         return cls(
             name=data["name"],

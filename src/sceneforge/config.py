@@ -222,6 +222,18 @@ MODELS.update({
     "gpt-image-2.6-sunburst": _image("openai/gpt-image-2.6-sunburst", 0.155648, 16, quality="medium", note=_TOKEN_NOTE),
     "mai-image-2.7": _image("microsoft/mai-image-2.7", 0.172032, 5, note=_TOKEN_NOTE),
     "mai-image-2.7-flash": _image("microsoft/mai-image-2.7-flash", 0.0512, 5, note=_TOKEN_NOTE),
+    "qwen-image-3-pro": _image("qwen/qwen-image-3-pro", 0.049, 3, resolution="1K",
+                               note="1K · estimate includes 3 reference images at $0.003 each."),
+    "qwen-image-3": _image("qwen/qwen-image-3", 0.039, 3, resolution="1K",
+                           note="1K · estimate includes 3 reference images at $0.003 each."),
+    "grok-imagine-image-2.0": _image("x-ai/grok-imagine-image-2.0", 0.11, 5, resolution="1K", quality="medium",
+                                     note="1K medium · estimate includes 5 reference images at $0.01 each."),
+    "riverflow-v2.6-pro": _image("sourceful/riverflow-v2.6-pro", 0.13, 10, resolution="1K"),
+    "krea-2-large": _image("krea/krea-2-large", 0.06, 1, resolution="1K"),
+    "recraft-v4.1-flash-v2": _image("recraft/recraft-v4.1-flash-v2", 0.007, 0,
+                                    note="Text to image only. Reference images are ignored."),
+    "hy-image-v3.5-preview": _image("tencent/hy-image-v3.5-preview", 0.0065536, 20, resolution="1K",
+                                   note="1K preview · estimate assumes 4,096 output image tokens."),
     "qwen-image-2.1-pro": _image("qwen/qwen-image-2.1-pro", 0.046, 10, resolution="1K"),
     "qwen-image-2.1-turbo": _image("qwen/qwen-image-2.1-turbo", 0.0184, 10, resolution="1K"),
     "minimax-h3-image": _image("minimax/minimax-h3-image", 0.0249856, 16, resolution="1K", note=_TOKEN_NOTE),
@@ -234,6 +246,7 @@ MODELS.update({
     "heygen-video-1": _video("heygen/heygen-video-1", 0.05, 5, 30, resolution="768p", fee=0.04,
                              note="768p · first frame. Estimate allows for reference pricing."),
     "flux-3.1-video": _video("black-forest-labs/flux-3-1-video", 0.12, 5, 20, quality="high"),
+    "happyhorse-1.1": _video("alibaba/happyhorse-1.1", 0.0988, 3, 15),
     "happywan-prime": _video("alibaba/happywan-prime", 0.14, 2, 45),
     "happywan": _video("alibaba/happywan", 0.10, 2, 45),
     "gemini-omni-1.2-flash": _video("google/gemini-omni-1.2-flash", 0.069504, 3, 15),
@@ -333,7 +346,8 @@ def recommend_model(shot_type: str = "", budget_remaining: float | None = None,
     if budget_remaining is not None and budget_remaining < 1.0:
         cheapest = min(
             (k for k, m in MODELS.items()
-             if m["kind"] == "video" and k != "fake-video" and not m.get("retired") and 5 in m.get("durations", [5])),
+             if m["kind"] == "video" and m["backend"] not in ("fake", "local")
+             and not m.get("retired") and 5 in m.get("durations", [5])),
             key=lambda k: MODELS[k]["price"],
             default=fallback,
         )
@@ -397,6 +411,16 @@ def ollama_model() -> str:
     """Only the server operator can enable a local model."""
     name = os.environ.get("SCENEFORGE_OLLAMA_MODEL", "").strip()
     return "" if name.lower().endswith((":cloud", "-cloud")) else name
+
+
+if ollama_model():
+    MODELS["local-camera"] = {
+        "kind": "video", "backend": "local", "id": ollama_model(),
+        "price": 0.0, "price_per_s": 0.0, "supports_i2v": True,
+        "resolutions": ["720x1280", "1280x720"], "durations": [2, 3, 4, 5, 6, 8, 10],
+        "default_seconds": 5, "params": ["duration"],
+        "notes": "Ollama chooses a pan, tilt, zoom or hold from your prompt. FFmpeg moves the camera over a still image on the Studio server.",
+    }
 
 
 def _ollama_text(model, messages, *, structured, max_tokens):

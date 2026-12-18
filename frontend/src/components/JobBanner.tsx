@@ -7,7 +7,7 @@ import type { Job } from "../types";
 const outcomes = {
   pending: "Still processing. Wait before generating again.",
   completed: "Completed at the provider. Check for a saved result before regenerating.",
-  failed: "The provider reported failure or cancellation. Check billing before retrying.",
+  failed: "The provider reported that the job failed, expired or was cancelled. Check billing before retrying.",
   unknown: "Status unavailable. Check the provider before retrying.",
 };
 
@@ -49,7 +49,7 @@ function CheckSubmission({ jobId, index, receipt }: {
   return (
     <div className="row">
       {receipt.job_id === null ? (
-        <span>Image unavailable. This request has no remote job to retrieve. Check billing before retrying.</span>
+        <span>No provider job ID was recorded. Check your provider’s billing before retrying.</span>
       ) : <button className="ghost" disabled={busy}
         onClick={() => { restore.reset(); download.reset(); check.mutate(); }}>
         {check.isPending ? "Checking…" : "Check provider status"}

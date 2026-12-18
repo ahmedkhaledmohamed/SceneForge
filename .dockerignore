@@ -11,6 +11,7 @@ frontend/dist
 src/sceneforge/web_dist
 runpod-worker
 .vercel
+**/.vercel
 .DS_Store
 .claude
 .codex
