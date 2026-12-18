@@ -56,7 +56,11 @@ class OpenRouterVideoBackend(VideoBackend):
         # A lost POST response can still mean a billable generation.
         settle = submitted("OpenRouter", None, self.model)
         try:
-            response = httpx.post(VIDEOS, json=body, headers=_headers(api_key), timeout=30)
+            # The first response carries the only recovery ID. Allow a slow
+            # acknowledgement without retrying a potentially billable POST.
+            response = httpx.post(
+                VIDEOS, json=body, headers=_headers(api_key), timeout=httpx.Timeout(30, read=300),
+            )
             resp = response.raise_for_status().json()
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             if settle:
