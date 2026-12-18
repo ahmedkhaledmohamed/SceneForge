@@ -130,6 +130,8 @@ class Profile:
     root: Path = field(default=Path("."), compare=False)
     direction: Direction = field(default_factory=Direction)
     next_character_number: int = 1
+    budget_usd: float = 0.0
+    deleted_spend_usd: float = 0.0
 
     @property
     def has_password(self) -> bool:
@@ -247,6 +249,8 @@ class Profile:
         return cls(
             next_character_number=max(next_number, data.get("next_character_number", 1)),
             name=data["name"],
+            budget_usd=data.get("budget_usd", 0.0),
+            deleted_spend_usd=data.get("deleted_spend_usd", 0.0),
             direction=Direction(**data.get("direction", {})),
             style=ProfileStyle(**data.get("style", {})),
             defaults=ProfileDefaults(**data.get("defaults", {})),

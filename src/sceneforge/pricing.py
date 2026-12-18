@@ -1,0 +1,277 @@
+"""Public provider rates. Never send project text or media when pricing a request."""
+import math
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
+
+import httpx
+
+TTL = 900
+_cache = {}
+_lock = threading.Lock()
+_media = {}
+_next_refresh = 0
+_refresh_lock = threading.Lock()
+
+
+def _number(value):
+    amount = float(value)
+    if not math.isfinite(amount) or amount < 0:
+        raise ValueError("Invalid rate")
+    return amount
+
+
+def _get(path):
+    response = httpx.get("https://openrouter.ai/api/v1/" + path, timeout=6)
+    return response.raise_for_status().json()
+
+
+def _image(model):
+    data = _get("images/models/" + model["id"] + "/endpoints")
+    if data["id"] != model["id"]:
+        raise ValueError("Unexpected image model")
+    opts = model["image_options"]
+    variant = "_".join(opts[k].lower() for k in ("quality", "resolution") if k in opts)
+    totals = []
+    variable = False
+    for endpoint in data["endpoints"]:
+        total = 0
+        output = False
+        for row in endpoint["pricing"]:
+            if row.get("variant") and row["variant"] != variant:
+                continue
+            role = row["billable"]
+            if row["unit"] == "token":
+                variable = True
+                # Token models expose a rate, not an exact preflight token count.
+                units = 4096 if role == "output_image" else 1024 * (
+                    model["max_refs"] if role == "input_image" else 1)
+            elif row["unit"] == "image" and role in ("input_image", "output_image"):
+                units = model["max_refs"] if role == "input_image" else 1
+            else:
+                raise ValueError("Unsupported image billing unit")
+            total += _number(row["cost_usd"]) * units
+            output |= role == "output_image"
+        if not output or total <= 0:
+            raise ValueError("Missing output rate")
+        totals.append(total)
+    return dict(price=round(max(totals), 8), variable=variable)
+
+
+def _video(model, entry):
+    skus = {key: _number(v) for key, v in entry["pricing_skus"].items()}
+    res = model["resolutions"][0].lower()
+    quality = model.get("quality")
+    rates = []
+    for key in (f"duration_seconds_{res}", f"reference_duration_seconds_{res}",
+                f"video_output_seconds_{res}", "duration_seconds", "duration_seconds_with_audio",
+                "duration_seconds_without_audio"):
+        if key in skus:
+            rates.append(skus[key])
+    for key in (f"cents_per_video_output_second_{res}", "cents_per_second_output",
+                f"cents_per_second_output_{quality}_{res}"):
+        if key in skus:
+            rates.append(skus[key] / 100)
+    variable = "video_tokens" in skus
+    if variable:
+        rates.append(skus["video_tokens"] * 21600)
+    rate = max(rates)
+    fee = max(skus.get("reference_images", 0), skus.get("reference_input_images", 0),
+              skus.get("cents_per_image_input", 0) / 100)
+    if rate <= 0:
+        raise ValueError("Missing video rate")
+    return dict(price_per_s=rate, input_fee=fee, variable=variable,
+                price=round(rate * model["default_seconds"] + fee, 8))
+
+
+def refresh_media(models):
+    global _media, _next_refresh
+    if time.time() < _next_refresh:
+        return
+    with _refresh_lock:
+        if time.time() < _next_refresh:
+            return
+        try:
+            videos = {row["id"]: row for row in _get("videos/models")["data"]}
+        except (httpx.HTTPError, LookupError, ValueError, TypeError):
+            videos = {}
+
+        def read(item):
+            key, model = item
+            if model["backend"] != "openrouter" or model.get("retired"):
+                return key, {}
+            try:
+                rate = _image(model) if model["kind"] == "image" else _video(model, videos[model["id"]])
+                return key, dict(rate, priced_at=int(time.time()))
+            except (httpx.HTTPError, LookupError, ValueError, TypeError, AttributeError, OverflowError):
+                return key, {"price_unavailable": True}
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            _media = dict(pool.map(read, models.items()))
+        _next_refresh = time.time() + (60 if any(r.get("price_unavailable") for r in _media.values()) else TTL)
+
+
+def media_rate(key):
+    # Endpoint hardware, startup and idle costs are deployment-specific. Require
+    # an operator allowance per job across all endpoints served by this Studio.
+    if key in ("runpod-flux", "runpod-wan-i2v"):
+        import os
+        kind = "IMAGE" if key == "runpod-flux" else "VIDEO"
+        try:
+            stamp = int(os.environ["SCENEFORGE_RUNPOD_PRICED_AT"])
+            price = _number(os.environ[f"SCENEFORGE_RUNPOD_{kind}_USD"])
+            if 0 <= time.time() - stamp < 86400 and price >= 1e-8:
+                return dict(price=price, priced_at=stamp, gpu_price_per_s=None)
+        except (ValueError, KeyError):
+            pass
+        return dict(price_unavailable=True, notes=(
+            f"Set SCENEFORGE_RUNPOD_{kind}_USD for a full job including startup and idle time, "
+            "and SCENEFORGE_RUNPOD_PRICED_AT to the review time in Unix seconds. Valid for 24 hours."))
+    return _media.get(key, {})
+
+
+def text_rates(provider, model, api_key=None):
+    if provider == "ollama":
+        return dict(low_input=0, low_output=0, input=0, output=0, priced_at=int(time.time()))
+    if provider == "together" and api_key:
+        from .config import TOGETHER_BASE_URL
+        rows = httpx.get(TOGETHER_BASE_URL + "/models", headers={"Authorization": "Bearer " + api_key},
+                         timeout=6).raise_for_status().json()
+        row = next((m for m in rows if m["id"] == model), None)
+        if not row:
+            raise ValueError("No current Together rate.")
+        p = row["pricing"]
+        inp, out = _number(p["input"]) / 1e6, _number(p["output"]) / 1e6
+        return dict(input=inp, output=out, low_input=inp, low_output=out, priced_at=int(time.time()))
+    key = (provider, model)
+    with _lock:
+        cached = _cache.get(key)
+        if cached and time.time() - cached["priced_at"] < TTL:
+            return cached
+    if provider != "openrouter" or not model or any(s in ("", ".", "..") for s in model.split("/")):
+        raise ValueError("Current text pricing unavailable.")
+    data = _get("models/" + quote(model, safe="/") + "/endpoints")["data"]
+    inputs, outputs = [], []
+    for route in data["endpoints"]:
+        pricing = route["pricing"]
+        for row in [pricing, *pricing.get("overrides", [])]:
+            inputs.append(max(_number(row["prompt"]), _number(row.get("input_cache_write", 0))))
+            outputs.append(max(_number(row["completion"]), _number(row.get("internal_reasoning", 0))))
+    rates = dict(input=max(inputs), output=max(outputs), low_input=min(inputs),
+                 low_output=min(outputs), priced_at=int(time.time()))
+    with _lock:
+        if len(_cache) >= 256:
+            _cache.clear()
+        _cache[key] = rates
+    return rates
+
+
+def budget_lock(project):
+    from contextlib import nullcontext
+    from .project import BudgetExceeded
+    from .server.jobs import claim_project
+
+    root = project.root.parent.parent
+    if project.root.parent.name != "projects" or not (root / "profile.json").exists():
+        return nullcontext()
+    lock = claim_project(root)
+    if lock is None:
+        raise BudgetExceeded("Another profile update is in progress. Review the budget again.")
+    return lock
+
+
+def profile_total(profile):
+    from .project import Project
+
+    return round(profile.deleted_spend_usd + sum(
+        Project.load(path.parent).spent_usd
+        for path in profile.projects_dir.glob("*/project.json")
+    ), 8)
+
+
+def check_shared_budget(project, amount):
+    from .profile import Profile
+    from .project import BudgetExceeded
+
+    root = project.root.parent.parent
+    if project.root.parent.name != "projects" or not (root / "profile.json").exists():
+        return
+    profile = Profile.load(root)
+    if profile.budget_usd:
+        total = profile_total(profile)
+        if not math.isfinite(total) or round(total + amount, 8) > profile.budget_usd:
+            raise BudgetExceeded(f"This request exceeds the shared ${profile.budget_usd:.4f} budget.")
+
+
+def reserve_text(project, provider, model, messages, options, key):
+    import json
+    from uuid import uuid4
+    from .config import TextGenerationError
+    from .project import BudgetExceeded, now_iso
+
+    if project is None:
+        return None
+    if not (project.root / "project.json").is_file():
+        raise TextGenerationError("Save the project before requesting paid text.")
+    try:
+        rates = text_rates(provider, model, key)
+        # Bound the input using its UTF-8 bytes plus chat framing. Limit output
+        # on the actual request, including any reasoning tokens.
+        size = len(json.dumps(messages, ensure_ascii=False).encode()) + 64 * len(messages)
+        output = options.setdefault("max_tokens", 4096)
+        amount = math.ceil((size * rates["input"] + output * rates["output"]) * 1e8) / 1e8
+        if not amount:
+            raise ValueError("Unpriced model")
+    except (ValueError, LookupError, TypeError, AttributeError, httpx.HTTPError, OverflowError) as exc:
+        raise TextGenerationError("No current text price. Check the model and provider before generating.") from exc
+    attempt = "text-" + uuid4().hex
+    try:
+        project.record_submission(dict(model=model, cost_at=now_iso(), estimate_usd=amount, attempt=attempt))
+    except BudgetExceeded as exc:
+        raise TextGenerationError(str(exc)) from exc
+
+    def settle(usage, rejected=False):
+        cost = project.submission_cost(attempt)
+        reported = getattr(usage, "cost", None)
+        if rejected:
+            project.prior_costs.remove(cost)
+        elif type(reported) in (int, float) and math.isfinite(reported) and reported >= 0:
+            cost.usd = reported
+            cost.confirmed = True
+            cost.attempt = None
+        elif (provider == "together" and type(getattr(usage, "prompt_tokens", None)) is int
+              and type(getattr(usage, "completion_tokens", None)) is int):
+            cost.usd = round(usage.prompt_tokens * rates["input"] + usage.completion_tokens * rates["output"], 8)
+            cost.attempt = None
+        project.save()
+    return settle
+
+
+def verify_media(model):
+    from .config import MODELS
+    refresh_media(MODELS)
+    current = media_rate(model["key"])
+    if not current.get("priced_at"):
+        raise ValueError("No current provider price. Refresh pricing before generating.")
+    if any(current.get(k) != model.get(k) for k in ("price", "price_per_s", "input_fee")):
+        raise ValueError("Pricing changed. Review the updated estimate before generating.")
+
+
+def planning_allowance(profile, prompts, *, director=False):
+    """Budget for prompt improvements and a structured planning correction."""
+    from .config import text_settings, TextGenerationError
+
+    if not prompts:
+        return 0
+    settings = text_settings(profile)
+    try:
+        rates = text_rates(settings["provider"], settings["model"], profile.keys.together)
+    except (ValueError, LookupError, TypeError, AttributeError, httpx.HTTPError, OverflowError) as exc:
+        raise TextGenerationError("Refresh the planner price or choose another text model.") from exc
+    # Include space for instructions, framing and a possible correction prompt.
+    size = sum(len(prompt.encode()) + 2048 for prompt in prompts)
+    if director:
+        size = 2 * size + 16384
+    out = 8192 if director else 200 * len(prompts)
+    return math.ceil((size * rates["input"] + out * rates["output"]) * 1e8) / 1e8

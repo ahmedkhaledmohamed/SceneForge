@@ -41,8 +41,9 @@ class FakeResponse:
 
 
 @patch("sceneforge.config.together_api_key", return_value="test-key")
-def test_enhance_prompt_calls_llm(mock_key):
-    project = make_project()
+def test_enhance_prompt_calls_llm(mock_key, tmp_path, text_prices):
+    project = make_project(root=tmp_path)
+    project.save()
     scene = Scene(
         id="scene-01",
         description="doll sitting at café table",
@@ -67,8 +68,9 @@ def test_enhance_prompt_calls_llm(mock_key):
 
 
 @patch("sceneforge.config.together_api_key", return_value="test-key")
-def test_enhance_strips_quotes(mock_key):
-    project = make_project()
+def test_enhance_strips_quotes(mock_key, tmp_path, text_prices):
+    project = make_project(root=tmp_path)
+    project.save()
     scene = Scene(id="s1", description="test")
     with patch("openai.OpenAI") as mock_openai:
         mock_client = MagicMock()

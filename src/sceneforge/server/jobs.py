@@ -46,9 +46,9 @@ class Job:
                     existing["job_id"] = receipt["job_id"]
                     self.save()
                     return
+        project.record_submission(receipt)
         self.submissions.append(receipt)
         self.save()
-        project.record_submission(receipt)
         if receipt["job_id"] is None:
             return self._settlement(project, receipt)
 
@@ -70,6 +70,14 @@ class Job:
         receipt = {"provider": provider, "job_id": job_id, "step": self.current}
         attempt = image_attempt.get()
         if attempt and model and model.get("kind") == "image":
+            if job_id and attempt.id:
+                for previous in self.submissions:
+                    if previous.get("attempt") == attempt.id and previous["job_id"] is None:
+                        previous["job_id"] = job_id
+                        attempt.scene.pending_images[attempt.id] = attempt.snapshot
+                        attempt.project.save()
+                        self.save()
+                        return
             attempt.id = uuid4().hex
             context = attempt.snapshot["meta"]["context"]
             receipt.update(kind="image", scene_id=attempt.scene.id, attempt=attempt.id,
@@ -85,13 +93,14 @@ class Job:
             return self._video_submission(project, receipt)
         if job_id is None and model and model.get("kind") == "video":
             return
+        if attempt and attempt.id and job_id is None:
+            attempt.project.record_submission(receipt)
         self.submissions.append(receipt)
         self.save()
         if attempt and attempt.id:
             if job_id is None:
                 # Reserve before sending. A lost response cannot be polled or replayed.
                 project = attempt.project
-                project.record_submission(receipt)
 
                 def clear():
                     self.submissions.remove(receipt)

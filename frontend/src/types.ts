@@ -194,6 +194,10 @@ export interface Project {
   spent_usd: number;
   prior_cost_usd?: number;
   unresolved_usd?: number;
+  pending_text?: { model: string; attempt: string; usd: number; created_at: string }[];
+  confirmed_usd?: number;
+  profile_budget_usd?: number;
+  profile_spent_usd?: number;
   notes: string;
   budget_usd: number;
   profile_characters: Character[];
@@ -280,6 +284,9 @@ export interface Job {
 }
 
 export interface ModelInfo {
+  priced_at?: number;
+  price_unavailable?: boolean;
+  variable?: boolean;
   default_seconds?: number;
   backend?: string;
   estimates: Record<number, number>;

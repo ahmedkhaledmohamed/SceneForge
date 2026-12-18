@@ -209,7 +209,7 @@ def _video(model_id, rate, low, high, *, fee=0, durations=None, quality=None,
 
 
 # Token-priced images use planning allowances, never a promised flat fee.
-_TOKEN_NOTE = "Token billing. Estimate assumes 4,096 output tokens and 4,096 input tokens. References can increase the cost."
+_TOKEN_NOTE = "Token billing. Estimate assumes 4,096 output tokens and 1,024 tokens per input, including each allowed reference. Actual usage varies."
 MODELS.update({
     "muse-image-2": _image("meta/muse-image-2", 0.01, 10),
     "nano-banana-3": _image("google/gemini-nano-banana-3", 0.129024, 14, resolution="1K", note=_TOKEN_NOTE),
@@ -223,11 +223,11 @@ MODELS.update({
     "mai-image-2.7": _image("microsoft/mai-image-2.7", 0.172032, 5, note=_TOKEN_NOTE),
     "mai-image-2.7-flash": _image("microsoft/mai-image-2.7-flash", 0.0512, 5, note=_TOKEN_NOTE),
     "qwen-image-3-pro": _image("qwen/qwen-image-3-pro", 0.049, 3, resolution="1K",
-                               note="1K · estimate includes 3 reference images at $0.003 each."),
+                               note="1K · estimate includes 3 reference images."),
     "qwen-image-3": _image("qwen/qwen-image-3", 0.039, 3, resolution="1K",
-                           note="1K · estimate includes 3 reference images at $0.003 each."),
+                           note="1K · estimate includes 3 reference images."),
     "grok-imagine-image-2.0": _image("x-ai/grok-imagine-image-2.0", 0.11, 5, resolution="1K", quality="medium",
-                                     note="1K medium · estimate includes 5 reference images at $0.01 each."),
+                                     note="1K medium · estimate includes 5 reference images."),
     "riverflow-v2.6-pro": _image("sourceful/riverflow-v2.6-pro", 0.13, 10, resolution="1K"),
     "krea-2-large": _image("krea/krea-2-large", 0.06, 1, resolution="1K"),
     "recraft-v4.1-flash-v2": _image("recraft/recraft-v4.1-flash-v2", 0.007, 0,
@@ -242,7 +242,7 @@ MODELS.update({
                            note="720p · visual reference only. The opening frame can differ."),
     "hailuo-3-max": _video("minimax/hailuo-3-max", 0.08, 5, 15, resolution="768p"),
     "hailuo-3": _video("minimax/hailuo-3", 0.13, 5, 15, resolution="2K", fee=0.04,
-                       note="2K · first frame. Estimate includes a $0.04 image allowance."),
+                       note="2K · first frame. Estimate includes an image allowance."),
     "heygen-video-1": _video("heygen/heygen-video-1", 0.05, 5, 30, resolution="768p", fee=0.04,
                              note="768p · first frame. Estimate allows for reference pricing."),
     "flux-3.1-video": _video("black-forest-labs/flux-3-1-video", 0.12, 5, 20, quality="high"),
@@ -343,16 +343,17 @@ def recommend_model(shot_type: str = "", budget_remaining: float | None = None,
     if recommended not in MODELS:
         recommended = fallback
 
-    if budget_remaining is not None and budget_remaining < 1.0:
-        cheapest = min(
-            (k for k, m in MODELS.items()
-             if m["kind"] == "video" and m["backend"] not in ("fake", "local")
-             and not m.get("retired") and 5 in m.get("durations", [5])),
-            key=lambda k: MODELS[k]["price"],
-            default=fallback,
-        )
-        if MODELS.get(recommended, {}).get("price", 0) > MODELS.get(cheapest, {}).get("price", 0):
-            recommended = cheapest
+    if budget_remaining is not None:
+        prices = {}
+        for key, model in MODELS.items():
+            if model["kind"] != "video" or model["backend"] in ("fake", "local") or model.get("retired"):
+                continue
+            try:
+                prices[key] = media_quote(key, "video")["unit_usd"]
+            except ValueError:
+                continue
+        if prices and (recommended not in prices or budget_remaining < max(1, prices[recommended])):
+            recommended = min(prices, key=prices.get)
 
     return recommended
 
@@ -453,6 +454,20 @@ def _ollama_text(model, messages, *, structured, max_tokens):
     return text
 
 
+# OpenRouter text-output routes. Keep saved and custom IDs independent of this list.
+OPENROUTER_TEXT_MODELS = {
+    "deepseek/deepseek-v4.1-flash-1214": "DeepSeek V4.1 Flash 1214",
+    "deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+    "google/gemini-4-neon": "Gemini 4 Neon",
+    "google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    "google/gemini-4-carbon": "Gemini 4 Carbon",
+    "google/gemini-4-argon": "Gemini 4 Argon",
+    "openai/gpt-6.3-astra": "GPT-6.3 Astra",
+    "anthropic/claude-sonnet-5.5": "Claude Sonnet 5.5",
+    "mistralai/mistral-5-flash": "Mistral 5 Flash",
+}
+
+
 def text_settings(profile=None) -> dict:
     profile = profile or get_active_profile()
     provider = getattr(profile, "text_provider", "together")
@@ -471,7 +486,7 @@ class TextGenerationError(RuntimeError):
     pass
 
 
-def generate_text(messages, *, profile=None, model=None, structured=False, **options) -> str:
+def generate_text(messages, *, profile=None, model=None, project=None, structured=False, **options) -> str:
     from .backends.base import check_generation
     check_generation()
     settings = text_settings(profile)
@@ -488,13 +503,22 @@ def generate_text(messages, *, profile=None, model=None, structured=False, **opt
         client = OpenAI(api_key=key, base_url=url, max_retries=0, timeout=120)
     except (ImportError, ValueError, OpenAIError) as exc:
         raise TextGenerationError("Check the server's text provider and network configuration.") from exc
+    selected = model or settings["model"]
+    if settings["provider"] != "openrouter" or selected not in {
+        "openai/gpt-6.3-astra", "anthropic/claude-sonnet-5.5", "mistralai/mistral-5-flash",
+    }:
+        options.setdefault("temperature", 0.7)
+    from .pricing import reserve_text
     try:
-        response = client.chat.completions.create(
-            model=model or settings["model"], messages=messages, temperature=0.7, **options,
-        )
+        settle = reserve_text(project, settings["provider"], selected, messages, options, key)
+        response = client.chat.completions.create(model=selected, messages=messages, **options)
+        if settle:
+            settle(getattr(response, "usage", None))
         message = response.choices[0].message if response.choices else None
         text = getattr(message, "content", None)
     except OpenAIError as exc:
+        if getattr(exc, "status_code", None) in (400, 401, 402, 403, 404, 413, 422, 429) and settle:
+            settle(None, rejected=True)
         raise TextGenerationError(
             "Text generation failed. Check the provider, model and key in Settings before retrying."
         ) from exc
@@ -505,10 +529,10 @@ def generate_text(messages, *, profile=None, model=None, structured=False, **opt
     return text
 
 
-def generate_structured_text(messages, parse, *, profile=None, model=None):
+def generate_structured_text(messages, parse, *, profile=None, model=None, project=None):
     """Allow one correction for invalid model output. Never replay a transport error."""
     for attempt in range(2):
-        raw = generate_text(messages, profile=profile, model=model, structured=True)
+        raw = generate_text(messages, profile=profile, model=model, project=project, structured=True)
         try:
             return parse(raw)
         except (ValueError, TypeError, AttributeError) as exc:
@@ -537,6 +561,8 @@ def media_quote(key: str, kind: str, seconds: int | None = None) -> dict:
     prices = []
     while key not in candidates:
         model = resolve_model(key, kind)
+        if model.get("price_unavailable"):
+            raise ValueError(f"No current price for {key}. Refresh before generating.")
         candidates.append(key)
         price = model["price"]
         if kind == "video":
@@ -568,4 +594,5 @@ def resolve_model(key: str, kind: str) -> dict:
         raise ValueError(f"{key} is no longer available. Choose another {kind} model in settings.")
     if model["kind"] != kind:
         raise ValueError(f"Model '{key}' is a {model['kind']} model, not {kind}")
-    return {"key": key, **model}
+    from .pricing import media_rate
+    return {"key": key, **model, **media_rate(key)}
