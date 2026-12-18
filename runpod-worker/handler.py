@@ -3,7 +3,7 @@
 One container image serves three tasks, discriminated by input.task:
 
   image  — FLUX.1-schnell text-to-image
-  video  — Wan2.2-TI2V-5B text+image-to-video (720p, fits 24GB)
+  video  — Wan2.2-TI2V-5B text or image to video (720p, fits 24GB)
   warmup — download model weights into the network-volume HF cache
 
 Media travels as base64 inside the job payload: inputs are capped at
@@ -53,21 +53,22 @@ def _video(inp: dict) -> dict:
     from diffusers.utils import export_to_video
     from PIL import Image
 
-    pipe = get_pipeline("video")
-    image = Image.open(io.BytesIO(base64.b64decode(inp["image_b64"]))).convert("RGB")
-
-    # Wan2.2-TI2V-5B native 720p grid: 1280x704 or 704x1280
-    # Snap to the nearest valid resolution preserving aspect ratio
-    mod = 16
-    if image.height > image.width:
-        width, height = 704, 1280
+    image = None
+    if "image_b64" in inp:
+        data = base64.b64decode(inp["image_b64"], validate=True)
+        image = Image.open(io.BytesIO(data)).convert("RGB")
+        portrait = image.height > image.width
     else:
-        width, height = 1280, 704
-    image = image.resize((width, height))
+        portrait = inp.get("height", 704) > inp.get("width", 1280)
+
+    # Wan2.2-TI2V-5B uses a 32-pixel grid for the 720p output.
+    width, height = (704, 1280) if portrait else (1280, 704)
+    conditioning = {"image": image.resize((width, height))} if image is not None else {}
+    pipe = get_pipeline("image-to-video" if image is not None else "video")
 
     t0 = time.time()
     frames = pipe(
-        image=image,
+        **conditioning,
         prompt=inp["prompt"],
         height=height,
         width=width,

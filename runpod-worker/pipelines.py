@@ -22,7 +22,7 @@ def get_pipeline(task: str):
         _current = None
         gc.collect()
         torch.cuda.empty_cache()
-    pipe = _load_video() if task == "video" else _load_image()
+    pipe = _load_image() if task == "image" else _load_video(task == "image-to-video")
     _current = (task, pipe)
     return pipe
 
@@ -47,15 +47,16 @@ def _load_image():
     return pipe
 
 
-def _load_video():
+def _load_video(with_image: bool):
     import torch
-    from diffusers import AutoencoderKLWan, WanPipeline
+    from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline
 
     mid = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
     vae = AutoencoderKLWan.from_pretrained(
         mid, subfolder="vae", torch_dtype=torch.float32
     )
-    pipe = WanPipeline.from_pretrained(
+    pipeline = WanImageToVideoPipeline if with_image else WanPipeline
+    pipe = pipeline.from_pretrained(
         mid, vae=vae, torch_dtype=torch.bfloat16
     )
     if _vram_gb() < 40:

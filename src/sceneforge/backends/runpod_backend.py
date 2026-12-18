@@ -102,6 +102,8 @@ class RunPodVideoBackend(_RunPodMixin, VideoBackend):
         payload = {"task": "video", "prompt": prompt, "num_frames": 121, "fps": 24}
         if image is not None:
             payload["image_b64"] = image_b64(image)
+        else:
+            payload.update(width=width, height=height)
         job_id = self.client.run(payload)
         submitted("RunPod", job_id, self.model)
         data = _await_job(
