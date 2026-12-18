@@ -7,6 +7,23 @@ struct Project: Decodable {
   let clips: [Take]?
   let spentUsd, budgetUsd, profileSpentUsd, profileBudgetUsd: Double?
   let job: Job?
+  let unresolvedUsd: Double?
+  let settings: Settings?
+  struct Settings: Decodable {
+    let imageModel, videoModel: String?
+    let autoEnhance: Bool?
+  }
+
+  func covers(_ amount: Double) -> Bool {
+    guard amount.isFinite, amount >= 0 else { return false }
+    if amount == 0 { return true }
+    guard let spentUsd, let budgetUsd else { return false }
+    if budgetUsd > 0 && spentUsd + amount > budgetUsd + 1e-9 { return false }
+    if let limit = profileBudgetUsd, limit > 0 {
+      guard let used = profileSpentUsd, used + amount <= limit + 1e-9 else { return false }
+    }
+    return true
+  }
   struct Job: Decodable {
     let status: String
     let current: String?
@@ -40,9 +57,13 @@ struct Take: Decodable {
   let file: String
   let prompt, model, status, sourceImage: String?
   let sourceImages: [String]?
+  let id: String?
+  let seconds: Int?
   let meta: Metadata?
   struct Metadata: Decodable {
     let context: Context?
+    let attempt, previousAttempt: Ignored?
+    struct Ignored: Decodable { init(from decoder: Decoder) {} }
     struct Context: Decodable { let shotId: String? }
   }
   var video: Bool { status != nil }
@@ -70,16 +91,27 @@ struct Connection: Decodable {
   static let client = URLSession(
     configuration: .ephemeral, delegate: LocalOnly(), delegateQueue: nil)
 
+  enum Resource { case project, models, settings }
+
   @MainActor
-  func request(_ route: String = "", _ body: [String: Any]? = nil, method: String = "POST")
+  func request(
+    _ route: String = "", _ body: [String: Any]? = nil, method: String = "POST",
+    resource: Resource = .project
+  )
     async throws -> Data
   {
     let root = URL(fileURLWithPath: folder)
     let profile = root.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent
     let slug = root.lastPathComponent
+    let path =
+      switch resource {
+      case .models: "models?refresh=true"
+      case .settings: "profiles/\(profile)/settings"
+      case .project: "profiles/\(profile)/projects/\(slug)\(route)"
+      }
     guard [profile, slug].allSatisfy({ $0.wholeMatch(of: /[a-zA-Z0-9_-]+/) != nil }),
       let url = URL(
-        string: "http://127.0.0.1:\(port)/api/profiles/\(profile)/projects/\(slug)\(route)")
+        string: "http://127.0.0.1:\(port)/api/\(path)")
     else { throw URLError(.badURL) }
     var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
     req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
@@ -92,7 +124,7 @@ struct Connection: Decodable {
     guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
       let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
       throw StudioError(
-        info?["detail"] as? String
+        (info?["detail"] as? [String: Any])?["message"] as? String ?? info?["detail"] as? String
           ?? "Studio request failed. Refresh the project before continuing.")
     }
     return data

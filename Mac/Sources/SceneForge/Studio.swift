@@ -14,6 +14,15 @@ final class Studio {
   var error: String?
   var motion = "Slow push toward the subject"
   var video = false
+  var models: [String: MediaModel] = [:]
+  var providers: Providers?
+  var imageModel = ""
+  var videoModel = ""
+  var length: Int?
+  var review: Review?
+  var needsCheck = false
+  var lastFiles: Set<String>?
+  var pollingError: String?
   var scene: SceneData? {
     project?.scenes.indices.contains(index) == true ? project?.scenes[index] : nil
   }
@@ -86,6 +95,7 @@ final class Studio {
         try await self.refresh(engine)
         self.connection = engine
         UserDefaults.standard.set(file, forKey: "sessionPath")
+        try await self.updateCatalog(engine)
       }
     } else if let folder = defaults.url(forKey: "folder") {
       do { try open(folder) } catch { self.error = error.localizedDescription }
@@ -96,6 +106,15 @@ final class Studio {
     let data = try Data(contentsOf: folder.appendingPathComponent("project.json"))
     project = try studioDecoder().decode(Project.self, from: data)
     connection = nil
+    imageModel = project?.settings?.imageModel ?? ""
+    videoModel = project?.settings?.videoModel ?? ""
+    length = nil
+    models = [:]
+    providers = nil
+    review = nil
+    needsCheck = false
+    lastFiles = nil
+    pollingError = nil
     root = folder.standardizedFileURL.resolvingSymlinksInPath()
     UserDefaults.standard.removeObject(forKey: "sessionPath")
     UserDefaults.standard.set(folder, forKey: "folder")
@@ -118,7 +137,11 @@ final class Studio {
     let path = current?.file
     let data = try await engine.request()
     let updated = try studioDecoder().decode(Project.self, from: data)
+    let wasRunning = project?.job?.status == "running"
     project = updated
+    needsCheck = false
+    pollingError = nil
+    if updated.job?.status == "running" && wasRunning && scene?.id == id { return }
     let i = updated.scenes.firstIndex { $0.id == id } ?? 0
     guard updated.scenes.indices.contains(i) else {
       select(0)
@@ -130,6 +153,10 @@ final class Studio {
       shot: item.id == id && (shot == nil || item.shots?.contains { $0.id == shot } == true)
         ? shot : item.activeShot)
     if let n = takes.firstIndex(where: { $0.file == path }) { select(n) }
+    if updated.job?.status != "running", let lastFiles {
+      self.lastFiles = nil
+      if let n = takes.lastIndex(where: { !lastFiles.contains($0.file) }) { select(n) }
+    }
   }
 
   func saveDirection(_ value: String, scene: SceneData, engine: Connection) async throws {
@@ -152,42 +179,4 @@ final class Studio {
     try await refresh(engine)
   }
 
-  func demo() async throws {
-    guard let connection, let scene else { return }
-    let route: String
-    var body: [String: Any]
-    let previous = Set(takes.map(\.file))
-    if video {
-      guard let current, !current.video else { return }
-      let draft = try await connection.request(
-        "/clips",
-        ["model": "fake-video", "source_images": [current.file], "prompt": motion, "seconds": 5])
-      let clip = try studioDecoder().decode(Clip.self, from: draft)
-      route = "/clips/\(clip.id)/generate"
-      body = ["cid": clip.id, "action": "generate"]
-    } else {
-      route = "/generate-all-scenes"
-      body = [
-        "model": "fake-image", "scene_id": scene.id, "active_shot": shot as Any, "additional": true,
-      ]
-    }
-    let data = try await connection.request(route + "/estimate", body)
-    let quote = try studioDecoder().decode(Quote.self, from: data)
-    guard quote.costUsd == 0 else { throw StudioError("This preview only runs free jobs.") }
-    body["confirmation"] = quote.confirmation
-    _ = try await connection.request(route, body)
-    repeat {
-      try await Task.sleep(for: .seconds(1))
-      try await refresh(connection)
-    } while project?.job?.status == "running"
-    guard let n = takes.lastIndex(where: { !previous.contains($0.file) }) else {
-      throw StudioError("No new take was saved. Check job history in Studio.")
-    }
-    select(n)
-  }
-  private struct Clip: Decodable { let id: String }
-  private struct Quote: Decodable {
-    let confirmation: String
-    let costUsd: Double
-  }
 }

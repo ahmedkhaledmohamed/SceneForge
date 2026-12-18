@@ -20,7 +20,10 @@ struct Workspace: View {
         if studio.busy { ProgressView().controlSize(.small) }
         if let engine = studio.connection {
           Button {
-            studio.run { try await studio.refresh(engine) }
+            studio.run {
+              try await studio.refresh(engine)
+              try await studio.updateCatalog(engine)
+            }
           } label: {
             Image(systemName: "arrow.clockwise")
           }.keyboardShortcut("r").help("Refresh project")
@@ -34,7 +37,7 @@ struct Workspace: View {
           Divider()
           canvas.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(white: 0.066))
           Divider()
-          inspector(project).frame(width: 268)
+          ScrollView { inspector(project) }.frame(width: 302)
         }
       } else {
         ContentUnavailableView(
@@ -42,6 +45,30 @@ struct Workspace: View {
           description: Text("Choose a folder containing project.json."))
       }
     }.frame(minWidth: 1000, minHeight: 620).disabled(studio.busy)
+      .sheet(item: $studio.review) { review in confirmation(review) }
+      .task(id: studio.connection?.folder) {
+        guard let engine = studio.connection else { return }
+        var tick = 0
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
+          tick += 1
+          guard !studio.busy, studio.review == nil else { continue }
+          if studio.project?.job?.status == "running" || studio.needsCheck {
+            if studio.pollingError == nil {
+              studio.run {
+                do { try await studio.refresh(engine) } catch {
+                  studio.pollingError = "Connection lost. Refresh to check job status."
+                }
+              }
+            }
+          } else if tick >= 30 {
+            tick = 0
+            do { try await studio.updateCatalog(engine) } catch {
+              if !Task.isCancelled { studio.models = [:] }
+            }
+          }
+        }
+      }
       .background(surface).preferredColorScheme(.dark).tint(accent)
   }
 
@@ -169,7 +196,7 @@ struct Workspace: View {
           }
         }
       }
-      ScrollView {
+      Group {
         VStack(alignment: .leading, spacing: 16) {
           Text(studio.scene?.description ?? "").font(.body).lineSpacing(4).textSelection(.enabled)
           if let concept = project.concept, !concept.isEmpty, concept != studio.scene?.description {
@@ -186,7 +213,7 @@ struct Workspace: View {
       }
       Divider()
       if studio.connection != nil {
-        label("Local test generator")
+        label("Generate")
         Picker("Media", selection: $studio.video) {
           Text("Image").tag(false)
           Text("Video").tag(true)
@@ -194,25 +221,64 @@ struct Workspace: View {
         if studio.video {
           TextField("Motion direction", text: $studio.motion, axis: .vertical).lineLimit(2...4)
         }
-        Text(
-          studio.video
-            ? "Creates a 5-second test pattern from an image selection. Motion is saved as metadata."
-            : "Adds a solid color frame using the saved scene direction. No AI provider is called."
-        ).foregroundStyle(.secondary)
-        Button {
-          studio.run { try await studio.demo() }
-        } label: {
-          Text(
-            studio.busy
-              ? "Working…" : "Generate test \(studio.video ? "video" : "image")   ·   $0.00"
-          ).bold().foregroundStyle(.black).frame(maxWidth: .infinity).padding(.vertical, 11)
-            .background(accent, in: .rect(cornerRadius: 9))
-        }.buttonStyle(.plain).disabled(
-          studio.scene == nil || studio.scene?.activeShot != studio.shot
-            || project.job?.status == "running" || (studio.video && studio.current?.video != false))
-        if studio.scene?.activeShot != studio.shot {
-          Text("Activate this shot in Studio to generate.")
+        Picker(
+          "Model",
+          selection: Binding(
+            get: { studio.modelKey },
+            set: { key in
+              if studio.video {
+                studio.videoModel = key
+                studio.length = nil
+              } else {
+                studio.imageModel = key
+              }
+            })
+        ) {
+          if !studio.choices.contains(studio.modelKey) { Text("Unavailable").tag(studio.modelKey) }
+          ForEach(studio.choices, id: \.self) { key in
+            Text(key + (studio.models[key]?.priceUnavailable == true ? " · unavailable" : "")).tag(
+              key)
+          }
         }
+        if studio.video, let durations = studio.model?.durations, !durations.isEmpty {
+          Picker(
+            "Duration", selection: Binding(get: { studio.seconds }, set: { studio.length = $0 })
+          ) {
+            ForEach(durations, id: \.self) { Text("\($0) seconds").tag($0) }
+          }
+          Text("Review saves a clip draft.").font(.caption)
+        }
+        if studio.model?.backend == "fake" {
+          Text("Free test pattern. No AI provider is called.").foregroundStyle(.secondary)
+        } else if let model = studio.model {
+          if let date = model.pricedAt {
+            Text(
+              "\(model.backend) • priced \(Date(timeIntervalSince1970:date),style:.relative) ago"
+            ).foregroundStyle(.secondary)
+          }
+          if !studio.connected { Text("Connect \(model.backend) in Studio settings to generate.") }
+          if model.variable == true { Text("The provider’s final charge may vary.") }
+          if !studio.video && project.settings?.autoEnhance == true {
+            Text("Review includes prompt enhancement costs.")
+          }
+        }
+        if let problem = studio.pollingError ?? studio.blocker {
+          Text(problem).foregroundStyle(.secondary)
+        }
+        if let status = project.job?.status, ["failed", "interrupted", "stopped"].contains(status) {
+          Text("Last job \(status). Check Studio history before retrying.").foregroundStyle(accent)
+        }
+        if let reserved = project.unresolvedUsd, reserved > 0 {
+          Text("\(usd(reserved)) reserved for unconfirmed charges.")
+        }
+        Button {
+          studio.run { try await studio.prepare() }
+        } label: {
+          Text("Review estimate" + (studio.price.map { "   ·   " + usd($0) } ?? ""))
+            .bold().foregroundStyle(.black).frame(maxWidth: .infinity).padding(.vertical, 11)
+            .background(accent, in: .rect(cornerRadius: 9))
+        }.buttonStyle(.plain).disabled(studio.blocker != nil).opacity(
+          studio.blocker == nil ? 1 : 0.45)
         if let spent = project.spentUsd {
           budget("Project", spent, project.budgetUsd)
         }
@@ -225,12 +291,62 @@ struct Workspace: View {
     }.padding(20)
   }
 
+  func usd(_ value: Double) -> String {
+    value.formatted(.currency(code: "USD").precision(.fractionLength(2...8)))
+  }
+
+  func confirmation(_ review: Review) -> some View {
+    let quote = review.quote
+    let row = quote.rows[0]
+    return VStack(alignment: .leading, spacing: 16) {
+      Text("Review generation").font(.title2.bold())
+      Text((row.models ?? quote.models ?? [review.model]).joined(separator: " → "))
+      ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(row.prompt).textSelection(.enabled)
+          if let source = row.source { Text("Starting image • " + source) }
+          if let refs = row.references, !refs.isEmpty {
+            Text("Included • " + refs.joined(separator: ", "))
+          }
+          if let omitted = row.omittedReferences, !omitted.isEmpty {
+            Text("Omitted • " + omitted.joined(separator: ", ")).foregroundStyle(accent)
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.frame(maxHeight: 220)
+      Divider()
+      if let text = quote.textUsd, text > 0 {
+        Text("Includes " + usd(text) + " for prompt enhancement")
+      }
+      Text("Estimated total • " + usd(quote.costUsd)).font(.headline)
+      if quote.budgetUsd > 0 {
+        Text(
+          "Project after generation • " + usd(quote.budgetUsd - quote.spentUsd - quote.costUsd)
+            + " remaining")
+      }
+      if let p = studio.project, let limit = p.profileBudgetUsd, limit > 0,
+        let spent = p.profileSpentUsd
+      {
+        Text("Profile after generation • " + usd(limit - spent - quote.costUsd) + " remaining")
+      }
+      if !studio.connected { Text("Connect the provider in Studio before generating.") }
+      HStack {
+        Spacer()
+        Button("Cancel") { studio.review = nil }.keyboardShortcut(.cancelAction)
+        Button("Generate • " + usd(quote.costUsd)) {
+          studio.run { try await studio.submit(review) }
+        }.buttonStyle(.borderedProminent).disabled(
+          !studio.connected || studio.busy || studio.blocker != nil
+            || (studio.model?.backend == "fake" && quote.costUsd != 0))
+      }
+    }.padding(24).frame(width: 500)
+  }
+
   func budget(_ title: String, _ spent: Double, _ limit: Double?) -> some View {
     VStack(alignment: .leading) {
-      Text(title + String(format: " • $%.2f spent", spent)).monospacedDigit()
+      Text(title + " • " + usd(spent) + " spent").monospacedDigit()
       if let limit, limit > 0 {
         ProgressView(value: min(1, max(0, spent / limit)))
-        Text(String(format: "$%.2f remaining", max(0, limit - spent)))
+        Text(usd(max(0, limit - spent)) + " remaining")
       } else {
         Text("No limit set")
       }
