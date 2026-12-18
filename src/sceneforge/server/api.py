@@ -1726,6 +1726,24 @@ def make_router(home: Path) -> APIRouter:
         job = jobs.get(project_root(prof, slug))
         return job.as_dict() if job else {"name": None, "status": "idle", "log": []}
 
+    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}")
+    def submission_status(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from ..backends.status import check_submission
+
+        require_owner(request, prof)
+        job = jobs.get(project_root(prof, slug))
+        if not job or job.id != job_id:
+            raise _err(409, "stale", "Job changed. Refresh the project.")
+        if job.status not in ("interrupted", "failed"):
+            raise _err(409, "conflict", "Only failed or interrupted jobs can be checked.")
+        if not 0 <= index < len(job.submissions):
+            raise _err(404, "not_found", "No such submission.")
+        try:
+            status = check_submission(load_profile(prof), job.submissions[index])
+        except Exception:
+            raise _err(502, "provider", "Could not verify status. Check provider activity.") from None
+        return {"status": status}
+
     # ----------------------------------------------------------- clips
 
     @router.get("/profiles/{prof}/projects/{slug}/clips")

@@ -151,6 +151,9 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  submissionStatus: (prof: string, slug: string, job: string, index: number) =>
+    request<{ status: "completed" | "failed" | "pending" | "unknown" }>(
+      `${p(prof, slug)}/job/${job}/submissions/${index}`),
   job: (prof: string, slug: string) => request<Job>(`${p(prof, slug)}/job`),
 
   deleteProject: (prof: string, slug: string) =>
