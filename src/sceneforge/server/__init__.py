@@ -14,7 +14,7 @@ import shutil
 import sqlite3
 from tempfile import TemporaryFile
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response, UploadFile
@@ -119,6 +119,24 @@ def _prepare_credentials(home: Path) -> None:
 def create_app(home: Path) -> FastAPI:
     from fastapi.middleware.cors import CORSMiddleware
 
+    base_url = os.environ.get("SCENEFORGE_BASE_URL", "").rstrip("/")
+    marker = home / ".private-beta"
+    private = os.environ.get("SCENEFORGE_PRIVATE_BETA", "0")
+    if private not in ("0", "1") or (marker.exists() and private != "1"):
+        raise RuntimeError("Set SCENEFORGE_PRIVATE_BETA=1 for private beta data.")
+    invite_only = private == "1"
+    if invite_only:
+        origin = urlsplit(base_url)
+        if (origin.scheme != "https" or not origin.hostname or origin.username is not None
+                or origin.path or origin.query or origin.fragment):
+            raise RuntimeError("Set SCENEFORGE_BASE_URL to the private HTTPS origin.")
+        if not marker.exists():
+            from ..profile import PROFILE_FILE
+            if (home / "sceneforge_auth.db").exists() or any(home.glob(f"*/{PROFILE_FILE}")):
+                raise RuntimeError("Use a separate empty data directory for the private beta.")
+            home.mkdir(parents=True, exist_ok=True)
+            marker.touch(mode=0o600, exist_ok=False)
+
     app = FastAPI(
         title="SceneForge Studio API",
         description="Profile-scoped AI video production with multi-user auth.",
@@ -126,7 +144,7 @@ def create_app(home: Path) -> FastAPI:
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=[base_url] if invite_only else ["*"],
         allow_methods=["*"],
         allow_headers=["*"],
         expose_headers=["Content-Disposition"],
@@ -139,18 +157,39 @@ def create_app(home: Path) -> FastAPI:
 
     app.add_middleware(AuthMiddleware, auth_db=auth_db)
 
-    app.include_router(make_router(home.resolve()), prefix="/api")
+    if invite_only:
+        @app.middleware("http")
+        async def private_access(request: Request, call_next):
+            if request.url.path != "/api/ready":
+                if request.url.scheme != "https" or request.url.netloc != origin.netloc:
+                    return Response(status_code=403)
+                if request.url.path.startswith(("/api/auth/google", "/api/auth/github")):
+                    return Response(status_code=403)
+            response = await call_next(request)
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+    app.include_router(make_router(home.resolve(), invite_only=invite_only), prefix="/api")
 
     # -------------------------------------------------------- auth routes
 
-    base_url = os.environ.get("SCENEFORGE_BASE_URL", "").rstrip("/")
     google_client_id = os.environ.get("GOOGLE_CLIENT_ID", "")
     google_client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "")
     github_client_id = os.environ.get("GITHUB_CLIENT_ID", "")
     github_client_secret = os.environ.get("GITHUB_CLIENT_SECRET", "")
 
+    def start_session(user):
+        try:
+            token = auth_db.create_session(user["id"], invited=invite_only)
+        except PermissionError:
+            raise HTTPException(403, detail={"code": "revoked", "message": "Beta access revoked."})
+        return {"token": token, "user": _user_doc(user)}
+
     @app.post("/api/auth/signup")
     def auth_signup(payload: dict):
+        if not all(isinstance(payload.get(key, ""), str) for key in ("email", "name", "password")):
+            raise HTTPException(400, detail={"code": "invalid", "message": "Enter your account details."})
         email = (payload.get("email") or "").strip().lower()
         password = payload.get("password") or ""
         name = (payload.get("name") or "").strip()
@@ -158,24 +197,35 @@ def create_app(home: Path) -> FastAPI:
             raise HTTPException(400, detail={"code": "invalid", "message": "Valid email required"})
         if len(password) < 8:
             raise HTTPException(400, detail={"code": "invalid", "message": "Password must be at least 8 characters"})
+        if len(password.encode()) > 72:
+            raise HTTPException(400, detail={"code": "invalid", "message": "Use at most 72 password bytes."})
+        if invite_only:
+            token = payload.get("invite")
+            user = None
+            if isinstance(token, str) and len(token) == 43:
+                user = auth_db.accept_invite(email, token, name or email.split("@")[0], password)
+            if not user:
+                raise HTTPException(403, detail={"code": "invite", "message":
+                    "Open a valid invitation and use the invited email address."})
+            return start_session(user)
         if auth_db.get_user_by_email(email):
             raise HTTPException(409, detail={"code": "exists", "message": "Account already exists"})
         user = auth_db.create_user(email=email, name=name or email.split("@")[0], password=password)
-        token = auth_db.create_session(user["id"])
-        return {"token": token, "user": _user_doc(user)}
+        return start_session(user)
 
     @app.post("/api/auth/login")
     def auth_login(payload: dict):
         from .auth import _check_password
+        if not all(isinstance(payload.get(key, ""), str) for key in ("email", "name", "password")):
+            raise HTTPException(400, detail={"code": "invalid", "message": "Enter your account details."})
         email = (payload.get("email") or "").strip().lower()
         password = payload.get("password") or ""
         user = auth_db.get_user_by_email(email)
         if not user or not user["password_hash"]:
             raise HTTPException(401, detail={"code": "unauthorized", "message": "Invalid email or password"})
-        if not _check_password(password, user["password_hash"]):
+        if len(password.encode()) > 72 or not _check_password(password, user["password_hash"]):
             raise HTTPException(401, detail={"code": "unauthorized", "message": "Invalid email or password"})
-        token = auth_db.create_session(user["id"])
-        return {"token": token, "user": _user_doc(user)}
+        return start_session(user)
 
     @app.post("/api/auth/logout")
     def auth_logout(request: Request, response: Response):
@@ -220,6 +270,8 @@ def create_app(home: Path) -> FastAPI:
 
     @app.get("/api/auth/providers")
     def auth_providers():
+        if invite_only:
+            return {"google": False, "github": False, "email": True, "invite_only": True}
         return {
             "google": bool(google_client_id),
             "github": bool(github_client_id),
@@ -378,6 +430,8 @@ def create_app(home: Path) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def root_redirect():
+        if invite_only:
+            return RedirectResponse("/app", status_code=302)
         if has_landing:
             return RedirectResponse("/landing/", status_code=302)
         if has_studio:

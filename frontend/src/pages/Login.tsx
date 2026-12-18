@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { getAuthToken, setAuthToken } from "../api";
+import { setAuthToken } from "../api";
 import { useAuth } from "../AuthProvider";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
@@ -8,20 +8,22 @@ const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 export default function Login() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
-  const [mode, setMode] = useState<"login" | "signup">("login");
+  const [invite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite"));
+  const [mode, setMode] = useState<"login" | "signup">(invite ? "signup" : "login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<{ google: boolean; github: boolean }>({
+  const [providers, setProviders] = useState<{ google: boolean; github: boolean; invite_only?: boolean }>({
     google: false,
     github: false,
   });
 
   useEffect(() => {
+    if (invite) window.history.replaceState(null, "", window.location.pathname);
     if (!loading && user) navigate("/app");
-  }, [loading, user, navigate]);
+  }, [loading, user, navigate, invite]);
 
   useEffect(() => {
     fetch(`${API_BASE}/auth/providers`)
@@ -37,7 +39,7 @@ export default function Login() {
     try {
       const endpoint = mode === "signup" ? "/auth/signup" : "/auth/login";
       const body = mode === "signup"
-        ? { email, password, name: name || email.split("@")[0] }
+        ? { email, password, invite, name: name || email.split("@")[0] }
         : { email, password };
       const r = await fetch(`${API_BASE}${endpoint}`, {
         method: "POST",
@@ -112,6 +114,12 @@ export default function Login() {
         </div>
       )}
 
+      {providers.invite_only && (
+        <p className="muted">
+          {invite ? "Use your invited email to create a private workspace." : "Use your invitation link to create an account."}
+          {" "}This preview uses free test patterns. Paid generation is disabled.
+        </p>
+      )}
       <div className="row" style={{ gap: 0, marginBottom: 16 }}>
         <button
           className={mode === "login" ? "btn" : "ghost"}
@@ -120,13 +128,13 @@ export default function Login() {
         >
           Log in
         </button>
-        <button
+        {(!providers.invite_only || invite) && <button
           className={mode === "signup" ? "btn" : "ghost"}
           style={{ flex: 1, borderRadius: "0 8px 8px 0" }}
           onClick={() => setMode("signup")}
         >
-          Sign up
-        </button>
+          {invite ? "Accept invitation" : "Sign up"}
+        </button>}
       </div>
 
       <form className="card" onSubmit={handleSubmit}>

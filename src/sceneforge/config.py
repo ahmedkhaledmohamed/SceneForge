@@ -387,6 +387,8 @@ class MissingCredential(RuntimeError):
 
 
 def _credential(profile, field: str, env: str, label: str) -> str:
+    if os.environ.get("SCENEFORGE_PRIVATE_BETA") == "1":
+        raise MissingCredential("Paid providers are disabled for this private beta.")
     # Environment credentials are reserved for profileless CLI operations.
     profile = profile if profile is not None else get_active_profile()
     if profile is not None:
