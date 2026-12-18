@@ -1,3 +1,4 @@
+import { Brand } from "./components/Icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { api } from "./api";
@@ -53,7 +54,7 @@ function ProfileSwitcher({ currentProf }: { currentProf?: string }) {
 
   return (
     <select
-      value={currentProf || ""}
+      aria-label="Switch profile" value={currentProf || ""}
       onChange={(e) => switchProfile(e.target.value)}
       style={{
         background: "var(--surface-2, #2b241d)",
@@ -80,28 +81,29 @@ function TopBar() {
   return (
     <header className="topbar">
       <NavLink className="mark" to="/app">
-        Scene<span>Forge</span> Studio
+        <Brand />
       </NavLink>
       <nav>
         {personal ? <NavLink to="/app">Projects</NavLink> : <ProfileSwitcher currentProf={prof} />}
         {personal && <NavLink to={`/${prof}/settings`}>Provider settings</NavLink>}
+        {prof && !personal && <NavLink to={`/${prof}`} end>Projects</NavLink>}
         {prof && !personal && (
           <>
             <NavLink to={`/${prof}/generate`}>
-              generate
+              Quick generate
             </NavLink>
             <NavLink to={`/${prof}/settings`}>
-              settings
+              Settings
             </NavLink>
             <NavLink to={`/${prof}/analytics`}>
-              analytics
+              Analytics
             </NavLink>
           </>
         )}
         {prof && slug && (
           <>
             <NavLink to={`/${prof}/p/${slug}`} end>
-              Board
+              Create
             </NavLink>
             <NavLink to={`/${prof}/p/${slug}/history`}>History</NavLink>
           </>

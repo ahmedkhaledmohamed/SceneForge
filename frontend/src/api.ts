@@ -1,4 +1,4 @@
-import type { Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
+import type { Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
 
 type ProjectTemplate = {
   name: string; slug: string; scenes: number; shots: number; builtin: boolean;
@@ -229,7 +229,7 @@ export const api = {
   addScenesBulk: (prof: string, slug: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/bulk`, json(body)),
   addScene: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/scenes`, json(body)),
+    request<Scene>(`${p(prof, slug)}/scenes`, json(body)),
   addSceneRef: (prof: string, slug: string, sid: string, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/refs`, { method: "POST", body: form }),
   addSceneRefsBulk: (prof: string, slug: string, sid: string, form: FormData) =>
@@ -283,7 +283,7 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}/clips/${index}/keep`, json({ kept })),
 
   createClip: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/clips`, json(body)),
+    request<ProjectClip>(`${p(prof, slug)}/clips`, json(body)),
   videoBatchEstimate: (prof: string, slug: string, route: VideoRoute, body: unknown) =>
     request<{
       confirmation: string; cost_usd: number; budget_usd: number; spent_usd: number;

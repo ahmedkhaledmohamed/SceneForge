@@ -191,65 +191,12 @@ export default function ProjectList() {
 
   return (
     <>
-      <h1>{profile?.name ?? prof}</h1>
-      {profile && <ProfileHeader prof={prof} profile={profile} />}
-
-      {stats && (
-        <div className="row" style={{ gap: 16, margin: "0 0 14px", flexWrap: "wrap" }}>
-          <span className="mono muted">{stats.projects} projects</span>
-          <span className="mono muted">{stats.images} images</span>
-          <span className="mono muted">{stats.clips_completed} clips ({stats.clips_kept} kept)</span>
-          {stats.spent_usd > 0 && <span className="mono" style={{ color: "var(--gold)" }}>${stats.spent_usd.toFixed(2)} estimated cost</span>}
-          {Object.keys(stats.models_used).length > 0 && (
-            <span className="mono muted">
-              models: {Object.entries(stats.models_used)
-                .sort((a, b) => b[1] - a[1])
-                .slice(0, 4)
-                .map(([m, n]) => `${m} (${n})`)
-                .join(", ")}
-            </span>
-          )}
-        </div>
-      )}
-
-      {profile && (profile.characters.length === 0 || !profile.has_keys) && (
-        <div className="card" style={{ borderColor: "var(--gold-dim)", marginBottom: 14, padding: "16px 20px" }}>
-          <b>Setup checklist</b>
-          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8, fontSize: "0.88rem" }}>
-            <div className="row" style={{ gap: 8 }}>
-              <span style={{ color: profile.has_keys ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
-                {profile.has_keys ? "✓" : "○"}
-              </span>
-              <span className={profile.has_keys ? "muted" : ""}>
-                {profile.has_keys ? "Text provider configured" : (
-                  <>Check the text provider — <Link to={`/${prof}/settings`}>go to Settings</Link></>
-                )}
-              </span>
-            </div>
-            <div className="row" style={{ gap: 8 }}>
-              <span style={{ color: profile.characters.length > 0 ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
-                {profile.characters.length > 0 ? "✓" : "○"}
-              </span>
-              <span className={profile.characters.length > 0 ? "muted" : ""}>
-                {profile.characters.length > 0
-                  ? `Character added (${profile.characters[0].name})`
-                  : "Add a character — upload reference photos of your subject above"}
-              </span>
-            </div>
-            <div className="row" style={{ gap: 8 }}>
-              <span style={{ color: profile.style.anchor ? "var(--gold)" : "var(--taupe)", fontSize: "1.1rem" }}>
-                {profile.style.anchor ? "✓" : "○"}
-              </span>
-              <span className={profile.style.anchor ? "muted" : ""}>
-                {profile.style.anchor
-                  ? `Style anchor set`
-                  : "Set a style anchor — click \"edit style\" above"}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
+      <div className="library-heading">
+        <h1>{profile?.name ?? prof}</h1>
+        {profile && <details><summary>Shared direction and characters</summary>
+          <ProfileHeader prof={prof} profile={profile} />
+        </details>}
+      </div>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <h2 style={{ margin: 0 }}>Projects</h2>
         <div className="row">
@@ -261,7 +208,7 @@ export default function ProjectList() {
           <button onClick={() => { setCreating(true); setShowTemplates(false); }}>New project</button>
         </div>
       </div>
-      <p className="muted">Each project is one concept — a post, a video, a look.</p>
+      <div className="library-stats">{stats && <span>{stats.projects} projects · {stats.images} images · {stats.clips_completed} clips</span>}</div>
 
       {creating && (
         <form
@@ -277,9 +224,9 @@ export default function ProjectList() {
           }}
         >
           <label>Name</label>
-          <input name="name" required placeholder="spring looks vol. 3" style={{ width: "100%" }} />
+          <input name="name" required placeholder="Project title" style={{ width: "100%" }} />
           <label>Concept</label>
-          <input name="concept" placeholder="what is this post about?" style={{ width: "100%" }} />
+          <input name="concept" placeholder="Describe the story or the opening shot" style={{ width: "100%" }} />
           <label>Style anchor (overrides profile default)</label>
           <input name="anchor" placeholder={profile?.style.anchor || "soft studio light, muted pastels"} style={{ width: "100%" }} />
           {profile?.defaults && (
@@ -350,15 +297,15 @@ export default function ProjectList() {
       {isLoading && <SkeletonGrid count={4} />}
       <div className="grid-cards">
         {projects?.map((p) => (
-          <Link key={p.slug} to={`/${prof}/p/${p.slug}`} className="card" style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
-            {p.thumbnail && (
+          <Link key={p.slug} to={`/${prof}/p/${p.slug}`} className="project-tile">
+            {p.thumbnail ? (
               <img
                 src={media(prof, p.slug, p.thumbnail)}
                 alt=""
-                style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 8, flexShrink: 0, border: "1px solid var(--glass-border)" }}
+
                 loading="lazy"
               />
-            )}
+            ) : <span className="blank-cover">No preview yet</span>}
             <div style={{ flex: 1, minWidth: 0 }}>
               <b>{p.name}</b>
               <div className="muted" style={{ fontSize: "0.85rem" }}>{p.concept || "no concept yet"}</div>
@@ -380,7 +327,7 @@ export default function ProjectList() {
       {projects?.length === 0 && !creating && (
         <EmptyState
           title="Start your first project"
-          description="Each project is one piece of content — a post, a video, or a look. Start from scratch, use a template, or let the AI Director plan it."
+          description="Start with a brief or choose a template. You can add scenes and shots as you go."
           action="New project"
           onAction={() => setCreating(true)}
         />
