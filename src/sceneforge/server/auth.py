@@ -27,6 +27,13 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_provider
     ON users(provider, provider_id) WHERE provider_id != '';
 
+CREATE TABLE IF NOT EXISTS beta_invites (
+    email TEXT PRIMARY KEY,
+    digest TEXT UNIQUE,
+    expires_at TEXT NOT NULL,
+    user_id TEXT UNIQUE REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -97,6 +104,48 @@ class AuthDB:
         )
         self.conn.commit()
 
+    def invite(self, email: str) -> str:
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self.conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+                raise ValueError("An account already exists for that address.")
+            self.conn.execute(
+                "INSERT OR REPLACE INTO beta_invites(email, digest, expires_at) "
+                "VALUES (?, ?, datetime('now', '+48 hours'))", (email, digest)
+            )
+        return token
+
+    def accept_invite(self, email: str, token: str, name: str, password: str) -> dict | None:
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        valid = ("SELECT 1 FROM beta_invites WHERE email = ? AND digest = ? "
+                 "AND user_id IS NULL AND expires_at > datetime('now')")
+        with self._lock:
+            if not self.conn.execute(valid, (email, digest)).fetchone():
+                return None
+        # Hash outside the lock, then claim and create atomically across processes.
+        pw_hash = _hash_password(password)
+        user_id = str(uuid.uuid4())
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if not self.conn.execute(valid, (email, digest)).fetchone():
+                return None
+            self.conn.execute(
+                "INSERT INTO users (id,email,name,password_hash) VALUES (?,?,?,?)",
+                (user_id, email, name, pw_hash),
+            )
+            self.conn.execute("UPDATE beta_invites SET digest = NULL, user_id = ? WHERE email = ?",
+                              (user_id, email))
+        return self.get_user(user_id)
+
+    def revoke_invite(self, email: str) -> bool:
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute("DELETE FROM sessions WHERE user_id IN "
+                              "(SELECT user_id FROM beta_invites WHERE email = ?)", (email,))
+            return self.conn.execute("DELETE FROM beta_invites WHERE email = ?", (email,)).rowcount == 1
+
     def create_user(self, email: str, name: str, password: str = "",
                     provider: str = "email", provider_id: str = "",
                     avatar_url: str = "") -> dict:
@@ -145,10 +194,14 @@ class AuthDB:
             provider_id=provider_id, avatar_url=avatar_url,
         )
 
-    def create_session(self, user_id: str) -> str:
+    def create_session(self, user_id: str, *, invited: bool = False) -> str:
         token = secrets.token_urlsafe(32)
         expires = datetime.now(timezone.utc) + timedelta(days=SESSION_TTL_DAYS)
         with self._lock, self.conn:
+            if invited:
+                self.conn.execute("BEGIN IMMEDIATE")
+                if not self.conn.execute("SELECT 1 FROM beta_invites WHERE user_id = ?", (user_id,)).fetchone():
+                    raise PermissionError("Beta access revoked")
             self.conn.execute(
                 "INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
                 (token, user_id, expires.isoformat()),

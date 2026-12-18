@@ -242,7 +242,7 @@ def _snapshot_render(project: Project, revision: str | None, dest: Path):
     return render
 
 
-def make_router(home: Path) -> APIRouter:
+def make_router(home: Path, *, invite_only: bool = False) -> APIRouter:
     jobs = JobManager()
 
     # ---------------------------------------------------------- helpers
@@ -767,6 +767,10 @@ def make_router(home: Path) -> APIRouter:
             raise _err(400, "invalid", "Profile name is required")
         try:
             profile = create_profile(name, home, owner_id=user["id"])
+            if invite_only:
+                profile.defaults.image_model = "fake-image"
+                profile.defaults.video_model = "fake-video"
+                profile.save()
         except (ValueError, FileExistsError) as exc:
             raise _err(400, "invalid", str(exc))
         return {"slug": profile.root.name, "name": profile.name}
@@ -982,6 +986,8 @@ def make_router(home: Path) -> APIRouter:
         keys = payload.get("keys", {})
         if not isinstance(keys, dict):
             raise _err(400, "invalid", "Expected provider settings.")
+        if invite_only and any(keys.values()):
+            raise _err(403, "demo", "Provider keys are disabled for this private beta.")
         for field, value in keys.items():
             if field not in {"together", "openrouter", "runpod_api", "runpod_endpoint"} or not isinstance(value, str):
                 raise _err(400, "invalid", "Check provider settings.")
@@ -1299,6 +1305,10 @@ def make_router(home: Path) -> APIRouter:
         if not root.exists():
             with TemporaryDirectory(dir=home) as tmp:
                 staged = create_profile("Personal projects", Path(tmp), owner_id=owner)
+                if invite_only:
+                    staged.defaults.image_model = "fake-image"
+                    staged.defaults.video_model = "fake-video"
+                    staged.save()
                 try:
                     staged.root.rename(root)
                 except OSError:
@@ -1334,6 +1344,8 @@ def make_router(home: Path) -> APIRouter:
         try:
             project = ops.create_project(name.strip(), profile.projects_dir,
                                          concept=concept.strip(), aspect=aspect, suffix="",
+                                         image_model="fake-image" if invite_only else None,
+                                         video_model="fake-video" if invite_only else None,
                                          clip_speed=1.0, crossfade=0.0)
         except FileExistsError as exc:
             raise _err(409, "duplicate", "A personal project already uses this name.") from exc

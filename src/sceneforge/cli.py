@@ -566,6 +566,46 @@ def assign_profile(
 
 
 @app.command()
+def beta_access(
+    email: str,
+    output: Path = typer.Option(None, "--output", help="New private file for a single-use invite link"),
+    revoke: bool = typer.Option(False, "--revoke", help="Withdraw invitation or disable account access"),
+    directory: Path = typer.Option(None, "--dir"),
+):
+    """Manage access on an initialized private beta host."""
+    import os
+    from .profile import home_dir
+    from .server.auth import AuthDB
+
+    home = (directory or home_dir()).resolve()
+    base = os.environ.get("SCENEFORGE_BASE_URL", "").rstrip("/")
+    email = email.strip().lower()
+    if not (home / ".private-beta").is_file() or not (home / "sceneforge_auth.db").is_file():
+        raise typer.BadParameter("Start the private beta first.")
+    if "@" not in email or revoke == (output is not None):
+        raise typer.BadParameter("Provide an email and either --output or --revoke.")
+    db = AuthDB(home / "sceneforge_auth.db")
+    try:
+        if revoke:
+            if not db.revoke_invite(email):
+                raise typer.BadParameter("No active invitation or account found.")
+            typer.echo("Access revoked.")
+            return
+        if not base.startswith("https://"):
+            raise typer.BadParameter("Set SCENEFORGE_BASE_URL to the private HTTPS origin.")
+        with open(output, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+            try:
+                token = db.invite(email)
+                stream.write(f"{base}/login#invite={token}\n")
+            except ValueError as exc:
+                output.unlink(missing_ok=True)
+                raise typer.BadParameter(str(exc)) from exc
+        typer.echo("Invitation saved. The link expires in 48 hours.")
+    finally:
+        db.close()
+
+
+@app.command()
 def studio(
     directory: Path = typer.Option(
         None, "--dir", help="SCENEFORGE_HOME directory (default: ~/SceneForge)"
