@@ -24,10 +24,37 @@ class Job:
     results: list[dict] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
     submissions: list[dict] = field(default_factory=list)
+    _clip_failed: bool = False
 
     def submitted(self, provider: str, job_id: str):
         self.submissions.append({"provider": provider, "job_id": job_id, "step": self.current})
         self.save()
+
+    def generate_clip(self, project, clip, backend, *args, **kwargs):
+        """Persist the attempt before submission so a restart can identify its clip."""
+        attempt = uuid4().hex
+        clip.meta["attempt"] = attempt
+        project.save()
+
+        def capture(provider, job_id):
+            self.submissions.append({
+                "provider": provider, "job_id": job_id, "step": self.current,
+                "attempt": attempt, "clip_id": clip.id,
+                "shot_id": clip.context.get("shot_id"),
+                "shot_name": clip.context.get("shot_name"),
+                "model": backend.model["key"],
+            })
+            self.save()
+
+        token = on_submission.set(capture)
+        try:
+            return backend.generate_clip(*args, **kwargs)
+        except Exception:
+            # Batch callers save the clip error and continue processing other items.
+            self._clip_failed = True
+            raise
+        finally:
+            on_submission.reset(token)
 
     def progress(self, current: str, completed: int | None = None, total: int | None = None):
         self.current = current
@@ -41,7 +68,24 @@ class Job:
         self.results.append(result)
         self.save()
 
-    def as_dict(self) -> dict:
+    @staticmethod
+    def destination(project, submission):
+        attempt = submission.get("attempt")
+        if not attempt:
+            return None
+        matches = [c for c in project.clips if c.id == submission["clip_id"]
+                   and c.meta.get("attempt") == attempt]
+        if len(matches) != 1 or matches[0].status not in ("pending", "failed") or matches[0].file:
+            return None
+        return matches[0]
+
+    def as_dict(self, project=None) -> dict:
+        submissions = self.submissions.copy()
+        if project is not None and self.status in ("failed", "interrupted"):
+            submissions = [
+                {**item, "restorable": self.destination(project, item) is not None}
+                for item in submissions
+            ]
         return {
             "id": self.id,
             "name": self.name,
@@ -51,7 +95,7 @@ class Job:
             "completed": self.completed,
             "current": self.current,
             "results": self.results.copy(),
-            "submissions": self.submissions.copy(),
+            "submissions": submissions,
         }
 
     def save(self):
@@ -73,7 +117,7 @@ class Job:
                 tmp.unlink(missing_ok=True)
 
 
-def _claim(root: Path):
+def claim_project(root: Path):
     # The OS releases this lock even if the worker process is killed.
     stream = (root / ".job.lock").open("a")
     try:
@@ -97,7 +141,7 @@ class JobManager:
         if local and local.id == state["id"] and local.status == state["status"]:
             return local
         if state["status"] == "running":
-            lock = _claim(root)
+            lock = claim_project(root)
             if lock is not None:
                 with lock:
                     # Re-read in case the worker finished between read and lock.
@@ -109,7 +153,7 @@ class JobManager:
         return Job(root, **state)
 
     def start(self, root: Path, name: str, fn) -> bool:
-        lock = _claim(root)
+        lock = claim_project(root)
         if lock is None:
             return False
         job = Job(root, name)
@@ -119,7 +163,7 @@ class JobManager:
                 token = on_submission.set(job.submitted)
                 try:
                     fn(job.log.append, job)
-                    job.status = "done"
+                    job.status = "failed" if job._clip_failed else "done"
                 except Exception as exc:
                     job.log.append(str(exc))
                     job.status = "failed"

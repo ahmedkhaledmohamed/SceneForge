@@ -222,7 +222,14 @@ export interface Seed {
 
 export interface Job {
   id?: string;
-  submissions?: { provider: string; job_id: string; step: string }[];
+  submissions?: {
+    provider: string;
+    job_id: string;
+    step: string;
+    clip_id?: string;
+    shot_name?: string;
+    restorable?: boolean;
+  }[];
   results?: { status: string; scene_id?: string; clip_id?: string }[];
   name: string | null;
   status: "running" | "done" | "failed" | "idle" | "interrupted";

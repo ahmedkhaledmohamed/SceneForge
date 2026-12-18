@@ -151,6 +151,8 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  restoreSubmission: (prof: string, slug: string, job: string, index: number) =>
+    request<{ clip_id: string }>(`${p(prof, slug)}/job/${job}/submissions/${index}/restore`, json({})),
   downloadSubmission: (prof: string, slug: string, job: string, index: number) =>
     downloadFile(`${p(prof, slug)}/job/${job}/submissions/${index}/result`, "GET"),
   submissionStatus: (prof: string, slug: string, job: string, index: number) =>

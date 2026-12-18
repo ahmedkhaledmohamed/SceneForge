@@ -21,7 +21,7 @@ from .. import config, ops
 from ..context import Direction, Shot, resolve, with_direction
 from ..profile import PROFILE_FILE, Profile, create_profile
 from ..project import PROJECT_FILE, Project, Scene, SceneRef
-from .jobs import JobManager
+from .jobs import Job, JobManager, claim_project
 from .uploads import save_upload
 
 
@@ -167,7 +167,7 @@ def make_router(home: Path) -> APIRouter:
             except Exception:
                 scene_doc["prompt_preview"] = None
         job = jobs.get(project.root)
-        doc["job"] = job.as_dict() if job else None
+        doc["job"] = job.as_dict(project) if job else None
         doc["spent_usd"] = round(
             sum(img.meta.get("cost_usd", 0.0) for sc in project.scenes for img in sc.images)
             + sum(c.meta.get("cost_usd", 0.0) for c in project.clips),
@@ -274,7 +274,7 @@ def make_router(home: Path) -> APIRouter:
                 out = project.clips_dir / f"{clip.id}.mp4"
                 out.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    result = backend.generate_clip(
+                    result = _job.generate_clip(project, clip, backend,
                         clip.prompt, out, image=image,
                         width=project.settings.width,
                         height=project.settings.height,
@@ -337,7 +337,7 @@ def make_router(home: Path) -> APIRouter:
                 })
         images.sort(key=lambda x: x["created_at"], reverse=True)
         clips.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"images": images[:20], "clips": clips[:20], "job": job.as_dict() if job else None}
+        return {"images": images[:20], "clips": clips[:20], "job": job.as_dict(project) if job else None}
 
     @router.post("/profiles/{prof}/quick-generate/save-to-project")
     def save_quick_to_project(prof: str, payload: dict):
@@ -1475,7 +1475,7 @@ def make_router(home: Path) -> APIRouter:
             prompt = with_direction(new_clip.context, new_clip.prompt or "gentle motion")
             log(f"{new_clip.id}: upgrading from {clip.model} → {upgrade_model}...")
             try:
-                result = backend.generate_clip(
+                result = _job.generate_clip(project, new_clip, backend,
                     prompt, out, image=image,
                     width=project.settings.width,
                     height=project.settings.height,
@@ -1724,7 +1724,10 @@ def make_router(home: Path) -> APIRouter:
     @router.get("/profiles/{prof}/projects/{slug}/job")
     def job_status(prof: str, slug: str):
         job = jobs.get(project_root(prof, slug))
-        return job.as_dict() if job else {"name": None, "status": "idle", "log": []}
+        if not job:
+            return {"name": None, "status": "idle", "log": []}
+        project = load_project(prof, slug) if job.status in ("failed", "interrupted") else None
+        return job.as_dict(project)
 
     def saved_submission(prof: str, slug: str, job_id: str, index: int, request: Request):
         require_owner(request, prof)
@@ -1758,7 +1761,7 @@ def make_router(home: Path) -> APIRouter:
         folder = TemporaryDirectory()
         target = Path(folder.name) / "result"
         try:
-            extension = retrieve(load_profile(prof), submission, target)
+            extension, _ = retrieve(load_profile(prof), submission, target)
         except Exception:
             folder.cleanup()
             raise _err(502, "provider", "Result unavailable. Check the original provider.") from None
@@ -1768,6 +1771,58 @@ def make_router(home: Path) -> APIRouter:
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
             background=BackgroundTask(folder.cleanup),
         )
+
+    @router.post("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}/restore")
+    def restore_clip(prof: str, slug: str, job_id: str, index: int, request: Request):
+        from tempfile import TemporaryDirectory
+        from uuid import uuid4
+        from ..backends.retrieve import retrieve
+
+        submission = saved_submission(prof, slug, job_id, index, request)
+        root = project_root(prof, slug)
+
+        def destination(project):
+            clip = Job.destination(project, submission)
+            if clip is None:
+                raise _err(409, "changed", "No matching unfinished clip. Download the result instead.")
+            return clip
+
+        destination(Project.load(root))
+        with TemporaryDirectory(dir=root, prefix=".job.restore-") as folder:
+            temp = Path(folder) / ".job.video"
+            try:
+                extension, duration = retrieve(load_profile(prof), submission, temp)
+                if extension != "mp4" or duration is None:
+                    raise ValueError("Expected video")
+            except Exception:
+                raise _err(502, "provider", "Could not retrieve a completed video.") from None
+
+            # Revalidate after the download. A new generation may have started meanwhile.
+            lock = claim_project(root)
+            if lock is None:
+                raise _err(409, "busy", "Generation is running. Refresh the project.")
+            with lock:
+                if saved_submission(prof, slug, job_id, index, request) != submission:
+                    raise _err(409, "changed", "Submission changed. Refresh the project.")
+                project = Project.load(root)
+                clip = destination(project)
+                project.clips_dir.mkdir(parents=True, exist_ok=True)
+                out = project.clips_dir / f"recovered-{uuid4().hex}.mp4"
+                os.link(temp, out)
+                clip.file = str(out.relative_to(root))
+                clip.status = "completed"
+                clip.duration_s = duration
+                clip.error = None
+                clip.job_id = submission["job_id"]
+                clip.meta.pop("attempt")
+                clip.meta["recovered"] = True
+                clip.meta["cost_usd"] = config.MODELS.get(submission["model"], {}).get("price", 0)
+                try:
+                    project.save()
+                except Exception:
+                    out.unlink(missing_ok=True)
+                    raise
+                return {"clip_id": clip.id}
 
     # ----------------------------------------------------------- clips
 
@@ -1828,7 +1883,7 @@ def make_router(home: Path) -> APIRouter:
             prompt = with_direction(clip.context, clip.prompt or "gentle motion")
             log(f"{clip.id}: generating...")
             try:
-                result = backend.generate_clip(
+                result = _job.generate_clip(project, clip, backend,
                     prompt, out, image=image,
                     width=project.settings.width,
                     height=project.settings.height,
@@ -1920,7 +1975,7 @@ def make_router(home: Path) -> APIRouter:
                 prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                 log(f"{clip.id}: generating ({clip_model})...")
                 try:
-                    result = backend.generate_clip(
+                    result = bg_job.generate_clip(project, clip, backend,
                         prompt, out, image=image,
                         seconds=clip.seconds or None,
                         width=project.settings.width,
@@ -1981,7 +2036,7 @@ def make_router(home: Path) -> APIRouter:
                 prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                 log(f"{clip.id}: generating ({clip_model})...")
                 try:
-                    result = backend.generate_clip(
+                    result = _job.generate_clip(project, clip, backend,
                         prompt, out, image=image,
                         seconds=clip.seconds or None,
                         width=project.settings.width,
@@ -2016,6 +2071,8 @@ def make_router(home: Path) -> APIRouter:
     def patch_clip(prof: str, slug: str, cid: str, payload: dict):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
+        if payload.keys() & {"prompt", "model", "source_images", "seconds", "shot_type"}:
+            clip.meta.pop("attempt", None)
         if "prompt" in payload:
             clip.prompt = payload["prompt"]
         if "model" in payload:
@@ -2036,6 +2093,7 @@ def make_router(home: Path) -> APIRouter:
     def reset_clip(prof: str, slug: str, cid: str):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
+        clip.meta.pop("attempt", None)
         clip.status = "pending"
         clip.file = ""
         clip.error = None
@@ -2264,7 +2322,7 @@ def make_router(home: Path) -> APIRouter:
                     prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                     log(f"  {clip.id}: generating ({clip_model})...")
                     try:
-                        result = backend.generate_clip(
+                        result = bg_job.generate_clip(project, clip, backend,
                             prompt, out, image=image,
                             seconds=clip.seconds or None,
                             width=project.settings.width,
@@ -2474,7 +2532,7 @@ def make_router(home: Path) -> APIRouter:
                     prompt = with_direction(clip.context, clip.prompt or "gentle motion")
                     log(f"  {clip.id}: generating ({clip_model})...")
                     try:
-                        result = backend.generate_clip(
+                        result = bg_job.generate_clip(project, clip, backend,
                             prompt, out, image=image,
                             seconds=clip.seconds or None,
                             width=project.settings.width,
