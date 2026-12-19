@@ -1,3 +1,4 @@
+import CostHistory from "../components/CostHistory";
 import { Timeline, type SequenceItem } from "../components/Timeline";
 import ShotWorkspace from "./ShotWorkspace";
 import { CreativeDetails, DirectionField, inherited } from "../components/DirectionField";
@@ -112,7 +113,8 @@ function DraftModelDialog({ project, clip, onClose, refresh }: {
   );
 }
 
-function SettingsDialog({ prof, slug, project, onClose, refresh }: {
+function SettingsDialog({ prof, slug, project, owner, onClose, refresh }: {
+  owner: boolean;
   prof: string; slug: string; project: Project; onClose: () => void; refresh: () => void;
 }) {
   const dialog = useStudioDialog();
@@ -157,6 +159,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
       <label>Image options per scene</label>
       <input type="number" min={1} max={6} value={options}
              onChange={(e) => setOptions(Number(e.target.value))} style={{ width: 60 }} />
+      {owner && <CostHistory prof={prof} slug={slug} />}
       <label htmlFor="media-budget">Project budget for text and media (USD, 0 = unlimited)</label>
       <input id="media-budget" type="number" min={0} step="any" value={budget}
              onChange={e => setBudget(e.target.value)} style={{ width: 100 }} />
@@ -1515,7 +1518,7 @@ export default function ProjectBoard() {
       {proj.scenes.filter(scene => scene.id === directionScene).map(scene =>
         <RefineDialog key={scene.id} prof={prof} slug={slug} scene={scene} project={proj}
           refresh={refresh} onClose={() => setDirectionScene(null)} />)}
-      {settingsOpen && <SettingsDialog prof={prof} slug={slug} project={proj} onClose={() => setSettingsOpen(false)} refresh={refresh} />}
+      {settingsOpen && <SettingsDialog owner={!!profileDoc?.owned} prof={prof} slug={slug} project={proj} onClose={() => setSettingsOpen(false)} refresh={refresh} />}
       {videoBatch && <VideoBatchDialog project={proj} batch={videoBatch} onClose={() => setVideoBatch(null)} refresh={refresh} />}
     </>;
   }
@@ -1659,7 +1662,7 @@ export default function ProjectBoard() {
       />
 
       {settingsOpen && (
-        <SettingsDialog
+        <SettingsDialog owner={!!profileDoc?.owned}
           prof={prof}
           slug={slug}
           project={proj}

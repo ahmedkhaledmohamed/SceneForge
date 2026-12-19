@@ -224,6 +224,12 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  costHistory: (prof: string, slug?: string) =>
+    request<{
+      rows: { project: string; model: string; date: string; status: string; usd: number;
+        original_usd: number | null; adjustment_usd: number | null }[];
+      deleted_usd: number; totals: Record<"confirmed" | "estimated" | "reserved", number>; total_usd: number;
+    }>(`/profiles/${prof}/cost-history${slug ? "?slug=" + encodeURIComponent(slug) : ""}`),
   jobHistory: (prof: string, slug: string, offset: number) =>
     request<{ items: (Job & { archived_at: number })[]; more: boolean }>(
       `${p(prof, slug)}/job-history?offset=${offset}`),

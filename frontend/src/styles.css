@@ -560,8 +560,6 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
  .studio-sequence {padding:12px;overflow-wrap:anywhere}
 }
 @media(max-width:420px){
- .studio-head .crumb button {display:none}
- .studio-head {grid-template-columns:auto 1fr auto}
  .studio-head nav {justify-self:center}
  .studio .shot-title {gap:4px}
  .studio .format span {display:none}
@@ -773,10 +771,10 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
  .studio .studio-head:has(.open-board) {padding-inline:8px;grid-template-columns:auto 1fr auto}
  .studio .studio-head:has(.open-board) nav {justify-self:center}
 }
-@media(max-width:380px){
- .studio .studio-head:has(.open-board) {height:auto;grid-template-columns:1fr auto;padding:5px 10px}
- .studio-head:has(.open-board) nav {grid-row:2;grid-column:1/-1}
- .studio .studio-head:has(.open-board) .crumb button {display:block}
+@media(max-width:420px){
+ .studio .studio-head {height:auto;grid-template-columns:1fr auto;padding:5px 10px}
+ .studio-head nav {grid-row:2;grid-column:1/-1}
+ .studio .studio-head .crumb button {display:block}
 }
 .storyboard .board-tools {position:sticky;top:-22px;z-index:1;background:var(--panel);padding-block:10px;margin-top:-12px}
 .storyboard .board-frame>span:last-child {min-width:0;text-align:left}
