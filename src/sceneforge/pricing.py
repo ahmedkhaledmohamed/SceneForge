@@ -197,6 +197,11 @@ def check_shared_budget(project, amount):
     root = project.root.parent.parent
     if project.root.parent.name != "projects" or not (root / "profile.json").exists():
         return
+    from .beta_budget import balance, limit
+    if limit():
+        status = balance()
+        if not status or status.get("unavailable") or amount > status["remaining"]:
+            raise BudgetExceeded("Insufficient verified beta credit for this request.")
     profile = Profile.load(root)
     if profile.budget_usd:
         total = profile_total(profile)

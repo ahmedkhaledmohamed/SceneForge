@@ -16,10 +16,10 @@ from .together_video import _extract_video_url
 MAX_BYTES = 256 * 1024 * 1024
 
 
-def download_media(provider, job_id, result, profile, target):
+def download_media(provider, job_id, result, profile, target, *, video_key=None):
     if provider == "OpenRouter":
         url = f"https://openrouter.ai/api/v1/videos/{job_id}/content?index=0"
-        headers = {"Authorization": f"Bearer {config.openrouter_api_key(profile)}"}
+        headers = {"Authorization": f"Bearer {video_key or config.openrouter_api_key(profile)}"}
     elif provider == "Together":
         url = httpx.URL(_extract_video_url(result))
         if (url.scheme != "https" or url.port is not None or url.userinfo

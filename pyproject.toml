@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cloud = ["psycopg[binary]>=3.2,<4", "vercel-blob==0.6.5"]
+cloud = ["google-auth[requests]>=2.38,<3", "psycopg[binary]>=3.2,<4", "vercel-blob==0.6.5"]
 local = [
     "torch>=2.4",
     "diffusers>=0.30",

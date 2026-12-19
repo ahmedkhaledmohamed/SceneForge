@@ -75,6 +75,12 @@ export default function ShotWorkspace(props: Props) {
     queryFn: () => api.getSettings(prof),
     enabled: !!profile?.owned,
   });
+  const { data: budget } = useQuery({
+    queryKey: ["beta-budget", p.spent_usd, p.job?.status],
+    queryFn: api.betaBudget,
+    enabled: !!p.beta_media,
+    refetchInterval: 30000,
+  });
   const model = choices[mode];
   const info = models.data?.[model];
   const seconds = video ? length ?? info?.default_seconds ?? 5 : 5;
@@ -137,6 +143,7 @@ export default function ShotWorkspace(props: Props) {
   const text = draft?.text ?? saved;
   const dirty = !video && text !== saved;
   const remaining = Math.min(
+    p.beta_media ? budget?.remaining ?? 0 : Infinity,
     p.budget_usd ? p.budget_usd - p.spent_usd : Infinity,
     p.profile_budget_usd ? p.profile_budget_usd - (p.profile_spent_usd ?? 0) : Infinity,
   );
@@ -263,7 +270,8 @@ export default function ShotWorkspace(props: Props) {
       (info?.backend === "openrouter" && !providers.has_openrouter) ||
       (info?.backend === "together" && !providers.has_together));
   const denied = profile?.can_generate === false;
-  const blocked = locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
+  const unsupported = p.beta_media && info?.backend === "openrouter" && info.variable !== false;
+  const blocked = unsupported || locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
   return (
     <div
       className="studio"
@@ -815,6 +823,11 @@ export default function ShotWorkspace(props: Props) {
                     <Link to={path + "?tab=scenes"}>{money(p.unresolved_usd)} pending verification</Link>
                   )}
                   {models.isError && <button onClick={() => models.refetch()}>Retry price lookup</button>}
+                  {p.beta_media && (budget && !budget.unavailable ? (
+                    <small>Shared beta budget · {money(budget.remaining)} of {money(budget.limit)} left
+                      {budget.pending > 0 && ` · ${money(budget.pending)} reserved`}</small>
+                  ) : <small>Checking shared beta credit. Paid generation is paused.</small>)}
+                  {unsupported && <small>Choose a model with a fixed rate for this beta.</small>}
                   {over && <p role="alert">This take exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
                   {info?.price_unavailable && (

@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import math
+import os
 
 import httpx
 from PIL import Image
@@ -20,6 +21,32 @@ def usage_metadata(response):
     return {}
 
 
+def begin_media(model, seconds=None):
+    from ..pricing import verify_media
+
+    if os.getenv("SCENEFORGE_PRIVATE_BETA") != "1":
+        key = openrouter_api_key()
+        verify_media(model)
+        return key, submitted("OpenRouter", None, model)
+
+    from ..beta_budget import reserve
+    verify_media(model)
+    settle_project = submitted("OpenRouter", None, model)
+    if not settle_project:
+        raise ValueError("A tracked project is required for paid beta media.")
+    try:
+        key, settle_beta = reserve(model, seconds)
+    except Exception:
+        settle_project(None)
+        raise
+
+    def settle(actual):
+        settle_beta(actual)
+        settle_project(actual)
+
+    return key, settle
+
+
 class OpenRouterImageBackend(ImageBackend):
     def generate_image(self, prompt, out_path, *, width, height, reference_images=None, seed=None):
         refs = reference_images or []
@@ -34,10 +61,8 @@ class OpenRouterImageBackend(ImageBackend):
             body["input_references"] = [
                 {"type": "image_url", "image_url": {"url": image_data_uri(path)}} for path in refs
             ]
-        headers = {"Authorization": f"Bearer {openrouter_api_key()}"}
-        from ..pricing import verify_media
-        verify_media(self.model)
-        settle = submitted("OpenRouter", None, self.model)
+        key, settle = begin_media(self.model)
+        headers = {"Authorization": f"Bearer {key}"}
         try:
             with httpx.stream("POST", "https://openrouter.ai/api/v1/images", headers=headers,
                               json=body, timeout=300, follow_redirects=False) as response:

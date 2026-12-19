@@ -10,7 +10,7 @@ import httpx
 from ..config import VIDEO_POLL_INTERVAL_S
 from ..util import ffprobe_duration, image_data_uri
 from .base import submitted, ClipResult, VideoBackend
-from .openrouter_image import usage_metadata
+from .openrouter_image import begin_media, usage_metadata
 from .status import normalize_status
 
 VIDEOS = "https://openrouter.ai/api/v1/videos"
@@ -30,9 +30,6 @@ def video_status(job_id: str, api_key: str) -> dict:
 class OpenRouterVideoBackend(VideoBackend):
     def generate_clip(self, prompt, out_path, *, image=None, width=720, height=1280,
                       seconds=None, timeout_s=600):
-        from ..config import openrouter_api_key
-
-        api_key = openrouter_api_key()
         body: dict = {
             "model": self.model["id"],
             "prompt": prompt,
@@ -54,9 +51,7 @@ class OpenRouterVideoBackend(VideoBackend):
                 body["frame_images"] = [{**source, "frame_type": "first_frame"}]
 
         # A lost POST response can still mean a billable generation.
-        from ..pricing import verify_media
-        verify_media(self.model)
-        settle = submitted("OpenRouter", None, self.model)
+        api_key, settle = begin_media(self.model, body.get("duration"))
         try:
             # The first response carries the only recovery ID. Allow a slow
             # acknowledgement without retrying a potentially billable POST.
@@ -101,7 +96,7 @@ class OpenRouterVideoBackend(VideoBackend):
         with tempfile.TemporaryDirectory(dir=out_path.parent) as tmp:
             pending = Path(tmp) / "clip.mp4"
             with pending.open("xb") as target:
-                download_media("OpenRouter", job_id, status_resp, None, target)
+                download_media("OpenRouter", job_id, status_resp, None, target, video_key=api_key)
             duration = ffprobe_duration(pending)
             if not duration or duration <= 0:
                 raise ValueError("Invalid OpenRouter video")

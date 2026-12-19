@@ -139,6 +139,42 @@ class AuthDB:
                               (user_id, email))
         return self.get_user(user_id)
 
+    def invited_google_user(self, email: str, subject: str, name: str) -> dict | None:
+        """Claim an active invitation or return its existing, subject-bound account."""
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            invite = self.conn.execute(
+                "SELECT user_id FROM beta_invites WHERE email=? AND "
+                "(user_id IS NOT NULL OR (digest IS NOT NULL AND expires_at > datetime('now')))",
+                (email,),
+            ).fetchone()
+            if not invite:
+                return None
+            linked = self.conn.execute(
+                "SELECT * FROM users WHERE provider='google' AND provider_id=?", (subject,)
+            ).fetchone()
+            if linked:
+                return dict(linked) if linked["id"] == invite["user_id"] and linked["email"] == email else None
+            user_id = invite["user_id"]
+            if user_id:
+                # Keep the existing password, profile ownership and preferences.
+                if not self.conn.execute(
+                    "UPDATE users SET provider='google', provider_id=? "
+                    "WHERE id=? AND email=? AND provider='email' AND provider_id=''",
+                    (subject, user_id, email),
+                ).rowcount:
+                    return None
+            else:
+                user_id = str(uuid.uuid4())
+                self.conn.execute(
+                    "INSERT INTO users (id,email,name,provider,provider_id) VALUES (?,?,?,'google',?)",
+                    (user_id, email, name, subject),
+                )
+                self.conn.execute(
+                    "UPDATE beta_invites SET digest=NULL, user_id=? WHERE email=?", (user_id, email)
+                )
+            return dict(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
+
     def revoke_invite(self, email: str) -> bool:
         with self._lock, self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
