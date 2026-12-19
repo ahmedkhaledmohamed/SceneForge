@@ -5,13 +5,14 @@ import Icon from "./Icon";
 
 const usd = (value: number) => "$" + value.toFixed(6).replace(/0{1,4}$/, "");
 
-export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft, apply, close }: {
+export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft, apply, close, plan }: {
+  plan?: (reply: AssistantReply) => void;
   prof: string; slug: string; scene: string; shot: string | null;
-  mode: "image" | "video"; draft: string; apply: (text: string) => void; close: () => void;
+  mode: "image" | "video"; draft: string; apply?: (text: string) => void; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cache = useQueryClient();
-  const [task, setTask] = useState("prompt");
+  const [task, setTask] = useState(plan ? "shots" : "prompt");
   const [model, setModel] = useState("deepseek/deepseek-v4.1-flash");
   const [request, instruct] = useState("");
   const [reply, setReply] = useState<AssistantReply>();
@@ -47,12 +48,14 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
     <div className="section-line"><strong>Creative assistant</strong>
       <button disabled={busy} aria-label="Close assistant" onClick={close}><Icon name="close" /></button>
     </div>
+    {plan ? <p>Plan three shots from this scene and the project brief. Review the prompts before adding them.</p> : <>
     <p>Get text suggestions for this {mode === "video" ? "motion" : "image"} prompt. You decide what to keep.</p>
     <div className="catalog-filters">
       {Object.entries({prompt:"Refine prompt", ideas:"Explore ideas", shots:"Plan shots"}).map(([key, label]) =>
         <button key={key} disabled={busy} aria-pressed={task === key}
           onClick={() => {reset(); setTask(key);}}>{label}</button>)}
     </div>
+    </>}
     <label>Instructions
       <textarea disabled={busy} maxLength={1000} value={request}
         placeholder="What should change? What should stay consistent?"
@@ -77,8 +80,9 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
       <small>{reply.cost == null ? usd(reply.reservation) + " held pending verification" : usd(reply.cost) + " charged"}</small>
       {reply.suggestions.map((line,i) => <div key={i} className="suggestion">
         <p>{line}</p>
-        <button disabled={changed || line.length > 4000} onClick={() => apply(line)}>Use as draft</button>
+        {apply && <button disabled={changed || line.length > 4000} onClick={() => apply(line)}>Use as draft</button>}
       </div>)}
+      {plan && <button disabled={changed} onClick={() => plan(reply)}>Edit storyboard</button>}
     </>}
     <button className="action" disabled={busy || changed} onClick={ask}>
       {busy ? "Working…" : reply?.confirmation ? "Confirm text request · " + usd(reply.reservation) : "Review cost"}

@@ -217,6 +217,10 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 "meta": {"context": context, "draft": draft, "aspect": project.settings.aspect, "references": names,
                          "reference_images": names, "reference_limit": cap},
             })
+            if not upgrade_from:
+                attempt.snapshot["meta"]["character_id"] = sc.character_id
+            elif "character_id" in upgrade_from.meta:
+                attempt.snapshot["meta"]["character_id"] = upgrade_from.meta["character_id"]
             result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
             if result is None:
                 continue

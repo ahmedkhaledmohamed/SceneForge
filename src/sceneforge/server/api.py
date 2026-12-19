@@ -489,7 +489,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, payload.get("scene_id"))
         try:
-            return creative.suggest(profile, project, scene, payload, invite_only)
+            result = creative.suggest(profile, project, scene, payload, invite_only)
+            if payload.get("task") == "shots" and result.get("suggestions"):
+                result["shot_revision"] = shot_plan_context(profile, project, {"scene_id": scene.id})[-1]
+                result["scene_revision"] = shot_plan_context(profile, project, {"character_id": scene.character_id})[-1]
+            return result
         except (config.TextGenerationError, ValueError) as exc:
             # Preserve pending or settled charges even on an unsuccessful response.
             raise _err(400, "assistant", str(exc)) from exc
@@ -1794,6 +1798,49 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         find_or_404(resolve_character, project, load_profile(prof), cid)
         return cid
 
+    @router.post("/profiles/{prof}/projects/{slug}/cast", dependencies=project_write)
+    def cast_scenes(prof: str, slug: str, payload: dict):
+        project = load_project(prof, slug)
+        previous = payload.get("previous")
+        if not isinstance(previous, dict) or not previous or "character_id" not in payload:
+            raise _err(400, "invalid", "Select scenes and a character.")
+        character = scene_character(prof, project, payload)
+        for sid, expected in previous.items():
+            scene = find_or_404(project.find_scene, sid)
+            if scene.character_id != expected:
+                raise _err(409, "changed", "Scene characters changed. Check the storyboard and try again.")
+            scene.character_id = character
+        project.save()
+        return {"updated": len(previous)}
+
+    @router.get("/profiles/{prof}/projects/{slug}/continuity")
+    def continuity(prof: str, slug: str, scene_id: str):
+        # Compare the bytes each model actually received, only when the board opens.
+        project = load_project(prof, slug)
+        profile = load_profile(prof)
+        cache, changes = {}, {}
+        for scene in project.scenes:
+            for image in scene.images:
+                saved = image.meta.get("reference_hashes")
+                limit = image.meta.get("reference_limit")
+                if not isinstance(saved, list) or type(limit) is not int:
+                    continue
+                try:
+                    _, current = review_references(project, profile, scene, None, cache, limit=limit)
+                except HTTPException:
+                    changes[image.file] = "Missing reference"
+                    continue
+                if current != saved:
+                    changes[image.file] = "References changed"
+                elif "character_id" in image.meta and image.meta["character_id"] != scene.character_id:
+                    changes[image.file] = "Character changed"
+        source = find_or_404(project.find_scene, scene_id)
+        return {
+            "changes": changes,
+            "shot_revision": shot_plan_context(profile, project, {"scene_id": source.id})[-1],
+            "scene_revision": shot_plan_context(profile, project, {"character_id": source.character_id})[-1],
+        }
+
     @router.post("/profiles/{prof}/projects/{slug}/scenes/bulk", status_code=201, dependencies=project_write)
     def add_scenes_bulk(prof: str, slug: str, payload: dict):
         project = load_project(prof, slug)
@@ -2246,12 +2293,13 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                                              profile=profile), stoppable=True,
         )
 
-    def review_references(project, profile, scene, image_model, cache):
+    def review_references(project, profile, scene, image_model, cache, *, limit=None):
         from ..profile import resolve_character
 
         try:
             refs = ops.scene_reference_images(project, scene, profile)
-            limit = config.resolve_model(image_model, "image").get("max_refs", 0)
+            if limit is None:
+                limit = config.resolve_model(image_model, "image").get("max_refs", 0)
             roots = [project.root] * len(refs)
             if scene.character_id:
                 character, base = resolve_character(project, profile, scene.character_id)
