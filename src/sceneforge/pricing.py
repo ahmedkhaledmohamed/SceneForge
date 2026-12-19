@@ -28,6 +28,53 @@ def _get(path):
     return response.raise_for_status().json()
 
 
+_directory = {}
+_directory_lock = threading.Lock()
+
+
+def provider_directory(*, refresh=False):
+    """Public metadata for discovery only. A listing never registers a backend."""
+    with _directory_lock:
+        if not refresh and time.time() < _directory.get("retry_at", 0):
+            return _directory["data"]
+
+        def fetch(kind):
+            try:
+                rows = _get(kind + "s/models")["data"]
+                result = {}
+                for row in rows:
+                    key = row["id"]
+                    if not isinstance(key, str) or not key:
+                        continue
+                    modalities = row.get("input_modalities") or []
+                    inputs = [entry["type"] for entry in modalities]
+                    limit = next((entry.get("supported_inputs", {}).get("references", {}).get("max")
+                                  for entry in modalities if entry["type"] == "image"), None)
+                    result[key] = {
+                        "name": row.get("name") or key, "revision": row.get("canonical_slug") or key,
+                        "created": row.get("created"), "inputs": inputs, "max_refs": limit,
+                        "aspects": row.get("supported_aspect_ratios") or [],
+                        "pricing_skus": row.get("pricing_skus") or {},
+                        "generate_audio": row.get("generate_audio"),
+                        "required_input_modalities": row.get("required_input_modalities"),
+                        "supported_frame_images": row.get("supported_frame_images") or [],
+                        "roles": row.get("supported_frame_images") or [],
+                        "durations": row.get("supported_durations") or [],
+                        "resolutions": row.get("supported_resolutions") or [],
+                    }
+                return result or None
+            except (httpx.HTTPError, LookupError, ValueError, TypeError, AttributeError):
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            kinds = ("image", "video")
+            catalog = dict(zip(kinds, pool.map(fetch, kinds), strict=True))
+        now = int(time.time())
+        data = {"catalog": catalog, "checked_at": now}
+        _directory.update(data=data, retry_at=now + (TTL if all(catalog.values()) else 60))
+        return data
+
+
 def _image(model):
     data = _get("images/models/" + model["id"] + "/endpoints")
     if data["id"] != model["id"]:
@@ -120,24 +167,36 @@ def refresh_media(models):
     with _refresh_lock:
         if time.time() < _next_refresh:
             return
-        try:
-            videos = {row["id"]: row for row in _get("videos/models")["data"]}
-        except (httpx.HTTPError, LookupError, ValueError, TypeError):
-            videos = {}
+        directory = provider_directory(refresh=True)
+        catalog = directory["catalog"]
 
         def read(item):
             key, model = item
             if model["backend"] != "openrouter" or model.get("retired"):
                 return key, {}
             try:
-                rate = _image(model) if model["kind"] == "image" else _video(model, videos[model["id"]])
-                return key, dict(rate, priced_at=int(time.time()))
+                listing = catalog[model["kind"]][model["id"]]
+                if model["kind"] == "image":
+                    if "text" not in listing["inputs"] or model["max_refs"] > (listing["max_refs"] or 0):
+                        return key, {"price_unavailable": True, "capability_changed": True}
+                    rate = _image(model)
+                else:
+                    if ("image" not in listing["inputs"]
+                            or (not model.get("reference_only") and "first_frame" not in listing["roles"])
+                            or not set(model["durations"]) <= set(listing["durations"])
+                            or not set(model["resolutions"]) <= set(listing["resolutions"])
+                            or not set(model["aspect_ratios"]) <= set(listing["aspects"])):
+                        return key, {"price_unavailable": True, "capability_changed": True}
+                    rate = _video(model, listing)
+                return key, {**rate, "priced_at": directory["checked_at"],
+                             "route_revision": [listing["revision"], listing["created"]]}
             except (httpx.HTTPError, LookupError, ValueError, TypeError, AttributeError, OverflowError):
                 return key, {"price_unavailable": True}
 
         with ThreadPoolExecutor(max_workers=6) as pool:
             _media = dict(pool.map(read, models.items()))
-        _next_refresh = time.time() + (60 if any(r.get("price_unavailable") for r in _media.values()) else TTL)
+        retry = 60 if any(r.get("price_unavailable") for r in _media.values()) else TTL
+        _next_refresh = directory["checked_at"] + retry
 
 
 def media_rate(key):
@@ -156,6 +215,8 @@ def media_rate(key):
             f"Set SCENEFORGE_RUNPOD_{kind}_USD for a full job including startup and idle time, "
             "and SCENEFORGE_RUNPOD_PRICED_AT to the review time in Unix seconds. Valid for 24 hours."))
     rate = _media.get(key, {})
+    if "priced_at" in rate and not 0 <= time.time() - rate["priced_at"] < TTL:
+        return {"price_unavailable": True, "price_expired": True}
     if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and rate.get("variable"):
         # All project, profile, batch and provider guards use the same hold.
         if not rate.get("reservation"):
@@ -319,7 +380,7 @@ def verify_media(model):
     current = media_rate(model["key"])
     if not current.get("priced_at"):
         raise ValueError("No current provider price. Refresh pricing before generating.")
-    if any(current.get(k) != model.get(k) for k in ("price", "price_per_s", "input_fee")):
+    if any(current.get(k) != model.get(k) for k in ("price", "price_per_s", "input_fee", "route_revision")):
         raise ValueError("Pricing changed. Review the updated estimate before generating.")
 
 

@@ -498,6 +498,28 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             # Preserve pending or settled charges even on an unsuccessful response.
             raise _err(400, "assistant", str(exc)) from exc
 
+    @router.get("/profiles/{prof}/model-directory")
+    def model_directory(prof: str, request: Request):
+        from ..pricing import provider_directory
+
+        profile = load_profile(prof)
+        keys = profile.keys
+        configured = {
+            "fake": True, "local": bool(config.ollama_model()),
+            "openrouter": bool(beta_limit() if invite_only else keys.openrouter),
+            "together": bool(not invite_only and keys.together),
+            "runpod": bool(not invite_only and keys.runpod_api and keys.runpod_endpoint),
+        }
+        directory = provider_directory()
+        public = {kind: {key: {k: row[k] for k in ("name", "revision", "created", "inputs", "roles",
+                                                   "durations", "resolutions", "max_refs")}
+                         for key, row in entries.items()} if entries else None
+                  for kind, entries in directory["catalog"].items()}
+        return {"catalog": public, "checked_at": directory["checked_at"], "configured": configured,
+                "allowed": can_generate(profile, get_user(request)["id"]),
+                "retired": [{"id": model["id"], "key": key, "kind": model["kind"], "backend": model["backend"]}
+                            for key, model in config.MODELS.items() if model.get("retired")]}
+
     @router.get("/models")
     def models(refresh: bool = False):
         from ..pricing import refresh_media, media_rate
@@ -515,7 +537,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     continue
             rate = media_rate(key)
             result[key] = {**model, **rate, "estimates": prices}
-            if invite_only and model["backend"] != "fake":
+            if rate.get("capability_changed"):
+                result[key]["preview_reason"] = "Provider inputs or output settings changed. This route needs review."
+            elif rate.get("price_expired"):
+                result[key]["preview_reason"] = "The price expired. Refresh models before generating."
+            elif invite_only and model["backend"] != "fake":
                 if model["backend"] != "openrouter":
                     reason = "This provider isn’t connected to the private beta."
                 elif not rate.get("priced_at") or not prices:
