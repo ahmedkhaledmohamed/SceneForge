@@ -85,6 +85,8 @@ export interface ClipTarget {
 }
 
 export interface VideoSettings {
+  end_frame?: string;
+  generate_audio?: boolean;
   frame_role: "none" | "start" | "reference" | "skipped";
   aspect: string;
   resolution: string;
@@ -93,7 +95,7 @@ export interface VideoSettings {
 
 export interface ProjectClip {
   direction_changes?: string[];
-  context?: { shot_name?: string; layers?: Record<string, string>; basis?: string; parent_clip?: string };
+  context?: { scene_id?: string; shot_id?: string; controls?: {subject?: string; camera?: string; end_frame?: boolean; generate_audio?: boolean}; continued_from?: {id: string}; shot_name?: string; layers?: Record<string, string>; basis?: string; parent_clip?: string };
   id: string;
   source_images: string[];
   prompt: string;
@@ -313,6 +315,10 @@ export interface ModelInfo {
   kind: "image" | "video";
   price: number;
   max_refs?: number;
+  supports_text_video?: boolean;
+  supports_last_frame?: boolean;
+  supports_audio?: boolean;
+  aspect_ratios?: string[];
   supports_i2v?: boolean | null;
   reference_only?: boolean;
   notes?: string;

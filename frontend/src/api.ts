@@ -340,6 +340,8 @@ export const api = {
     request<{ id: string }>(`${p(prof, slug)}/clips/${cid}/reset`, { method: "POST" }),
   deleteClip: (prof: string, slug: string, cid: string, uses: number) =>
     request(`${p(prof, slug)}/clips/${cid}?uses=${uses}`, { method: "DELETE" }),
+  lastFrame: (prof: string, slug: string, cid: string, body: object) =>
+    request<{ file: string }>(`${p(prof, slug)}/clips/${cid}/last-frame`, json(body)),
   keepClip: (prof: string, slug: string, cid: string, kept: boolean) =>
     request(`${p(prof, slug)}/clips/${cid}/keep`, json({ kept })),
   addClipAudio: (prof: string, slug: string, cid: string, form: FormData) =>

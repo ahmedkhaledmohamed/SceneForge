@@ -100,7 +100,8 @@ def reserve(model, seconds=None):
     if model["kind"] == "video":
         if type(seconds) is not int or seconds not in model.get("durations", []):
             raise ValueError("Select a supported video duration.")
-        amount = round(rate["price_per_s"] * seconds + rate.get("input_fee", 0), 8)
+        from .config import video_charge
+        amount = video_charge(rate, seconds, end_frame=model.get("end_frame") is True)
     return reserve_amount(amount)
 
 
