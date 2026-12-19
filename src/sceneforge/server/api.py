@@ -558,8 +558,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         return result
 
     def unit_price(key, kind, seconds=None):
+        return media_quote(key, kind, seconds)["unit_usd"]
+
+    def media_quote(key, kind, seconds=None):
         try:
-            return config.media_quote(key, kind, seconds)["unit_usd"]
+            return config.media_quote(key, kind, seconds)
         except (ValueError, TypeError, KeyError) as exc:
             raise _err(400, "invalid", str(exc)) from exc
 
@@ -2313,9 +2316,60 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     # ---------------------------------------------------------- upgrade
 
+    def review_action(request, profile, project, payload, quote, rows, inputs, cost, text=0):
+        import hashlib
+        import time
+
+        from ..pricing import TTL, media_rate, profile_total
+
+        check_budget(project, cost)
+        preview = payload.get("review_only") is True
+        token = payload.get("confirmation")
+        demo = not cost and quote["models"] in (["fake-image"], ["fake-video"])
+        if demo and not preview and token is None:
+            return None
+        catalog = models() if invite_only else {}
+        stamps = []
+        for key in quote["models"]:
+            if invite_only and catalog[key].get("preview_reason"):
+                raise _err(400, "invalid", catalog[key]["preview_reason"])
+            rate = media_rate(key)
+            stamp = rate.get("priced_at")
+            if config.MODELS[key]["backend"] == "openrouter" and (
+                not stamp or not 0 <= time.time() - stamp < TTL
+            ):
+                raise _err(400, "invalid", "Refresh the model price before generating.")
+            if stamp:
+                stamps.append(stamp)
+        now = int(time.time())
+        issued = now
+        if not preview:
+            stamp = str(token).partition(".")[0]
+            if not re.fullmatch(r"[0-9]{10}", stamp) or not 0 <= now - int(stamp) <= 300:
+                raise _err(409, "changed", "Review the current inputs and cost before generating.")
+            issued = int(stamp)
+        checkpoint = project.root / ".job.json"
+        previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
+        summary = {"rows": rows, "models": quote["models"], "cost_usd": cost, "text_usd": text,
+                   "budget_usd": project.budget_usd, "spent_usd": project.spent_usd}
+        state = [issued, request.state.provider_actor, request.url.path, profile.provider_revision,
+                 previous, project_state(project), quote, summary, inputs]
+        digest = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+        if preview:
+            if stamps:
+                summary["priced_at"] = min(stamps)
+            if profile.budget_usd:
+                summary["profile_remaining"] = profile.budget_usd - profile_total(profile)
+            if beta_limit():
+                summary["beta"] = beta_budget()
+            return {**summary, "confirmation": f"{issued}.{digest}"}
+        if token != f"{issued}.{digest}":
+            raise _err(409, "changed", "The request changed. Review the inputs and cost again.")
+        return None
+
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/images/{img_idx}/upgrade",
                  status_code=202, dependencies=provider_access)
-    def upgrade_image(prof: str, slug: str, sid: str, img_idx: int, payload: dict = {}, start_job=Depends(reserve_project)):
+    def upgrade_image(request: Request, prof: str, slug: str, sid: str, img_idx: int, payload: dict = {}, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
@@ -2335,11 +2389,25 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         except ValueError as exc:
             raise _err(400, "invalid", str(exc))
 
-        check_budget(project, unit_price(upgrade_model, "image"))
+        quote = media_quote(upgrade_model, "image")
+        hashes = source.meta.get("reference_hashes", [])
+        if len(hashes) > config.resolve_model(upgrade_model, "image").get("max_refs", 0) or (
+            not hashes and source.meta.get("reference_images")
+        ):
+            raise _err(400, "invalid", "Cannot reuse the original references with this model.")
+        refs, current = review_references(project, profile, scene, upgrade_model, {}, limit=len(hashes))
+        if current != hashes:
+            raise _err(409, "changed", "Original references changed. Generate a new option instead.")
+        rows = [{"scene": sid, "prompt": source.prompt, "count": 1, **refs}]
+        review = review_action(request, profile, project, payload, quote, rows, hashes, quote["unit_usd"])
+        if review:
+            return review
 
         def job(log, _job):
+            if config.media_quote(upgrade_model, "image") != quote:
+                raise ValueError("Image pricing changed. Review again.")
             ops.run_images(project, [(scene, 1)], upgrade_model, log=log, profile=profile,
-                           upgrade_from=source)
+                           unit_usd=quote["unit_usd"], upgrade_from=source)
 
         return start_job(f"upgrade {sid} img {img_idx} → {upgrade_model}", job)
 
@@ -2457,7 +2525,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-images",
                  status_code=202, dependencies=provider_access)
-    def generate_images(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+    def generate_images(request: Request, prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         model_key = payload.get("model") or project.settings.image_model
@@ -2469,15 +2537,30 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         scenes = ([find_or_404(project.find_scene, sid) for sid in scene_ids]
                   if scene_ids else project.scenes)
         options = payload.get("options") or project.settings.image_options
+        if type(options) is not int or not 1 <= options <= 6:
+            raise _err(400, "invalid", "Choose 1 to 6 images per scene.")
         todo = ops.plan_images(scenes, options, force=bool(payload.get("force")))
         if not todo:
             return {"started": None, "note": "nothing to generate"}
-        check_budget(project, sum(n for _, n in todo) * unit_price(model_key, "image"))
-        return start_job(
-            f"generate images ({model_key})",
-            lambda log, _job: ops.run_images(project, todo, model_key, log=log,
-                                             profile=profile), stoppable=True,
-        )
+        return submit_scene_images(request, profile, project, payload, model_key, todo, start_job)
+
+    def submit_scene_images(request, profile, project, payload, model_key, todo, start_job):
+        estimate, _, hashes = image_batch_plan(profile, project, {"model": model_key}, prepared=todo)
+        rows = [{**row, "count": row["images"]} for row in estimate["rows"]]
+        quote = {key: estimate[key] for key in ("models", "unit_usd")}
+        review = review_action(request, profile, project, payload, quote, rows, estimate["confirmation"],
+                               estimate["cost_usd"], estimate["text_usd"])
+        if review:
+            return review
+
+        def job(log, _job):
+            for item, digests in zip(todo, hashes):
+                if config.media_quote(model_key, "image") != quote:
+                    raise ValueError("Image pricing changed. Review again.")
+                ops.run_images(project, [item], model_key, log=log, profile=profile,
+                               reviewed_hashes=digests, unit_usd=quote["unit_usd"])
+
+        return start_job(f"generate images ({model_key})", job, stoppable=True)
 
     def review_references(project, profile, scene, image_model, cache, *, limit=None):
         from ..profile import resolve_character
@@ -2504,7 +2587,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             "omitted_references": [ref.name for ref in refs[limit:]],
         }, hashes
 
-    def image_batch_plan(profile, project, payload):
+    def image_batch_plan(profile, project, payload, *, prepared=None):
         import hashlib
         from ..prompts import compose_prompt
 
@@ -2527,6 +2610,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             todo = ops.plan_images([scene], options, force=additional)
         elif additional:
             raise _err(400, "invalid", "Choose a scene for the additional image.")
+        elif prepared is not None:
+            todo = prepared
         else:
             todo = (ops.plan_shot_images(project.scenes, options) if named
                     else ops.plan_images(project.scenes, options, force=False))
@@ -2724,19 +2809,33 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/regenerate-image",
                  status_code=202, dependencies=provider_access)
-    def regenerate_image(prof: str, slug: str, sid: str, payload: dict, start_job=Depends(reserve_project)):
+    def regenerate_image(request: Request, prof: str, slug: str, sid: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
         model_key = payload.get("model") or project.settings.image_model
         options = payload.get("options") or 1
-        check_budget(project, options * unit_price(model_key, "image"))
-        todo = ops.plan_images([scene], options, force=True)
-        return start_job(
-            f"regenerate {sid} ({model_key})",
-            lambda log, _job: ops.run_images(project, todo, model_key, log=log,
-                                             profile=profile), stoppable=True,
-        )
+        if type(options) is not int or not 1 <= options <= 4:
+            raise _err(400, "invalid", "Choose 1 to 4 images.")
+        return submit_scene_images(request, profile, project, payload, model_key, [(scene, options)], start_job)
+
+    def review_takes(request, profile, project, payload, model, count, targets, motion=None):
+        quote = media_quote(model, "video")
+        seconds = config.default_seconds(model)
+        supports_image = config.resolve_model(model, "video").get("supports_i2v") is not False
+        rows, reviewed, digests = [], {}, {}
+        for scene, index in targets:
+            source = scene.images[index].file
+            if supports_image:
+                review_video_source(project, source, scene.id, digests)
+            _, prompt = ops.take_prompt(project, scene, index, profile, motion)
+            rows.append({"scene": scene.id, "count": count, "prompt": prompt, "seconds": seconds,
+                         "references": [source] if supports_image else [],
+                         "omitted_references": [] if supports_image else [source]})
+            reviewed[scene.id] = {"quote": quote, "prompt": prompt, "seconds": seconds,
+                                  "digest": digests.get(source)}
+        cost = round(count * len(rows) * quote["unit_usd"], 8)
+        return review_action(request, profile, project, payload, quote, rows, digests, cost), reviewed
 
     def take_count(payload, model_key, default):
         limit = 1 if model_key == "local-camera" else 6
@@ -2748,7 +2847,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/takes",
                  status_code=202, dependencies=provider_access)
-    def generate_takes(prof: str, slug: str, sid: str, payload: dict, start_job=Depends(reserve_project)):
+    def generate_takes(request: Request, prof: str, slug: str, sid: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid)
@@ -2766,13 +2865,16 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(409, "changed", "The source image changed. Review the latest images.")
         count = take_count(payload, model_key, 3)
 
-        check_budget(project, count * unit_price(model_key, "video"))
+        review, reviewed = review_takes(request, profile, project, payload, model_key, count,
+                                        [(scene, image_index)], payload.get("prompt_override"))
+        if review:
+            return review
 
         def job(log, _job):
             failures = ops.run_takes(
                 project, scene, image_index, count, model_key,
                 prompt_override=payload.get("prompt_override"),
-                log=log, profile=profile,
+                log=log, profile=profile, reviewed=reviewed[scene.id],
             )
             if failures:
                 raise RuntimeError(f"{len(failures)} take(s) failed")
@@ -2781,7 +2883,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-takes-all",
                  status_code=202, dependencies=provider_access)
-    def generate_takes_all(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+    def generate_takes_all(request: Request, prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         model_key = payload.get("model") or project.settings.video_model
@@ -2794,7 +2896,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not ready:
             raise _err(400, "invalid", "No scenes have a selected image")
 
-        check_budget(project, count * len(ready) * unit_price(model_key, "video"))
+        review, reviewed = review_takes(request, profile, project, payload, model_key, count,
+                                        [(sc, sc.selected_image) for sc in ready])
+        if review:
+            return review
 
         def job(log, _job):
             total_failures = []
@@ -2802,7 +2907,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 log(f"--- {sc.id} ---")
                 failures = ops.run_takes(
                     project, sc, sc.selected_image, count, model_key,
-                    log=log, profile=profile,
+                    log=log, profile=profile, reviewed=reviewed[sc.id],
                 )
                 total_failures.extend(failures)
             if total_failures:

@@ -340,9 +340,24 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
     return failures
 
 
+def take_prompt(project, scene, image_index, profile, prompt_override):
+    source = scene.images[image_index]
+    # The chosen image can belong to a different shot than the active one.
+    context = source.meta.get("context") or resolve(profile, project, scene)
+    if prompt_override:
+        prompt = with_direction(context, prompt_override)
+    elif source.meta.get("imported") or source.inpainted_from:
+        prompt = with_direction(context, "gentle motion")
+    elif source.meta.get("context") and source.prompt:
+        prompt = source.prompt
+    else:
+        prompt = compose_prompt(project, scene, profile=profile)
+    return context, prompt
+
+
 def run_takes(project: Project, scene: Scene, image_index: int, count: int,
               model_key: str, *, prompt_override: str | None = None,
-              log: Log = print, profile=None) -> list[str]:
+              log: Log = print, profile=None, reviewed=None) -> list[str]:
     """Generate `count` clip takes from one scene image. Every take is its
     own file under clips/<scene>/ — takes never overwrite each other, and
     failures are recorded while the batch continues."""
@@ -359,16 +374,7 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
 
     backend = get_video_backend(model_key, log)
     source = scene.images[image_index]
-    # The chosen image can belong to a different shot than the active one.
-    context = source.meta.get("context") or resolve(profile, project, scene)
-    if prompt_override:
-        prompt = with_direction(context, prompt_override)
-    elif source.meta.get("imported") or source.inpainted_from:
-        prompt = with_direction(context, "gentle motion")
-    elif source.meta.get("context") and source.prompt:
-        prompt = source.prompt
-    else:
-        prompt = compose_prompt(project, scene, profile=profile)
+    context, prompt = take_prompt(project, scene, image_index, profile, prompt_override)
     image = project.root / source.file if supports_i2v is not False else None
     takes_dir = project.clips_dir / scene.id
     next_take = max((c.take for c in scene.clips if c.take), default=0) + 1
@@ -391,12 +397,24 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
         project.save()
         token = take_attempt.set((project, scene.id, take))
         try:
-            result = backend.generate_clip(
-                prompt, pending,
-                image=image, seconds=config.default_seconds(model_key),
-                width=project.settings.width, height=project.settings.height,
-                timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-            )
+            with TemporaryDirectory() as tmp:
+                frame = image
+                if reviewed:
+                    if reviewed["prompt"] != prompt or reviewed["seconds"] != config.default_seconds(model_key):
+                        raise ValueError("Take inputs changed. Review again.")
+                    if config.media_quote(model_key, "video") != reviewed["quote"]:
+                        raise ValueError("Take pricing changed. Review again.")
+                    if image:
+                        frame = Path(tmp) / image.name
+                        shutil.copyfile(image, frame)
+                        if reference_digest(frame) != reviewed["digest"]:
+                            raise ValueError("Starting image changed. Review again.")
+                result = backend.generate_clip(
+                    prompt, pending,
+                    image=frame, seconds=config.default_seconds(model_key),
+                    width=project.settings.width, height=project.settings.height,
+                    timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
+                )
             pending.rename(out)
             take_meta = {**result.meta, "context": context}
             if "cost_usd" not in take_meta:
