@@ -7,6 +7,7 @@ generation runs as background jobs (one per project); the client polls
 GET .../job. Errors: {"error": {"code": ..., "message": ...}}.
 """
 
+import hashlib
 import io
 import itertools
 import json
@@ -17,6 +18,7 @@ import secrets
 import zipfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
@@ -1605,22 +1607,37 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             profile.save()
         return added
 
-    def media_response(root: Path, relpath: str):
+    @lru_cache(maxsize=512)
+    def media_digest(path: Path, signature: tuple[int, ...]) -> str:
+        with path.open("rb") as stream:
+            return '"' + hashlib.file_digest(stream, "sha256").hexdigest() + '"'
+
+    def media_response(root: Path, relpath: str, request: Request | None = None):
         target = (root / relpath).resolve()
         media_type, _ = mimetypes.guess_type(target.name)
         if (not target.is_relative_to(root) or not target.is_file()
                 or not media_type or not media_type.startswith(("image/", "video/", "audio/"))
                 or media_type == "image/svg+xml" or target.name.startswith(".job.")):
             raise _err(404, "not_found", "Not found")
-        return FileResponse(target, headers={
+        headers = {
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'none'; sandbox",
-        })
+        }
+        if request is not None and media_type.startswith(("image/", "video/")):
+            # Authorization and file existence must be checked even on cache hits.
+            stat = target.stat()
+            etag = media_digest(target, (stat.st_dev, stat.st_ino, stat.st_size,
+                                         stat.st_mtime_ns, stat.st_ctime_ns))
+            headers.update({"Cache-Control": "private, no-cache, must-revalidate",
+                            "Vary": "Cookie, Authorization", "ETag": etag})
+            if request.headers.get("if-none-match") == etag and "range" not in request.headers:
+                return Response(status_code=304, headers=headers)
+        return FileResponse(target, headers=headers)
 
     @router.get("/profiles/{prof}/media/{relpath:path}")
-    def profile_media(prof: str, relpath: str):
-        return media_response(profile_root(prof), relpath)
+    def profile_media(request: Request, prof: str, relpath: str):
+        return media_response(profile_root(prof), relpath, request)
 
     # --------------------------------------------------------- projects
 
@@ -5440,10 +5457,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     # ------------------------------------------------------------ media
 
     @router.get("/profiles/{prof}/projects/{slug}/media/{relpath:path}")
-    def media(prof: str, slug: str, relpath: str, v: str | None = None):
+    def media(request: Request, prof: str, slug: str, relpath: str, v: str | None = None):
         root = project_root(prof, slug)
         if relpath != "output/sequence.mp4":
-            return media_response(root, relpath)
+            return media_response(root, relpath, request)
         workspace = TemporaryDirectory(prefix="sceneforge-preview-")
         try:
             folder = Path(workspace.name).resolve()
