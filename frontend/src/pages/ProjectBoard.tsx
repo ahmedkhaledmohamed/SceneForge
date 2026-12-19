@@ -1,3 +1,4 @@
+import { Timeline, type SequenceItem } from "../components/Timeline";
 import ShotWorkspace from "./ShotWorkspace";
 import { CreativeDetails, DirectionField, inherited } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2571,9 +2572,6 @@ function PromptLibrary({ prof }: { prof: string }) {
   );
 }
 
-
-type SequenceItem = { id: string; volume: number; trim: [number, number] | null };
-
 function TrimDialog({ src, item, duration, onClose, onApply }: {
   src: string; item: SequenceItem; duration: number;
   onClose: () => void; onApply: (trim: SequenceItem["trim"]) => void;
@@ -2777,6 +2775,7 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
   allowSuggestions: boolean;
   prof: string; slug: string; project: Project; refresh: () => void; busy: boolean;
 }) {
+  const [cursor, setCursor] = useState(0);
   const localSeq: SequenceItem[] = project.sequence.map((id, index) => ({
     id, volume: project.sequence_volumes?.[index] ?? 100, trim: project.sequence_trims?.[index] ?? null,
   }));
@@ -2851,7 +2850,9 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
     mutationFn: () => api.downloadClips(prof, slug, history!.revision),
     onError: error => { toastError(String(error)); refresh(); },
   });
-  const locked = busy || saving || downloadClips.isPending || doRender.isPending || exporting || timing.isPending || stepHistory.isPending;
+  const [trimming, setTrimming] = useState(false);
+  const pending = busy || saving || downloadClips.isPending || doRender.isPending || exporting || timing.isPending || stepHistory.isPending;
+  const locked = pending || trimming;
   const render = project.sequence_render;
   const preview = render && media(prof, slug, "output/sequence.mp4") + "?v=" + render.revision;
 
@@ -2997,6 +2998,11 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
           busy={locked} onClose={() => setFraming(null)}
           onExport={position => handlePlatformExport(framing.platform, position)} />
       )}
+      {known && localSeq.every(({ id }) => clipsById[id].file && (clipsById[id].duration_s ?? 0) >= 0.1) && (
+        <Timeline key={history?.revision ?? JSON.stringify(localSeq)} profile={prof} slug={slug}
+          items={localSeq} clips={clipsById} speed={speed} fade={fade} locked={pending} onDraft={setTrimming}
+          index={Math.min(cursor, localSeq.length - 1)} select={setCursor} save={saveSequence} />
+      )}
       {preview && render ? (
         <div className="card">
           <video controls preload="metadata" aria-label="Rendered sequence" src={preview}
@@ -3004,7 +3010,7 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
           <a href={preview} download={slug + ".mp4"}>Download MP4 · {render.duration.toFixed(1)}s</a>
         </div>
       ) : localSeq.length > 0 && !missing && (
-        <p className="muted">Render this sequence to preview or export the current edit.</p>
+        <p className="muted">Render to download the finished edit as an MP4.</p>
       )}
 
       {localSeq.length > 0 && <p className="muted">

@@ -783,3 +783,47 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .storyboard .board-frame small {white-space:normal}
 .storyboard .board-scenes article:has(input:checked) {box-shadow:inset 0 2px var(--gold)}
 @media(max-width:760px){.storyboard .board-tools {top:-12px}}
+
+.cutline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px;
+  background: #181819;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.cutline > video { width: 100%; height: clamp(180px, 36vh, 480px); background: #090909; border-radius: 8px; }
+.cutline .row { flex-wrap: wrap; gap: 10px; font-size: .85rem; }
+.cutline select { max-width: 100%; }
+.cutline input[type=range] { width: 100%; padding: 0; margin: 0; cursor: pointer; accent-color: var(--gold); }
+.cut-strip {
+  position: relative;
+  display: flex;
+  overflow-x: auto;
+  gap: 4px;
+  padding: 10px 0 6px;
+  background: repeating-linear-gradient(90deg, var(--taupe) 0 1px, transparent 1px 12px) top left / 100% 5px no-repeat;
+}
+.cut-strip button {
+  position: relative;
+  min-width: 108px;
+  height: 94px;
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+  border: 2px solid transparent;
+  background: black;
+  border-radius: 7px;
+  color: white;
+  user-select: none;
+}
+.cut-strip button[aria-pressed=true], .cut-strip button:hover { border-color: var(--gold); }
+.cut-strip button.drop { border-color: white; }
+.cut-strip video { width: 100%; height: 100%; object-fit: cover; opacity: .7; pointer-events: none; }
+.cut-strip span, .cut-strip small { position: absolute; left: 0; padding: 4px 7px; background: #000b; }
+.cut-strip span { bottom: 0; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cut-strip small { top: 0; font-family: var(--font-mono); }
+.cut-strip span.grip { inset: 0 0 auto auto; width: 40px; text-align: center; font-size: 22px; touch-action: none; cursor: grab; }
+.cut-trim { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.cut-trim label { display: grid; gap: 4px; flex: 1 1 145px; font: .8rem var(--font-mono); }
