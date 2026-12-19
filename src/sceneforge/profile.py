@@ -53,6 +53,13 @@ class Seed:
     created_at: str = field(default_factory=now_iso)
 
 
+def _library_id(prefix, items):
+    candidate = f"{prefix}-{len(items) + 1}"
+    if any(item.id == candidate for item in items):
+        return f"{prefix}-{secrets.token_hex(8)}"
+    return candidate
+
+
 @dataclass
 class Asset:
     id: str
@@ -198,7 +205,7 @@ class Profile:
     def add_prompt(self, text: str, tags: list[str] | None = None,
                    model: str = "") -> SavedPrompt:
         prompt = SavedPrompt(
-            id=f"prompt-{len(self.saved_prompts) + 1}",
+            id=_library_id("prompt", self.saved_prompts),
             text=text, tags=tags or [], model=model,
         )
         self.saved_prompts.append(prompt)
@@ -214,7 +221,7 @@ class Profile:
     def add_asset(self, file: str, label: str = "", role: str = "garment",
                   tags: list[str] | None = None, url: str = "") -> Asset:
         asset = Asset(
-            id=f"asset-{len(self.assets) + 1}",
+            id=_library_id("asset", self.assets),
             file=file, label=label, role=role,
             tags=tags or [], url=url,
         )

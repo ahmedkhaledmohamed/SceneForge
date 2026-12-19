@@ -1203,37 +1203,61 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     @router.post("/profiles/{prof}/projects/{slug}/refs/from-asset/{aid}",
                  status_code=201, dependencies=profile_write + project_write)
     def ref_from_asset(prof: str, slug: str, aid: str, sid: str | None = None):
+        return copy_assets(prof, slug, [aid], sid)[0]
+
+    @router.post("/profiles/{prof}/projects/{slug}/refs/from-library",
+                 status_code=201, dependencies=profile_write + project_write)
+    def refs_from_library(prof: str, slug: str, payload: dict):
+        ids = payload.get("assets")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 32
+                or not all(isinstance(key, str) for key in ids) or len(set(ids)) != len(ids)):
+            raise _err(400, "invalid", "Choose up to 32 distinct references.")
+        if "scene" not in payload or not (payload["scene"] is None or isinstance(payload["scene"], str)):
+            raise _err(400, "invalid", "Choose this scene or all scenes.")
+        return copy_assets(prof, slug, ids, payload["scene"])
+
+    def copy_assets(prof, slug, ids, sid):
         import shutil
+
+        from ..project import ReferenceImage
+
         profile = load_profile(prof)
-        asset = find_or_404(profile.find_asset, aid)
+        assets = [find_or_404(profile.find_asset, key) for key in ids]
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, sid) if sid is not None else None
-        src = profile.root / asset.file
-        if not src.is_file():
-            raise _err(404, "not_found", f"Asset file missing: {asset.file}")
         dest_dir = project.scene_refs_dir(scene) if scene else project.root / "refs" / "library"
-        if dest_dir.resolve() != dest_dir or src.resolve() != src or not src.is_relative_to(profile.assets_dir):
-            raise _err(400, "invalid", "Invalid reference path.")
+        for asset in assets:
+            src = profile.root / asset.file
+            if not src.is_file():
+                raise _err(404, "not_found", f"Asset file missing: {asset.file}")
+            if dest_dir.resolve() != dest_dir or src.resolve() != src or not src.is_relative_to(profile.assets_dir):
+                raise _err(400, "invalid", "Invalid reference path.")
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / src.name
-        n = 2
-        while dest.exists() or dest.is_symlink():
-            dest = dest_dir / f"{src.stem}-{n}{src.suffix}"
-            n += 1
-        shutil.copy2(src, dest)
-        rel = str(dest.relative_to(project.root))
-        if scene:
-            ref = SceneRef(file=rel, role=asset.role, label=asset.label, url=asset.url or None)
-            scene.refs.append(ref)
-        else:
-            from ..project import ReferenceImage
-            ref = ReferenceImage(file=rel, role=asset.role, label=asset.label)
-            project.refs.append(ref)
+        added = []
+        changed = False
+        for asset in assets:
+            src = profile.root / asset.file
+            dest = dest_dir / src.name
+            n = 2
+            while dest.exists() or dest.is_symlink():
+                dest = dest_dir / f"{src.stem}-{n}{src.suffix}"
+                n += 1
+            shutil.copy2(src, dest)
+            rel = str(dest.relative_to(project.root))
+            if scene:
+                ref = SceneRef(file=rel, role=asset.role, label=asset.label, url=asset.url or None)
+                scene.refs.append(ref)
+            else:
+                ref = ReferenceImage(file=rel, role=asset.role, label=asset.label)
+                project.refs.append(ref)
+            added.append(asdict(ref))
+            if slug not in asset.projects_used:
+                asset.projects_used.append(slug)
+                changed = True
         project.save()
-        if slug not in asset.projects_used:
-            asset.projects_used.append(slug)
+        if changed:
             profile.save()
-        return asdict(ref)
+        return added
 
     def media_response(root: Path, relpath: str):
         target = (root / relpath).resolve()
@@ -2283,6 +2307,13 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         estimate = {**quote, "images": total, "cost_usd": round(cost + text, 8), "text_usd": text,
                     "rows": rows, "enhancement": enhancement,
                     "budget_usd": project.budget_usd, "spent_usd": project.spent_usd}
+        rate = config.resolve_model(model_key, "image")
+        if rate.get("planned_price") is not None and len(quote["models"]) == 1:
+            prices = rate.get("reference_prices")
+            estimate["planned_usd"] = round(sum(
+                row["images"] * (prices[len(row["references"])] if prices else rate["planned_price"])
+                for row in rows
+            ) + text, 8)
         checkpoint = project.root / ".job.json"
         previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
         state = [profile.root.name, profile.provider_revision, project.root.name, previous, named, single, additional, targets, estimate, hashes,

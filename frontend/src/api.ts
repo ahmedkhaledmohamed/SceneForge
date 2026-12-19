@@ -77,7 +77,7 @@ const patch = (body: unknown): RequestInit => ({
 });
 
 type ImageEstimate = {
-  text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
+  planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
   rows: { scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
     references: string[]; omitted_references: string[] }[];
@@ -183,6 +183,9 @@ export const api = {
     request(`${p(prof, slug)}/refs/from-asset/${aid}`, { method: "POST" }),
   refFromAsset: (prof: string, slug: string, sid: string, aid: string) =>
     request(`${p(prof, slug)}/scenes/${sid}/refs/from-asset/${aid}`, { method: "POST" }),
+
+  applyCollection: (prof: string, slug: string, scene: string | null, assets: string[]) =>
+    request(`${p(prof, slug)}/refs/from-library`, json({ scene, assets })),
 
   // prompts
   prompts: (prof: string, tag?: string) =>

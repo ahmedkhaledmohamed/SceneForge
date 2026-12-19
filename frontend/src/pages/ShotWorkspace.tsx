@@ -50,12 +50,21 @@ export default function ShotWorkspace(props: Props) {
   const file = (f: string) => media(prof, slug, f);
   const namedProfile = !prof.startsWith("_personal-");
   const cache = useQueryClient();
+  const [collection, setCollection] = useState("");
+  const [showMemory, setShowMemory] = useState(false);
+  const memories = useQuery({
+    queryKey: ["prompts", prof, "direction"],
+    queryFn: () => api.prompts(prof, "direction"),
+    enabled: showMemory && !editing,
+  });
   const [showLibrary, setShowLibrary] = useState(false);
   const [allScenes, setAllScenes] = useState(false);
   const [saveFrame, setSaveFrame] = useState(false);
   const [filter, setFilter] = useState("");
   const [direction, setDirection] = useState<{ text: string; details?: Direction["details"]; base: Project["direction"] }>();
   useEffect(() => {
+    setCollection("");
+    setFilter("");
     setAllScenes(false);
     setSaveFrame(false);
   }, [sc?.id, shotId, prof, slug]);
@@ -155,11 +164,20 @@ export default function ShotWorkspace(props: Props) {
   const draft = drafts[key];
   const text = draft?.text ?? saved;
   const dirty = !video && text !== saved;
-  const visibleAssets = assets.data?.filter(asset =>
+  const collections = [...new Set(assets.data?.flatMap(a => a.tags))].sort();
+  const members = assets.data?.filter(a => a.tags.includes(collection)) ?? [];
+  const visibleAssets = (collection ? members : assets.data)?.filter(asset =>
     [asset.label, asset.role, ...asset.tags, asset.role === "background" ? "location" : "",
-      asset.role === "prop" ? "object" : ""].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
+      asset.role === "prop" ? "object product" : ""].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   const characterRefs = character?.reference_images ?? [];
   const refCount = (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
+  const referenceNames = [
+    ...characterRefs.map((_, i) => character!.name + " " + (i + 1)),
+    ...(sc?.refs ?? []).map(r => r.label || r.file),
+    ...p.refs.map(r => r.label || r.file),
+    ...(p.style.reference_image ? ["Project style"] : []),
+  ];
+  const projectText = direction?.text ?? p.direction?.text ?? "";
   const remaining = Math.min(
     p.beta_media ? budget?.remaining ?? 0 : Infinity,
     p.budget_usd ? p.budget_usd - p.spent_usd : Infinity,
@@ -668,7 +686,7 @@ export default function ShotWorkspace(props: Props) {
                   )}
                 </div>
                 {!video && (
-                  <details className="memory">
+                  <details className="memory" open={showMemory} onToggle={e => setShowMemory(e.currentTarget.open)}>
                     <summary>Saved context{character ? " · " + character.name : layers.length ? " · " + layers.map(([scope]) => label(scope)).join(", ") : ""}</summary>
                     <p>Changes apply to future images. Review the final prompt and references before generating.</p>
                     {characters.length > 0 && (
@@ -701,6 +719,37 @@ export default function ShotWorkspace(props: Props) {
                           placeholder="Lighting, location, palette or details to keep across scenes"
                           value={direction?.text ?? p.direction.text}
                           onChange={e => setDirection({ ...direction, text: e.target.value, base: direction?.base ?? p.direction })} />
+                        <button disabled={locked || !projectText.trim() || memories.isLoading ||
+                          memories.data?.some(m => m.text === projectText.trim())}
+                          onClick={() => run(async () => {
+                            await api.savePrompt(prof, { text: projectText.trim(), tags: ["direction"], model: "" });
+                            await cache.invalidateQueries({ queryKey: ["prompts", prof] });
+                            toastOk("Direction saved for reuse across projects");
+                          })}>Save text to profile library</button>
+                        {memories.isError && <p>Could not load saved direction.</p>}
+                        {!!memories.data?.length && <details>
+                          <summary>Reusable direction · {memories.data.length}</summary>
+                          <p>Append text to your draft, then save direction to apply it to all scenes.</p>
+                          {memories.data.map(entry => {
+                            const next = [projectText.trim(), entry.text].filter(Boolean).join("\n");
+                            return <div className="memory-entry" key={entry.id}>
+                              <p>{entry.text}</p>
+                              <div className="row">
+                                <button disabled={locked || next.length > 4000 || projectText.includes(entry.text)}
+                                  onClick={() => setDirection({ ...direction, text: next, base: direction?.base ?? p.direction })}>
+                                  {next.length > 4000 ? "Over 4,000 characters" : projectText.includes(entry.text) ? "Already included" : "Append to draft"}
+                                </button>
+                                <button disabled={locked} onClick={() => {
+                                  if (window.confirm("Remove this text from the profile library? Existing projects keep their copies."))
+                                    run(async () => {
+                                      await api.deletePrompt(prof, entry.id);
+                                      await cache.invalidateQueries({ queryKey: ["prompts", prof] });
+                                    });
+                                }}>Remove</button>
+                              </div>
+                            </div>;
+                          })}
+                        </details>}
                         {direction && <div className="row">
                           <button disabled={locked} onClick={() => run(async () => {
                             await api.patchProject(prof, slug, {
@@ -802,6 +851,7 @@ export default function ShotWorkspace(props: Props) {
                           }
                           await api.addAsset(prof, data);
                           form.reset();
+                          setCollection(String(data.get("tags") ?? "").split(",")[0].trim());
                           setFilter("");
                           await cache.invalidateQueries({ queryKey: ["assets", prof] });
                           toastOk("Saved to visual library");
@@ -811,9 +861,12 @@ export default function ShotWorkspace(props: Props) {
                         <select name="role" aria-label="Reference category">
                           <option value="style">Style</option>
                           <option value="background">Location</option>
-                          <option value="prop">Object</option>
+                          <option value="prop">Product or object</option>
                           <option value="other">Other visual</option>
                         </select>
+                        <input type="text" name="tags" maxLength={160} list="collection-names"
+                          placeholder="Collections, separated by commas" aria-label="Collections" />
+                        <datalist id="collection-names">{collections.map(c => <option key={c} value={c} />)}</datalist>
                         {saveFrame && frame ? <img className="library-source" src={file(frame.file)} alt="Frame to save" /> :
                           <input type="file" name="file" required accept="image/*" aria-label="Library image" />}
                         <button type="submit" disabled={locked}>Save to library</button>
@@ -825,6 +878,20 @@ export default function ShotWorkspace(props: Props) {
                           <button aria-pressed={!allScenes} onClick={() => setAllScenes(false)}>This scene</button>
                           <button aria-pressed={allScenes} onClick={() => setAllScenes(true)}>All scenes</button>
                         </div>
+                        {!!collections.length && <select value={collection} aria-label="Reference collection"
+                          onChange={e => { setCollection(e.target.value); setFilter(""); }}>
+                          <option value="">All collections</option>
+                          {collections.map(c => <option key={c}>{c}</option>)}
+                        </select>}
+                        {!!members.length && <div className="memory-entry">
+                          <button disabled={locked || members.length > 32} onClick={() => run(async () => {
+                            await api.applyCollection(prof, slug, allScenes ? null : sc.id, members.map(a => a.id));
+                            toastOk("Added " + members.length + " references to " + (allScenes ? "all scenes" : "this scene"));
+                          })}>Add entire collection ({members.length}) to {allScenes ? "all scenes" : "this scene"}</button>
+                          {members.length > 32 ? <p>Add up to 32 at once. Select individual images below.</p> :
+                            info && <p>This scene will use {Math.min(refCount + members.length, info.max_refs ?? 0)} of {refCount + members.length} references
+                              {!noPrice && " · ~" + money(plannedPrice(info, seconds, refCount + members.length)) + " per image"}.</p>}
+                        </div>}
                         <input type="search" aria-label="Search visual library" placeholder="Search by name or category"
                           value={filter} onChange={e => setFilter(e.target.value)} />
                       </>}
@@ -848,6 +915,7 @@ export default function ShotWorkspace(props: Props) {
                     <small>
                       {info.max_refs ? `Only the first ${info.max_refs} of ${refCount} references will be sent.` :
                         "This model does not use reference images."}
+                      {" "}Skipped: {referenceNames.slice(info.max_refs ?? 0).join(", ")}. Browse models to find a better fit.
                     </small>
                   )}
                 </div>
@@ -904,7 +972,7 @@ export default function ShotWorkspace(props: Props) {
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
                   {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
                   {info?.planned_price != null && price != null &&
-                    <small>Estimated {money(plannedPrice(info, seconds))} · {money(price)} reserved at submission.
+                    <small>Estimated {money(plannedPrice(info, seconds, refCount))} · {money(price)} reserved at submission.
                       Token charges can vary. Unconfirmed amounts stay reserved.</small>}
                   {over && <p role="alert">This take exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
@@ -921,7 +989,7 @@ export default function ShotWorkspace(props: Props) {
                   <button className="action" disabled={blocked} onClick={() => run(generate)}>
                     <Icon name="spark" size={19} />
                     {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : "Generate image"}
-                    {!noPrice && <b>~{money(plannedPrice(info, seconds))}</b>}
+                    {!noPrice && <b>~{money(plannedPrice(info, seconds, refCount))}</b>}
                   </button>
                   <small>
                     {!video && settings.auto_enhance

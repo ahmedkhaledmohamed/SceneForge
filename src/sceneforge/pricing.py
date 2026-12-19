@@ -34,10 +34,10 @@ def _image(model):
         raise ValueError("Unexpected image model")
     opts = model["image_options"]
     variant = "_".join(opts[k].lower() for k in ("quality", "resolution") if k in opts)
-    totals, holds = [], []
+    totals, holds, input_rates = [], [], []
     variable = False
     for endpoint in data["endpoints"]:
-        total = hold = 0
+        total = hold = input_rate = 0
         output = False
         for row in endpoint["pricing"]:
             if row.get("variant") and row["variant"] != variant:
@@ -56,14 +56,25 @@ def _image(model):
                 units = allowance = model["max_refs"] if role == "input_image" else 1
             else:
                 raise ValueError("Unsupported image billing unit")
+            if role == "input_image":
+                input_rate += _number(row["cost_usd"]) * (1024 if row["unit"] == "token" else 1)
             total += _number(row["cost_usd"]) * units
             hold += _number(row["cost_usd"]) * allowance
             output |= role == "output_image"
         if not output or total <= 0:
             raise ValueError("Missing output rate")
+        input_rates.append(input_rate)
         totals.append(total)
         holds.append(hold)
     result = {"price": round(max(totals), 8), "variable": variable}
+    if variable and any(input_rates):
+        # The most expensive endpoint can change with the number of inputs.
+        # Only the planning estimate varies. Keep the full reservation.
+        limit = model["max_refs"]
+        result["reference_prices"] = [
+            round(max(total - rate * (limit - n) for total, rate in zip(totals, input_rates)), 8)
+            for n in range(limit + 1)
+        ]
     if variable:
         result["reservation"] = math.ceil(max(holds) * 1e8) / 1e8
     return result

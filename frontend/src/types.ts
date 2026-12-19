@@ -294,6 +294,7 @@ export interface ModelInfo {
   price_unavailable?: boolean;
   variable?: boolean;
   planned_price?: number;
+  reference_prices?: number[];
   planned_per_s?: number;
   input_fee?: number;
   resolutions?: string[];
