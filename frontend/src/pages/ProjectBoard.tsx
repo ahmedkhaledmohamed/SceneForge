@@ -1,3 +1,4 @@
+import { useGenerationReview } from "../components/GenerationReview";
 import { Timeline, type SequenceItem } from "../components/Timeline";
 import ShotWorkspace from "./ShotWorkspace";
 import { CreativeDetails, DirectionField, inherited } from "../components/DirectionField";
@@ -196,7 +197,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
   const [model, setModel] = useState(project.settings.image_model);
   const [options, setOptions] = useState(1);
   const { data: models } = useModels();
-  const price = (models?.[model]?.estimates[5] ?? 0) * options;
+  const price = models?.[model]?.estimates[5];
 
   const dialog = useStudioDialog();
   const [direction, setDirection] = useState(scene.direction ?? inherited);
@@ -263,16 +264,7 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
     onError: (e) => toastError(String(e)),
   });
 
-  const regen = useMutation({
-    mutationFn: async () => {
-      if (dirty) {
-        await saveChanges();
-      }
-      return api.regenerateImage(prof, slug, scene.id, { model, options });
-    },
-    onSuccess: () => { onClose(); refresh(); },
-    onError: (e) => toastError(String(e)),
-  });
+  const regen = useGenerationReview(() => { onClose(); refresh(); });
 
   return (
     <dialog ref={dialog} onCancel={onClose} className="side-panel">
@@ -379,8 +371,12 @@ function RefineDialog({ prof, slug, scene, project, onClose, refresh }: {
       </div>
       {saveError && <p role="alert">{saveError}</p>}
       <div className="row" style={{ marginTop: 14 }}>
-        <button onClick={() => regen.mutate()} disabled={regen.isPending}>
-          generate {options} (~${price.toFixed(2)})
+        {regen.dialog}
+        <button onClick={() => regen.open(async () => {
+          if (dirty) await saveChanges();
+          return api.regenerateImage(prof, slug, scene.id, { model, options });
+        })} disabled={regen.pending || !!models?.[model]?.preview_reason}>
+          Review {options} {options === 1 ? "image" : "images"}{price != null && ` (~$${(price * options).toFixed(4)})`}
         </button>
         {dirty && (
           <button className="ghost" onClick={() => save.mutate()} disabled={save.isPending}>
@@ -502,6 +498,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
     onError: (e) => toastError(String(e)),
   });
   const { data: sceneModels } = useModels();
+  const upgrade = useGenerationReview(() => { toastOk("Upgrade submitted"); refresh(); setViewing(null); });
   const [sceneOverride, setSceneModel] = useState<string | null>(null);
   const sceneModel = sceneOverride ?? project.settings.image_model;
   const [request, setRequest] = useState<ImageBatch | null>(null);
@@ -668,6 +665,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
           disabled={busy || !sceneModels?.[sceneModel]} style={{ fontSize: "0.78rem" }}>
           {missing ? `Review ${missing} missing image${missing === 1 ? "" : "s"}` : "Request another image"}
         </button>
+        {upgrade.dialog}
         {request && <ImageBatchDialog project={project} batch={request}
           onClose={() => setRequest(null)} refresh={refresh} />}
         <input ref={imgImportRef} type="file" hidden accept="image/png,image/jpeg,image/webp"
@@ -829,15 +827,9 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
                 + clip
               </button>
               {viewingImage.model !== "nano-banana-3" && viewingImage.model !== "import" && !viewingImage.inpainted_from && !viewingImage.direction_changes?.includes("removed shot") && (
-                <button className="ghost" onClick={() => {
-                  const rate = sceneModels?.["nano-banana-3"];
-                  if (!rate || rate.price_unavailable) return toastError("Check the current price before upgrading.");
-                  if (!window.confirm(`Send this image to OpenRouter for Nano Banana 3? Estimated $${rate.price.toFixed(4)}. Token charges may vary.`)) return;
-                  api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-3" })
-                    .then(() => { toastOk("upgrading to premium"); refresh(); setViewing(null); })
-                    .catch((e) => toastError(String(e)));
-                }}>
-                  Nano Banana 3 <CostBadge model="nano-banana-3" />
+                <button className="ghost" disabled={upgrade.pending || !!sceneModels?.["nano-banana-3"]?.preview_reason}
+                  onClick={() => upgrade.open(() => api.upgradeImage(prof, slug, scene.id, viewing, { model: "nano-banana-3" }))}>
+                  Review Nano Banana 3 <CostBadge model="nano-banana-3" />
                 </button>
               )}
               {sceneModels?.["flux-fill"] && <button className="ghost" onClick={() => { setEditingImage(viewing); setViewing(null); }}>

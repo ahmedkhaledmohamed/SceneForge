@@ -101,6 +101,20 @@ export interface AssistantReply {
   reservation: number; confirmation?: string; context?: string; cost?: number | null; suggestions?: string[];
 }
 
+function mediaAction(path: string, body: object) {
+  return {
+    estimate: () => request<{
+      confirmation: string; cost_usd: number; text_usd: number; models: string[]; priced_at?: number;
+      budget_usd: number; spent_usd: number; profile_remaining?: number;
+      beta?: { remaining: number; unavailable?: boolean };
+      rows: { scene: string; prompt: string; count: number; seconds?: number;
+        references: string[]; omitted_references: string[] }[];
+    }>(path, json({ ...body, review_only: true })),
+    submit: (confirmation: string) => request(path, json({ ...body, confirmation })),
+  };
+}
+export type MediaAction = ReturnType<typeof mediaAction>;
+
 export const api = {
   assistant: (prof: string, slug: string, body: object) =>
     request<AssistantReply>(p(prof, slug) + "/assistant", json(body)),
@@ -305,18 +319,18 @@ export const api = {
   importClip: (prof: string, slug: string, sid: string, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/import-clip`, { method: "POST", body: form }),
 
-  upgradeImage: (prof: string, slug: string, sid: string, imgIdx: number, body: unknown) =>
-    request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/upgrade`, json(body)),
+  upgradeImage: (prof: string, slug: string, sid: string, imgIdx: number, body: object) =>
+    mediaAction(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/upgrade`, body),
   inpaintImage: (prof: string, slug: string, sid: string, imgIdx: number, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/inpaint`, { method: "POST", body: form }),
   imageBatchEstimate: (prof: string, slug: string, body: unknown) =>
     request<ImageEstimate & { confirmation: string }>(`${p(prof, slug)}/generate-all-scenes/estimate`, json(body)),
   generateAllScenes: (prof: string, slug: string, body: unknown) =>
     request<{ started: string | null; note?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
-  regenerateImage: (prof: string, slug: string, sid: string, body: unknown) =>
-    request(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, json(body)),
-  takes: (prof: string, slug: string, sid: string, body: unknown) =>
-    request(`${p(prof, slug)}/scenes/${sid}/takes`, json(body)),
+  regenerateImage: (prof: string, slug: string, sid: string, body: object) =>
+    mediaAction(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, body),
+  takes: (prof: string, slug: string, sid: string, body: object) =>
+    mediaAction(`${p(prof, slug)}/scenes/${sid}/takes`, body),
   appendTake: (prof: string, slug: string, sid: string, index: number, file: string, created_at: string) =>
     request<{ clip_id: string }>(`${p(prof, slug)}/scenes/${sid}/clips/${index}/sequence`, json({ file, created_at })),
   keep: (prof: string, slug: string, sid: string, index: number, kept: boolean) =>

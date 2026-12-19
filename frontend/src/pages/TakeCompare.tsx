@@ -1,3 +1,4 @@
+import { useGenerationReview } from "../components/GenerationReview";
 import { ModelPills } from "../components/ModelPills";
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -29,7 +30,7 @@ function TakeList({ prof, slug, sid, proj, scene }: {
   const clipImportRef = useRef<HTMLInputElement>(null);
 
   const videoModel = model ?? proj.settings.video_model;
-  const price = models?.[videoModel]?.estimates[models[videoModel].default_seconds ?? 5] ?? 0;
+  const price = models?.[videoModel]?.estimates[models[videoModel].default_seconds ?? 5];
   const local = videoModel === "local-camera";
   const count = local ? 1 : requestedCount;
   const active = scene.shots?.find(shot => shot.id === scene.active_shot);
@@ -39,18 +40,11 @@ function TakeList({ prof, slug, sid, proj, scene }: {
         (img.meta.context?.shot_id ?? null) === (scene.active_shot ?? null));
   const source = scene.images[sourceIndex];
 
-  const generate = useMutation({
-    mutationFn: () =>
-      api.takes(prof, slug, sid, {
-        count,
-        model: videoModel,
-        image_index: sourceIndex,
-        source_file: source.file,
-        prompt_override: motion || undefined,
-      }),
-    onSuccess: refresh,
-    onError: (e) => toastError(String(e)),
-  });
+  const generate = useGenerationReview(refresh);
+  const reviewTakes = () => generate.open(() => api.takes(prof, slug, sid, {
+    count, model: videoModel, image_index: sourceIndex, source_file: source.file,
+    prompt_override: motion || undefined,
+  }));
   const keep = useMutation({
     mutationFn: ({ index, kept }: { index: number; kept: boolean }) =>
       api.keep(prof, slug, sid, index, kept),
@@ -76,7 +70,7 @@ function TakeList({ prof, slug, sid, proj, scene }: {
     onSuccess: async () => { await refresh(); toastOk("Take added to the sequence"); },
     onError: error => { toastError(error.message); refresh(); },
   });
-  const busy = proj.job?.status === "running" || generate.isPending ||
+  const busy = proj.job?.status === "running" || generate.pending ||
     keep.isPending || importClip.isPending || append.isPending;
   const board = `/${prof}/p/${slug}`;
   return (
@@ -130,8 +124,9 @@ function TakeList({ prof, slug, sid, proj, scene }: {
             onChange={(e) => setMotion(e.target.value)}
             style={{ flex: 1, minWidth: 220 }}
           />
-          <button onClick={() => generate.mutate()} disabled={busy || !source || !models?.[videoModel] || !Number.isInteger(count) || count < 1 || count > 6}>
-            generate {count} {count === 1 ? "take" : "takes"} (~${(count * price).toFixed(2)})
+          {generate.dialog}
+          <button onClick={reviewTakes} disabled={busy || !!models?.[videoModel]?.preview_reason || !source || !models?.[videoModel] || !Number.isInteger(count) || count < 1 || count > 6}>
+            Review {count} {count === 1 ? "take" : "takes"}{price != null && ` (~$${(count * price).toFixed(4)})`}
           </button>
           <input
             ref={clipImportRef}
