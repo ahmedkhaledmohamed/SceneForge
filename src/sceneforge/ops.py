@@ -176,6 +176,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 log(f"{sc.id}: enhance failed ({exc}), using original")
         refs = scene_reference_images(project, sc, profile=profile)
         cap = backend.max_reference_images
+        skipped = [path.name for path in refs[cap:]]
         expected_hashes = reviewed_hashes
         if upgrade_from:
             # Replay the reviewed input, independent of the current scene and active shot.
@@ -185,6 +186,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             if len(expected_hashes) > cap or (not expected_hashes and upgrade_from.meta.get("reference_images")):
                 raise ValueError("Cannot reuse the original references with this model.")
             refs = refs[:len(expected_hashes)]
+            skipped = upgrade_from.meta.get("skipped_references", [])
         else:
             prompt = compose_prompt(project, sc, profile=profile, enhanced_description=enhanced or None)
             context = resolve(profile, project, sc)
@@ -215,12 +217,17 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 "prompt": prompt, "enhanced_prompt": enhanced, "generation_id": gen_id,
                 "upgraded_from": upgrade_from.model if upgrade_from else "",
                 "meta": {"context": context, "draft": draft, "aspect": project.settings.aspect, "references": names,
-                         "reference_images": names, "reference_limit": cap},
+                         "reference_images": names, "reference_limit": cap, "skipped_references": skipped},
             })
             if not upgrade_from:
                 attempt.snapshot["meta"]["character_id"] = sc.character_id
+                if sc.character_id:
+                    from .profile import resolve_character
+                    character, _ = resolve_character(project, profile, sc.character_id)
+                    attempt.snapshot["meta"]["character_name"] = character.name
             elif "character_id" in upgrade_from.meta:
                 attempt.snapshot["meta"]["character_id"] = upgrade_from.meta["character_id"]
+                attempt.snapshot["meta"]["character_name"] = upgrade_from.meta.get("character_name")
             result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
             if result is None:
                 continue

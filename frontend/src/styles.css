@@ -827,3 +827,11 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .cut-strip span.grip { inset: 0 0 auto auto; width: 40px; text-align: center; font-size: 22px; touch-action: none; cursor: grab; }
 .cut-trim { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .cut-trim label { display: grid; gap: 4px; flex: 1 1 145px; font: .8rem var(--font-mono); }
+
+.studio .motion-context { display:grid; gap:9px; min-width:0; overflow-wrap:anywhere; }
+.studio .motion-source { display:flex; align-items:center; gap:10px; font-size:13px; }
+.studio .motion-source img { width:52px; height:62px; object-fit:contain; background:#101012; border-radius:6px; }
+.studio .motion-context small { display:block; color:var(--quiet); line-height:1.45; }
+.studio .motion-context select { margin-top:5px; }
+.studio .motion-context .memory p { white-space:pre-wrap; }
+.studio .inputs[hidden] { display:none; }
