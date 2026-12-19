@@ -577,6 +577,13 @@ def beta_access(
     from .profile import home_dir
     from .server.auth import AuthDB
 
+    if os.environ.get("SCENEFORGE_CLOUD") == "1" and directory is None:
+        from .server.cloud import Workspace
+
+        with Workspace().transaction() as workspace:
+            beta_access(email, output, revoke, workspace.home)
+        return
+
     home = (directory or home_dir()).resolve()
     base = os.environ.get("SCENEFORGE_BASE_URL", "").rstrip("/")
     email = email.strip().lower()

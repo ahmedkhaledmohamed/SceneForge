@@ -242,8 +242,8 @@ def _snapshot_render(project: Project, revision: str | None, dest: Path):
     return render
 
 
-def make_router(home: Path, *, invite_only: bool = False) -> APIRouter:
-    jobs = JobManager()
+def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool = False) -> APIRouter:
+    jobs = JobManager(foreground=foreground_jobs)
 
     # ---------------------------------------------------------- helpers
 

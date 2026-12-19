@@ -22,7 +22,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (_authToken && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${_authToken}`);
   }
-  const response = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const url = `${API_BASE}${path}`;
+  const send = async () => {
+    const form = init?.body;
+    const limit = 3 * 1024 * 1024;
+    if (form instanceof FormData && init?.method === "POST") {
+      let size = 0;
+      form.forEach(value => { size += typeof value === "string" ? value.length : value.size; });
+      if (size > limit && (await fetch(`${API_BASE}/auth/providers`).then(r => r.json())).chunk_uploads) {
+        const encoded = new Response(form);
+        const payload = await encoded.blob();
+        const id = crypto.randomUUID();
+        headers.set("Content-Type", encoded.headers.get("Content-Type")!);
+        for (let offset = 0; offset < payload.size; offset += limit) {
+          const last = offset + limit >= payload.size;
+          headers.set("X-Studio-Part", `${id}/${offset / limit}/${last ? 1 : 0}`);
+          const response = await fetch(url, { ...init, headers, body: payload.slice(offset, offset + limit) });
+          if (!response.ok || last) return response;
+        }
+      }
+    }
+    return fetch(url, { ...init, headers });
+  };
+  const response = await send();
   if (!response.ok) {
     let message = response.statusText;
     try {

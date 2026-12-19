@@ -251,7 +251,8 @@ def claim_project(root: Path):
 
 
 class JobManager:
-    def __init__(self):
+    def __init__(self, *, foreground: bool = False):
+        self.foreground = foreground
         self._jobs: dict[Path, Job] = {}
 
     def get(self, root: Path) -> Job | None:
@@ -351,7 +352,10 @@ class JobManager:
             self._archive_previous(root)
             job.save()
             self._jobs[root] = job
-            threading.Thread(target=runner, daemon=True).start()
+            if self.foreground:
+                runner()
+            else:
+                threading.Thread(target=runner, daemon=True).start()
         except BaseException:
             lock.close()
             raise
