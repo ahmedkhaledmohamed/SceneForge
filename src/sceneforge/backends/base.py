@@ -13,6 +13,8 @@ class GenerationStopped(BaseException):
     """Unwind the entire batch at a request boundary."""
 
 
+# The hosted workspace can persist a checkpoint before an HTTP request returns.
+commit_checkpoint = ContextVar("commit_checkpoint", default=None)
 stop_requested: ContextVar[Callable[[], bool] | None] = ContextVar("stop_requested", default=None)
 
 

@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .. import config
-from ..backends.base import GenerationStopped, check_generation, on_submission, stop_requested
+from ..backends.base import GenerationStopped, check_generation, commit_checkpoint, on_submission, stop_requested
 from ..ops import image_attempt, take_attempt
 from ..project import now_iso
 
@@ -42,9 +42,13 @@ class Job:
         if receipt["job_id"] is not None:
             for existing in reversed(self.submissions):
                 if (existing.get("attempt") == receipt["attempt"]
-                        and existing["provider"] == receipt["provider"] and existing["job_id"] is None):
+                        and existing["provider"] == receipt["provider"]):
+                    if existing["job_id"] == receipt["job_id"]:
+                        return
+                    if existing["job_id"] is not None:
+                        raise ValueError("Conflicting job IDs for one submission.")
                     existing["job_id"] = receipt["job_id"]
-                    self.save()
+                    self.save(accepted=existing)
                     return
         project.record_submission(receipt)
         self.submissions.append(receipt)
@@ -55,6 +59,8 @@ class Job:
     def _settlement(self, project, receipt):
         def settle(amount):
             cost = project.submission_cost(receipt["attempt"])
+            if cost is None or cost.confirmed:
+                return
             if amount is None:
                 project.prior_costs.remove(cost)
                 project.save()
@@ -64,6 +70,8 @@ class Job:
                 cost.usd = amount
                 cost.confirmed = True
                 project.save()
+                self.save()
+        settle.attempt = receipt["attempt"]
         return settle
 
     def submitted(self, provider: str, job_id: str | None, model: dict | None = None):
@@ -78,7 +86,7 @@ class Job:
                         attempt.project.save()
                         self.save()
                         return
-            attempt.id = uuid4().hex
+            attempt.id = attempt.snapshot["meta"].get("queue_item") or uuid4().hex
             context = attempt.snapshot["meta"]["context"]
             receipt.update(kind="image", scene_id=attempt.scene.id, attempt=attempt.id,
                            shot_id=context.get("shot_id"), shot_name=context.get("shot_name"),
@@ -220,7 +228,7 @@ class Job:
                 "stop_requested": self.stoppable and self.status == "running" and self.stop_file.exists(),
                 "has_history": any(self.root.glob(".job.history.*.json"))}
 
-    def save(self, destination: Path | None = None):
+    def save(self, destination: Path | None = None, *, accepted=None):
         # Logs and provider errors may contain URLs, credentials or prompt text.
         state = self.as_dict()
         state.pop("log")
@@ -237,6 +245,9 @@ class Job:
                 os.replace(tmp, destination or self.root / ".job.json")
             finally:
                 tmp.unlink(missing_ok=True)
+        commit = commit_checkpoint.get()
+        if commit and destination is None:
+            commit(self.root, accepted)
 
 
 def claim_project(root: Path):
@@ -248,6 +259,104 @@ def claim_project(root: Path):
         stream.close()
         return None
     return stream
+
+
+
+class ImageQueue:
+    """One foreground request per output. Only the approving account can resume it."""
+
+    def __init__(self, project, actor):
+        import hashlib
+
+        self.actor = actor
+        self.path = project.root / (".job.images." + hashlib.sha256(actor.encode()).hexdigest() + ".json")
+        self.data = json.loads(self.path.read_text()) if self.path.is_file() else None
+        if not self.data:
+            return
+        # A worker may die between saving the take and advancing the queue.
+        saved = {image.meta.get("queue_item"): image for scene in project.scenes for image in scene.images}
+        for item in self.data["items"]:
+            if item["state"] != "submitting":
+                continue
+            image = saved.get(item["id"])
+            if image:
+                self.complete(item, image)
+            elif project.submission_cost(item["id"]):
+                item["state"] = "uncertain"
+            else:
+                # No receipt is not proof that a request failed.
+                item["state"] = "interrupted"
+
+    def save(self):
+        with NamedTemporaryFile("w", dir=self.path.parent, prefix=".job.", delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                json.dump(self.data, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.replace(tmp, self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+    @property
+    def pending(self):
+        return [i for i in self.data["items"] if i["state"] in ("queued", "failed")] if self.data else []
+
+    @property
+    def revision(self):
+        if self.data:
+            return [self.data["id"], [(i["id"], i["state"]) for i in self.data["items"]]]
+        return None
+
+    @staticmethod
+    def recipe(payload, estimate):
+        if not payload.get("additional") and "regenerate" in payload:
+            return {"model": estimate["models"][0], "options": 1, "regenerate": payload["regenerate"]}
+        request = {k: payload[k] for k in ("scene_id", "active_shot", "refine") if k in payload}
+        return {**request, "model": estimate["models"][0], "additional": True, "queue": True,
+                "options": estimate["images"]}
+
+    def remaining_request(self):
+        recipe = dict(self.data["recipe"])
+        if "regenerate" in recipe:
+            recipe["regenerate"] = [recipe["regenerate"][item["index"]] for item in self.pending]
+        else:
+            recipe["options"] = len(self.pending)
+        return recipe
+
+    def start(self, payload, estimate):
+        recipe = self.recipe(payload, estimate)
+        if self.pending:
+            if self.remaining_request() != recipe:
+                raise ValueError("Review or cancel the unfinished image queue before starting another.")
+        else:
+            self.data = {
+                "id": uuid4().hex, "recipe": recipe,
+                "items": [{"id": uuid4().hex, "index": i, "state": "queued"}
+                          for i in range(estimate["images"])],
+            }
+        item = self.pending[0]
+        if item["state"] == "failed":
+            item["id"] = uuid4().hex
+        item.update(state="submitting", estimated_usd=estimate["unit_usd"])
+        self.save()
+        return item
+
+    @staticmethod
+    def complete(item, image):
+        item.update(state="completed", file=image.file, cost_usd=image.meta.get("cost_usd"),
+                    confirmed=bool(image.meta.get("provider_reported") or image.meta.get("cost_confirmed")))
+
+    def cancel(self):
+        for item in self.pending:
+            item["state"] = "canceled"
+        self.save()
+
+    def summary(self):
+        if not self.data:
+            return None
+        return {"id": self.data["id"], "items": self.data["items"],
+                "remaining": self.remaining_request() if self.pending else None}
 
 
 class JobManager:

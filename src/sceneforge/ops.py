@@ -101,6 +101,7 @@ def scene_reference_images(project: Project, scene: Scene,
         from .profile import resolve_character
         character, base = resolve_character(project, profile, scene.character_id)
         refs += [base / r for r in character.reference_images]
+    refs += [project.root / path for pin in scene.active_memory() for path in pin["files"]]
     refs += [project.root / r.file for r in scene.refs if r.file]
     for ref in project.refs:
         refs.append(project.root / ref.file)
@@ -158,6 +159,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                upgrade_from: ImageArtifact | None = None,
                reviewed_hashes: list[str] | None = None,
                generated_hashes: dict[str, str] | None = None,
+               queue_item: str | None = None,
                on_image: Callable[[int], None] | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     if project.budget_usd and not unit_usd:
@@ -221,6 +223,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 attempt.snapshot["meta"]["character_id"] = sc.character_id
             elif "character_id" in upgrade_from.meta:
                 attempt.snapshot["meta"]["character_id"] = upgrade_from.meta["character_id"]
+            if queue_item:
+                attempt.snapshot["meta"]["queue_item"] = queue_item
             result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
             if result is None:
                 continue

@@ -3,6 +3,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { CreativeDetails } from "../components/DirectionField";
+import MemoryPicker from "../components/MemoryPicker";
+import GenerationLibrary from "../components/GenerationLibrary";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
 import { ModelCatalog, plannedPrice } from "../components/ModelPills";
@@ -55,6 +57,7 @@ export default function ShotWorkspace(props: Props) {
   const namedProfile = !prof.startsWith("_personal-");
   const cache = useQueryClient();
   const [collection, setCollection] = useState("");
+  const [library, openAssets] = useState(false);
   const [board, showBoard] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const memories = useQuery({
@@ -193,7 +196,8 @@ export default function ShotWorkspace(props: Props) {
     [asset.label, asset.role, ...asset.tags, asset.role === "background" ? "location" : "",
       asset.role === "prop" ? "object product" : ""].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   const characterRefs = character?.reference_images ?? [];
-  const refCount = (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
+  const memoryViews = sc?.memory_pins?.filter(pin => pin.shot_id === shotId).flatMap(pin => pin.files).length ?? 0;
+  const refCount = memoryViews + (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
   const referenceNames = [
     ...characterRefs.map((_, i) => character!.name + " " + (i + 1)),
     ...(sc?.refs ?? []).map(r => r.label || r.file),
@@ -372,6 +376,7 @@ export default function ShotWorkspace(props: Props) {
         models={models.data} choices={choices} seconds={length} remaining={budgetPending ? undefined : remaining}
         refresh={refresh} close={() => showBoard(false)}
         open={id => { focusScene(id); showBoard(false); }} />}
+      {library && <GenerationLibrary project={p} scene={sc} locked={locked} refresh={refresh} close={() => openAssets(false)} />}
       <header className="studio-head">
         <div className="crumb">
           <Link to={home} aria-label="Projects">
@@ -392,6 +397,7 @@ export default function ShotWorkspace(props: Props) {
             Create
           </Link>
           {sc && !editing && <button className="open-board" onClick={() => showBoard(true)}>Storyboard</button>}
+          <button className="open-board" onClick={() => openAssets(true)}>Library</button>
           <Link aria-current={editing ? "page" : undefined} to={sequenceUrl}>
             <Icon name="timeline" />
             Sequence{p.sequence.length > 0 && <small>{p.sequence.length}</small>}
@@ -736,6 +742,10 @@ export default function ShotWorkspace(props: Props) {
                     setDrafts(current => ({ ...current, [key]: {text: suggestion, base: draft?.base ?? saved} }));
                     openAssistant("");
                   }} />}
+                {sc && <MemoryPicker key={JSON.stringify([prof, slug, sc.id, shotId, mode])}
+                  prof={prof} slug={slug} scene={sc} frame={frame?.file} video={video}
+                  count={refCount} limit={info?.max_refs ?? 0} disabled={locked}
+                  run={run} pick={pick} />}
                 <div className="prompt">
                   <div className="section-line">
                     <label htmlFor="shot-prompt">
