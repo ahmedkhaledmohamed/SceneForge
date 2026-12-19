@@ -3900,6 +3900,117 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             project.save()
         return get_sequence(prof, slug)
 
+    @router.get("/profiles/{prof}/library")
+    def library(prof: str):
+        import hashlib
+
+        profile = load_profile(prof)
+        rows = []
+
+        def collect(owner, project=None):
+            slug = owner.root.name if project else ""
+            scenes = {scene.id: scene for scene in project.scenes} if project else {}
+            cast = {c.id: c.name for c in [*profile.characters, *owner.characters]}
+            images = {}
+            clip_files = {c.id: c.original_video or c.file for c in project.clips} if project else {}
+
+            def add(kind, file, title, *, scene=None, item=None, source="", character="", style="", date=""):
+                status = getattr(item, "status", "completed")
+                available = False
+                revision = None
+                if file:
+                    path = owner.root / file
+                    suffixes = (".mp4", ".mov", ".m4v", ".webm") if kind == "clip" else (".png", ".jpg", ".jpeg", ".webp")
+                    if (path.resolve() != path or not path.is_relative_to(owner.root)
+                            or path.suffix.lower() not in suffixes or (kind == "clip" and not path.is_relative_to(project.clips_dir))):
+                        return
+                    try:
+                        stat = path.stat()
+                        available = stat.st_size > 0 and path.is_file() and status == "completed"
+                        revision = [stat.st_size, stat.st_mtime_ns]
+                    except FileNotFoundError:
+                        pass
+                if not available and status == "completed":
+                    status = "missing"
+                meta = getattr(item, "meta", {})
+                created = getattr(item, "created_at", date)
+                context = getattr(item, "context", None) or meta.get("context") or {}
+                shot = [scene.id, context.get("shot_id")] if scene and kind != "reference" else None
+                identity = [slug, kind, file, created, getattr(item, "id", ""), revision, title, len(rows) if not file else None]
+                rows.append({
+                    "id": hashlib.sha256(json.dumps(identity).encode()).hexdigest(),
+                    "project": slug, "project_name": "Quick Generate" if slug == "_quick" else owner.name,
+                    "kind": kind, "file": file, "title": title, "shot": json.dumps(shot) if shot else "",
+                    "scene": scene.description if scene else "", "source": source, "created": created,
+                    "character": character or (cast.get(scene.character_id, "") if scene else ""),
+                    "style": style or (scene.style_override if scene else "") or (project.style.anchor if project else ""),
+                    "model": getattr(item, "model", ""), "prompt": getattr(item, "prompt", ""),
+                    "favorite": bool(meta.get("favorite") or getattr(item, "kept", False)),
+                    "status": status, "available": available,
+                })
+
+            for character in owner.characters:
+                for file in character.reference_images:
+                    add("reference", file, character.name, character=character.name)
+            for memory in getattr(owner, "visual_memory", []):
+                if not memory.get("archived"):
+                    for i, entry in enumerate(memory["versions"], 1):
+                        name = entry["name"]
+                        category = entry["kind"].lower()
+                        for file in entry["files"]:
+                            add("reference", file, f"{name} · v{i}", character=name if category == "character" else "",
+                                style=name if category == "style" else "")
+            if not project:
+                for asset in profile.assets:
+                    add("reference", asset.file, asset.label or asset.role, date=asset.created_at)
+                return
+            for ref in project.refs:
+                add("reference", ref.file, ref.label or ref.role)
+            if project.style.reference_image:
+                add("reference", project.style.reference_image, "Style reference")
+            for scene in project.scenes:
+                for ref in scene.refs:
+                    add("reference", ref.file, ref.label or ref.role, scene=scene)
+                for image in scene.images:
+                    images[image.file] = scene
+                    context = image.meta.get("context") or {}
+                    add("image", image.file, context.get("shot_name") or scene.description, scene=scene, item=image,
+                        source=image.meta.get("refined_from") or image.upgraded_from or image.inpainted_from)
+                for take in scene.clips:
+                    name = f"Take {take.take} · {scene.description}" if take.take else scene.description
+                    add("clip", take.file, name, scene=scene, item=take, source=take.source_image or "")
+            for clip in project.clips:
+                source = next(iter(clip.source_images), "")
+                scene = images.get(source) or scenes.get(clip.context.get("scene_id"))
+                parent = clip_files.get(clip.meta.get("refined_from") or clip.upgraded_from)
+                name = " · ".join(filter(None, (clip.context.get("shot_name"), clip.id)))
+                add("clip", clip_files[clip.id], name, scene=scene,
+                    item=clip, source=parent or source)
+
+        collect(profile)
+        for path in sorted(profile.projects_dir.glob(f"*/{PROJECT_FILE}")):
+            if path.resolve() != path:
+                continue
+            project = load_project(prof, path.parent.name)
+            collect(project, project)
+        return sorted(rows, key=lambda row: row["created"], reverse=True)
+
+    @router.post("/profiles/{prof}/library/originals.zip")
+    def library_originals(prof: str, payload: dict):
+        ids = payload.get("ids")
+        if (not isinstance(ids, list) or not ids or not all(isinstance(key, str) for key in ids)
+                or len(ids) != len(set(ids))):
+            raise _err(400, "invalid", "Choose clips to download.")
+
+        def selection():
+            clips = {row["id"]: row for row in library(prof) if row["kind"] == "clip" and row["available"]}
+            if any(key not in clips for key in ids):
+                raise _err(409, "changed", "A clip changed or is unavailable. Refresh the library.")
+            return [project_root(prof, clips[key]["project"]) / clips[key]["file"] for key in ids]
+
+        paths = selection()
+        return original_archive(paths, "originals.zip", selection)
+
     @router.get("/profiles/{prof}/projects/{slug}/sequence/originals.zip")
     def sequence_originals(prof: str, slug: str, revision: str):
         # Keep editing decisions in Studio. Other editors need each source in cut order.
@@ -3908,21 +4019,32 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         inputs = _sequence_inputs(project)
         if not project.sequence or inputs is None:
             raise _err(409, "changed", "The sequence is empty or a clip is unavailable.")
-        workspace = TemporaryDirectory(prefix="sceneforge-originals-")
-        archive = Path(workspace.name) / "originals.zip"
-        try:
-            with zipfile.ZipFile(archive, "w") as bundle:
-                for index, (_, relative, *_) in enumerate(inputs[-1], 1):
-                    source = project.root / relative
-                    if (source.resolve() != source or not source.is_relative_to(project.clips_dir)
-                            or source.suffix.lower() not in {".mp4", ".mov", ".webm", ".m4v"}):
-                        raise _err(400, "invalid", "Choose a sequence of video clips.")
-                    bundle.write(source, f"{index:04d}{source.suffix.lower()}")
+        paths = [project.root / row[1] for row in inputs[-1]]
+        if any(not path.is_relative_to(project.clips_dir) for path in paths):
+            raise _err(400, "invalid", "Choose a sequence of video clips.")
+
+        def selection():
             latest = load_project(prof, slug)
             check_sequence_history(latest, {"history_revision": revision})
             if _sequence_inputs(latest) != inputs:
                 raise _err(409, "changed", "A clip changed. Refresh the sequence.")
-            return FileResponse(archive, media_type="application/zip", filename=f"{slug}-clips.zip",
+            return paths
+
+        return original_archive(paths, f"{slug}-clips.zip", selection)
+
+    def original_archive(paths, filename, selection):
+        workspace = TemporaryDirectory(prefix="sceneforge-originals-")
+        archive = Path(workspace.name) / "originals.zip"
+        try:
+            with zipfile.ZipFile(archive, "w") as bundle:
+                for index, source in enumerate(paths, 1):
+                    if (source.resolve() != source or not source.is_file()
+                            or source.suffix.lower() not in {".mp4", ".mov", ".webm", ".m4v"}):
+                        raise _err(400, "invalid", "Choose available video clips.")
+                    bundle.write(source, f"{index:04d}{source.suffix.lower()}")
+            if selection() != paths:
+                raise _err(409, "changed", "A clip changed. Review the download again.")
+            return FileResponse(archive, media_type="application/zip", filename=filename,
                                 background=BackgroundTask(workspace.cleanup))
         except Exception:
             workspace.cleanup()

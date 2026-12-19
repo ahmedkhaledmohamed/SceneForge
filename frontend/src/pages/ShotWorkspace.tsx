@@ -4,6 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { CreativeDetails } from "../components/DirectionField";
 import MemoryPicker from "../components/MemoryPicker";
+import GenerationLibrary from "../components/GenerationLibrary";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
 import { ModelCatalog, plannedPrice } from "../components/ModelPills";
@@ -56,6 +57,7 @@ export default function ShotWorkspace(props: Props) {
   const namedProfile = !prof.startsWith("_personal-");
   const cache = useQueryClient();
   const [collection, setCollection] = useState("");
+  const [library, openAssets] = useState(false);
   const [board, showBoard] = useState(false);
   const [showMemory, setShowMemory] = useState(false);
   const memories = useQuery({
@@ -374,6 +376,7 @@ export default function ShotWorkspace(props: Props) {
         models={models.data} choices={choices} seconds={length} remaining={budgetPending ? undefined : remaining}
         refresh={refresh} close={() => showBoard(false)}
         open={id => { focusScene(id); showBoard(false); }} />}
+      {library && <GenerationLibrary project={p} scene={sc} locked={locked} refresh={refresh} close={() => openAssets(false)} />}
       <header className="studio-head">
         <div className="crumb">
           <Link to={home} aria-label="Projects">
@@ -394,6 +397,7 @@ export default function ShotWorkspace(props: Props) {
             Create
           </Link>
           {sc && !editing && <button className="open-board" onClick={() => showBoard(true)}>Storyboard</button>}
+          <button className="open-board" onClick={() => openAssets(true)}>Library</button>
           <Link aria-current={editing ? "page" : undefined} to={sequenceUrl}>
             <Icon name="timeline" />
             Sequence{p.sequence.length > 0 && <small>{p.sequence.length}</small>}
