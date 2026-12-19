@@ -209,6 +209,19 @@ def _current_render(project: Project):
     return None
 
 
+def _project_clip_path(project: Project, path: Path) -> bool:
+    if not path.is_relative_to(project.root) or path.resolve() != path:
+        return False
+    if path.is_relative_to(project.clips_dir):
+        return True
+    # Older Quick Generate saves used a dedicated import folder outside clips.
+    name = path.relative_to(project.root).as_posix()
+    return bool(re.fullmatch(r"imports/[0-9a-f]{32}/take[.]mp4", name)) and any(
+        clip.meta.get("quick_source") and name in (clip.file, clip.original_video)
+        for clip in project.clips
+    )
+
+
 def _kept_inputs(project: Project):
     import hashlib
 
@@ -220,7 +233,7 @@ def _kept_inputs(project: Project):
     paths = []
     for clip in kept:
         path = project.root / clip.file
-        if path.resolve() != path or not path.is_relative_to(project.clips_dir) or not path.is_file():
+        if not _project_clip_path(project, path) or not path.is_file():
             return [], None
         stat = path.stat()
         inputs.append([clip.id, clip.file, stat.st_size, stat.st_mtime_ns])
@@ -810,7 +823,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             for existing in [*scene.images, *project.clips]:
                 if existing.meta.get("quick_source") == origin:
                     return {"saved": existing.file, "project": slug, "scene": scene.id}
-            folder = root / "imports" / uuid4().hex
+            folder = (root if image else project.clips_dir) / "imports" / uuid4().hex
             if folder.resolve() != folder:
                 raise _err(400, "invalid", "Invalid destination.")
             folder.mkdir(parents=True)
@@ -4851,7 +4864,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     path = owner.root / file
                     suffixes = (".mp4", ".mov", ".m4v", ".webm") if kind == "clip" else (".png", ".jpg", ".jpeg", ".webp")
                     if (path.resolve() != path or not path.is_relative_to(owner.root)
-                            or path.suffix.lower() not in suffixes or (kind == "clip" and not path.is_relative_to(project.clips_dir))):
+                            or path.suffix.lower() not in suffixes or (kind == "clip" and not _project_clip_path(project, path))):
                         return
                     try:
                         stat = path.stat()
@@ -4949,7 +4962,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not project.sequence or inputs is None:
             raise _err(409, "changed", "The sequence is empty or a clip is unavailable.")
         paths = [project.root / row[1] for row in inputs[-1]]
-        if any(not path.is_relative_to(project.clips_dir) for path in paths):
+        if any(not _project_clip_path(project, path) for path in paths):
             raise _err(400, "invalid", "Choose a sequence of video clips.")
 
         def selection():
