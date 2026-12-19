@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { CreativeDetails } from "../components/DirectionField";
+import MemoryPicker from "../components/MemoryPicker";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
 import { ModelCatalog, plannedPrice } from "../components/ModelPills";
@@ -193,7 +194,8 @@ export default function ShotWorkspace(props: Props) {
     [asset.label, asset.role, ...asset.tags, asset.role === "background" ? "location" : "",
       asset.role === "prop" ? "object product" : ""].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   const characterRefs = character?.reference_images ?? [];
-  const refCount = (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
+  const memoryViews = sc?.memory_pins?.filter(pin => pin.shot_id === shotId).flatMap(pin => pin.files).length ?? 0;
+  const refCount = memoryViews + (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
   const referenceNames = [
     ...characterRefs.map((_, i) => character!.name + " " + (i + 1)),
     ...(sc?.refs ?? []).map(r => r.label || r.file),
@@ -736,6 +738,10 @@ export default function ShotWorkspace(props: Props) {
                     setDrafts(current => ({ ...current, [key]: {text: suggestion, base: draft?.base ?? saved} }));
                     openAssistant("");
                   }} />}
+                {sc && <MemoryPicker key={JSON.stringify([prof, slug, sc.id, shotId, mode])}
+                  prof={prof} slug={slug} scene={sc} frame={frame?.file} video={video}
+                  count={refCount} limit={info?.max_refs ?? 0} disabled={locked}
+                  run={run} pick={pick} />}
                 <div className="prompt">
                   <div className="section-line">
                     <label htmlFor="shot-prompt">

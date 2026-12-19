@@ -45,7 +45,14 @@ export interface ClipArtifact {
   kept: boolean;
 }
 
+export interface MemoryVersion {
+  name: string; kind: string; instructions: string; files: string[];
+}
+export interface VisualMemory {
+  id: string; scope: "project" | "profile"; versions: MemoryVersion[];
+}
 export interface Scene {
+  memory_pins?: (MemoryVersion & {id: string; version: number; scope: string; shot_id: string | null})[];
   shots?: Shot[];
   active_shot?: string | null;
   unresolved_images?: Record<string, number>;

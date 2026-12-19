@@ -75,6 +75,12 @@ def resolve(profile, project, scene=None, *, shared_only=False):
         if text := layer.prompt():
             applied[scope] = text
     snapshot = {"layers": applied}
+    if scene and not shared_only and scene.active_memory():
+        pins = scene.active_memory()
+        snapshot["memory"] = [{k: pin[k] for k in ("id", "version", "name")} for pin in pins]
+        notes = [pin["instructions"] for pin in pins if pin["instructions"]]
+        if notes:
+            applied["memory"] = "\n".join(notes)
     if shot:
         snapshot.update(shot_id=shot.id, shot_name=shot.name)
     return snapshot

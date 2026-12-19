@@ -133,7 +133,41 @@ def _check_size(zf):
         raise ValueError("Backup exceeds 10,000 files or 8 GiB of uncompressed data.")
 
 
+def _validate_memory(project):
+    def check_entry(entry, folder):
+        if (not isinstance(entry["name"], str) or not 1 <= len(entry["name"]) <= 80
+                or not isinstance(entry["kind"], str) or not 1 <= len(entry["kind"]) <= 40
+                or not isinstance(entry["instructions"], str) or len(entry["instructions"]) > 1000
+                or not isinstance(entry["files"], list) or not 1 <= len(entry["files"]) <= 8):
+            raise ValueError("Invalid visual memory.")
+        for file in entry["files"]:
+            path = _media(file)
+            if path.parts[:2] != ("refs", folder) or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+                raise ValueError("Invalid memory view.")
+
+    ids = set()
+    for item in project.visual_memory:
+        if (not re.fullmatch("[0-9a-f]{32}", item["id"]) or item["id"] in ids
+                or not isinstance(item["versions"], list) or not item["versions"]):
+            raise ValueError("Invalid memory history.")
+        ids.add(item["id"])
+        for version in item["versions"]:
+            check_entry(version, "memory")
+    for scene in project.scenes:
+        targets = {None, *(shot.id for shot in scene.shots)}
+        seen = set()
+        for pin in scene.memory_pins:
+            key = (pin["shot_id"], pin["id"])
+            if (not re.fullmatch("[0-9a-f]{32}", pin["id"]) or pin["scope"] not in ("project", "profile")
+                    or pin["shot_id"] not in targets or key in seen
+                    or type(pin["version"]) is not int or pin["version"] < 1):
+                raise ValueError("Invalid pinned memory.")
+            seen.add(key)
+            check_entry(pin, "pinned")
+
+
 def _validate(project):
+    _validate_memory(project)
     for group in (project.characters, project.scenes, project.clips):
         ids = [item.id for item in group]
         if len(set(ids)) != len(ids) or any(not re.fullmatch(r"[\w-]+", key) for key in ids):

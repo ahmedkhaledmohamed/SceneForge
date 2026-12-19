@@ -19,6 +19,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
@@ -112,6 +113,7 @@ def _apply_direction(target, payload, *, profile=None, project=None):
                 key: snapshot for key, snapshot in target.pending_images.items()
                 if snapshot["meta"]["context"].get("shot_id") in ids | {None}
             }
+            target.memory_pins = [pin for pin in target.memory_pins if pin["shot_id"] in ids | {None}]
             target.shot_selections = {k: v for k, v in target.shot_selections.items()
                                       if not k or k in ids}
     except (TypeError, ValueError) as exc:
@@ -344,7 +346,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 return ["removed shot"]
             current = resolve(profile, project, replace(scene, active_shot=shot_id))["layers"]
             saved = snapshot["layers"]
-            return [scope for scope in ("profile", "project", "scene", "shot")
+            return [scope for scope in ("profile", "project", "scene", "shot", "memory")
                     if current.get(scope) != saved.get(scope)]
 
         source_scenes = {}
@@ -1164,6 +1166,137 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         prompt.times_used += 1
         profile.save()
         return {"text": prompt.text, "times_used": prompt.times_used}
+
+    # Visual memory versions are immutable. Projects keep local copies of adopted views.
+    def memory_owner(profile, project, scope):
+        if scope not in ("profile", "project"):
+            raise _err(400, "invalid", "Choose profile or project memory.")
+        return profile if scope == "profile" else project
+
+    def memory_item(owner, key, expected):
+        item = next((i for i in owner.visual_memory if i["id"] == key and not i.get("archived")), None)
+        if not item or expected != len(item["versions"]):
+            raise _err(409, "changed", "Memory changed. Reopen the library to review it.")
+        return item
+
+    @router.get("/profiles/{prof}/projects/{slug}/memory")
+    def memory_library(prof: str, slug: str):
+        profile, project = load_profile(prof), load_project(prof, slug)
+        return [{**item, "scope": scope}
+                for scope, owner in (("project", project), ("profile", profile))
+                for item in owner.visual_memory if not item.get("archived")]
+
+    @router.post("/profiles/{prof}/projects/{slug}/memory", status_code=201,
+                 dependencies=profile_write + project_write)
+    async def save_memory(prof: str, slug: str, scope: str = Form(...), name: str = Form(...),
+                          kind: str = Form(...), instructions: str = Form(""), key: str = Form(""),
+                          expected: int = Form(0), retain: bool = Form(True),
+                          files: Annotated[list[UploadFile] | None, File()] = None):
+        from uuid import uuid4
+
+        files = files or []
+
+        profile, project = load_profile(prof), load_project(prof, slug)
+        owner = memory_owner(profile, project, scope)
+        if not name.strip() or not kind.strip() or len(name) > 80 or len(kind) > 40 or len(instructions) > 1000:
+            raise _err(400, "invalid", "Enter a name, category and up to 1,000 characters of direction.")
+        item = memory_item(owner, key, expected) if key else {"id": uuid4().hex, "versions": []}
+        views = list(item["versions"][-1]["files"]) if key and retain else []
+        if not 1 <= len(files) + len(views) <= 8:
+            raise _err(400, "invalid", "Save between one and eight views.")
+        folder = owner.root / "refs" / "memory" / uuid4().hex
+        try:
+            for file in files:
+                path = await save_upload(file, folder, root=owner.root)
+                views.append(str(path.relative_to(owner.root)))
+            item["versions"].append({"name": name.strip(), "kind": kind.strip(),
+                                     "instructions": instructions.strip(), "files": views})
+            if not key:
+                owner.visual_memory.append(item)
+            owner.save()
+        except Exception:
+            import shutil
+            if folder.resolve() == folder:
+                shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return item
+
+    @router.post("/profiles/{prof}/projects/{slug}/memory/archive",
+                 dependencies=profile_write + project_write)
+    def archive_memory(prof: str, slug: str, payload: dict):
+        owner = memory_owner(load_profile(prof), load_project(prof, slug), payload.get("scope"))
+        item = memory_item(owner, payload.get("id"), payload.get("expected"))
+        item["archived"] = True
+        owner.save()
+        return {"archived": item["id"]}
+
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/memory",
+                 dependencies=profile_write + project_write)
+    def apply_memory(prof: str, slug: str, sid: str, payload: dict):
+        import shutil
+        from uuid import uuid4
+
+        from ..project import ImageArtifact
+
+        profile, project = load_profile(prof), load_project(prof, slug)
+        scene = find_or_404(project.find_scene, sid)
+        key, action = payload.get("id"), payload.get("action")
+        old = next((pin for pin in scene.active_memory() if pin["id"] == key), None)
+        if payload.get("shot_id", "") != scene.active_shot or payload.get("previous") != (old and old["version"]):
+            raise _err(409, "changed", "The selected shot or pinned memory changed. Review it again.")
+        if action == "detach" and old:
+            scene.memory_pins.remove(old)
+            project.save()
+            return {"removed": key}
+        owner = memory_owner(profile, project, payload.get("scope"))
+        item = memory_item(owner, key, payload.get("expected"))
+        version = payload.get("version")
+        if type(version) is not int or not 1 <= version <= len(item["versions"]):
+            raise _err(400, "invalid", "Choose a saved version.")
+        entry = item["versions"][version - 1]
+        files = entry["files"]
+        if action == "frame":
+            index = payload.get("index")
+            if type(index) is not int or not 0 <= index < len(files):
+                raise _err(400, "invalid", "Choose a view.")
+            files = [files[index]]
+        elif action != "pin":
+            raise _err(400, "invalid", "Choose how to use this memory.")
+        elif not old and len(scene.active_memory()) >= 8:
+            raise _err(400, "invalid", "Remove a pinned memory before adding another.")
+        folder = project.root / "refs" / "pinned" / uuid4().hex
+        if folder.resolve() != folder:
+            raise _err(400, "invalid", "Invalid reference folder.")
+        copies = []
+        for i, file in enumerate(files):
+            src = owner.root / file
+            if (src.resolve() != src or not src.is_relative_to(owner.root / "refs" / "memory")
+                    or not src.is_file() or src.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp")):
+                raise _err(409, "changed", "A saved view is unavailable. Choose another version.")
+            dest = folder / f"{i+1}-{src.name}"
+            copies.append((src, dest))
+        folder.mkdir(parents=True)
+        for src, dest in copies:
+            shutil.copyfile(src, dest)
+        local = [str(dest.relative_to(project.root)) for _, dest in copies]
+        record = {"id": key, "version": version, "name": entry["name"]}
+        if action == "frame":
+            # Override only this subject in the imported frame, leaving the shot pinned.
+            other_pins = [pin for pin in scene.memory_pins if pin is not old]
+            context = resolve(profile, project, replace(scene, memory_pins=other_pins))
+            context.setdefault("memory", []).append(record)
+            if entry["instructions"]:
+                context["layers"]["frame"] = entry["instructions"]
+            scene.images.append(ImageArtifact(file=local[0], prompt="(imported)", model="import",
+                                              meta={"imported": True, "context": context, "memory": record}))
+        else:
+            pin = {**entry, **record, "files": local, "scope": payload["scope"], "shot_id": scene.active_shot}
+            if old:
+                scene.memory_pins[scene.memory_pins.index(old)] = pin
+            else:
+                scene.memory_pins.append(pin)
+        project.save()
+        return {"frame": local[0] if action == "frame" else None}
 
     # ---------------------------------------------------------- assets
 
