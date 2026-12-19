@@ -960,7 +960,8 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         {estimate.rows.some(row => row.omitted_references.length > 0) && <p>
           The model’s reference limit excludes some files. Expand each entry to review the included references.
         </p>}
-        <b>{project.beta_media ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
+        {estimate.planned_usd != null && <p>Estimated total with included references ${estimate.planned_usd.toFixed(6)}</p>}
+        <b>{project.beta_media || estimate.planned_usd != null ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for prompt enhancement.</p>}
         {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}

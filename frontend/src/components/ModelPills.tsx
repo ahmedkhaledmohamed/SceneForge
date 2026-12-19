@@ -69,7 +69,10 @@ function displayName(key: string) {
     .replace(/\b\w/g, c => c.toUpperCase()).replace("Gpt ", "GPT ").replace("Nano Banana", "Gemini Nano Banana");
 }
 
-export function plannedPrice(model: ModelInfo, seconds: number) {
+export function plannedPrice(model: ModelInfo, seconds: number, refs: number) {
+  if (model.planned_price != null && model.reference_prices?.length) {
+    return model.reference_prices[Math.min(refs, model.reference_prices.length - 1)];
+  }
   return model.planned_per_s != null ? model.planned_per_s * seconds + (model.input_fee ?? 0) :
     model.planned_price ?? model.estimates[seconds];
 }
@@ -84,6 +87,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   const input = useRef<HTMLInputElement>(null);
   const [query, search] = useState("");
   const [filter, setFilter] = useState<MediaKind | "all">("all");
+  const [compatible, setCompatible] = useState(false);
   const [available, onlyAvailable] = useState(false);
   const [compare, setCompare] = useState<string[]>([]);
   const [opened, setOpened] = useState(false);
@@ -102,7 +106,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const preview = model.preview_reason || (model.price_unavailable || cost == null ? "No current price" : "");
     const price = model.backend === "fake" ? "Free" : cost == null || model.price_unavailable ||
       (model.backend === "openrouter" && !model.priced_at) ? "No price" :
-      "~" + usd.format(plannedPrice(model, seconds)) + (model.kind === "video" ? " / " + seconds + "s" : "");
+      "~" + usd.format(plannedPrice(model, seconds, refs)) + (model.kind === "video" ? " / " + seconds + "s" : "");
     const reason = preview || (cost > 0 && remaining == null ? "Waiting for a verified budget" :
       cost > (remaining ?? Infinity) ? "Exceeds available budget" : "");
     const sample = examples.find(t => t.model === key && t.file);
@@ -114,7 +118,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       : (fits ? "Start frame" : "Changes duration to " + seconds + "s");
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
     return { key, model, maker, price, preview, name: displayName(key), reason, fits, cost, specs,
-      estimate: plannedPrice(model, seconds), seconds,
+      estimate: plannedPrice(model, seconds, refs), seconds,
       time: typeof time === "number" ? time : undefined,
       src: sample ? media(project.profile, project.slug, sample.file) : undefined };
   }
@@ -124,6 +128,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   const selected = rows.find(r => r.key === value && r.model.kind === kind);
   const terms = query.toLowerCase().trim().split(/\s+/);
   const results = rows.filter(r => (filter === "all" || filter === r.model.kind) &&
+    (!compatible || (r.model.kind === "image" && r.fits)) &&
     (!available || !r.reason) && terms.every(term =>
       [r.maker, r.name, r.key, r.model.backend, r.model.id].join(" ").toLowerCase().includes(term)))
     .sort((a,b) => Number(!!a.reason) - Number(!!b.reason) ||
@@ -146,7 +151,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   return <>
     <button type="button" className="model-trigger" id="shot-model" aria-haspopup="dialog"
       onClick={() => {
-        setOpened(true); setCompare([]); search(""); setFilter("all"); onlyAvailable(false); dialog.current?.showModal(); input.current?.focus();
+        setOpened(true); setCompare([]); search(""); setFilter("all"); onlyAvailable(false); setCompatible(false); dialog.current?.showModal(); input.current?.focus();
       }}>
       <span><small>Browse models</small>{selected?.name ?? (models.isLoading ? "Checking prices…" : "Choose model")}</span>
       <span>{selected?.price} ⌄</span>
@@ -158,8 +163,11 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         onChange={e => { if (pair.length === 2) setCompare([]); search(e.target.value); }} />
       <div className="catalog-filters">
         {(["all","image","video"] as const).map(k => <button type="button" key={k} aria-pressed={filter === k}
-          onClick={() => { if (pair.length === 2) setCompare([]); setFilter(k); }}>{k === "all" ? "All" : k === "image" ? "Images" : "Video"}</button>)}
+          onClick={() => { if (pair.length === 2) setCompare([]); setFilter(k); if (k === "video") setCompatible(false); }}>{k === "all" ? "All" : k === "image" ? "Images" : "Video"}</button>)}
         <button type="button" aria-pressed={available} onClick={() => { if (pair.length === 2) setCompare([]); onlyAvailable(!available); }}>Available only</button>
+        {refs > 0 && <button type="button" aria-pressed={compatible} onClick={() => {
+          setCompare([]); setFilter("image"); setCompatible(!compatible);
+        }}>Fits all {refs} refs</button>}
       </div>
       <div className="catalog-order">
         <select aria-label="Model order" value={sort} onChange={e => { if (pair.length === 2) setCompare([]); setSort(e.target.value); }}>

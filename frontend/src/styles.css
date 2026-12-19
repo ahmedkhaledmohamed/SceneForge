@@ -674,3 +674,7 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 }
 
 .studio .model-browser .model-fit {color:#9ed6ba}
+
+.studio .memory-entry {border-top:1px solid #39393e;padding:8px 0}
+.studio .memory-entry .row {justify-content:space-between;flex-wrap:wrap}
+.studio .memory-entry button:first-child {color:var(--gold)}
