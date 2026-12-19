@@ -1,3 +1,191 @@
+# SceneForge execution plan for image and video generation
+
+Approved scope · 19 December 2026 · baseline `3d53db5` · private browser beta
+
+## Product outcome
+
+A creator can turn a prompt or reference into images, choose a take, animate it, and make a second clip that belongs in the same scene. When they come back next week, they can reuse the character or visual style in a different project without copying a long prompt or accidentally bringing along the first project’s instructions. Before each paid action they can see the inputs, the expected cost and the amount that will be reserved.
+
+**First release to test:** Choose a saved look and character, make four image variations, compare two, animate one, change the motion and keep both clips. Repeat in a second scene. Download the chosen clips in order for CapCut. A creator who only wants one image should be able to start immediately and organize it later.
+
+**Scope decision:** Prioritize generation, memory, profiles, projects, scenes, shots, models, costs and reliable clip delivery. Keep existing sequence editing and exports working. Defer new timeline work, music, voiceovers, captions, final-cut editing, branding and native-only features. Validate the browser beta first. Keep the Mac client compatible with shared API changes. The original milestone numbers remain traceable below.
+
+## Current evidence and gaps
+
+| Area | Present on main | Gap to close |
+|---|---|---|
+| Projects and memory | Profile and project direction, characters, reference collections, scene and shot layers, exclusions, replacements and shot locks | Make reuse, version selection and the effect of a change visible across creation modes. |
+| Image creation | Variations, comparison, remix, references and a project composer | A remix can use current context. Creators need a deliberate choice between original inputs and current memory. |
+| Video | A project clip copies context from its source image. The review composes inherited direction and motion. | Video mode hides the saved-context panel. Show what is inherited, what can change and what the selected model accepts. |
+| Quick Generate | Separate profile-level flow with automatic defaults, including the main character for images | Make defaults removable and verify that this entry point has the same review and budget protections before enabling paid work there. |
+| Models and costs | Search, capability filters, estimates, reservations and budget checks exist. Some routes are restricted. | Separate catalog discovery, working integration, safe pricing and observed quality. A model flag alone cannot prove support for an end frame. |
+| Recovery and delivery | Existing job records, provider recovery paths, hosted serial variations and ordered original clip download | The hosted browser queue depends on an open workspace. Prove recovery after closing the tab, partial success and uncertain charges. |
+
+These are code and previous beta observations. Paid provider output, consistency and billing still require separate live verification. A saved prompt cannot guarantee an identical image or character.
+
+## Execution order and release boundaries
+
+Each numbered change below is a proposed reviewable PR. Ship the first usable improvement after G1. Do not hold context visibility until the entire memory library is complete. Recheck the release gates at each beta deployment.
+
+| Order | Milestone | Depends on | A creator can verify |
+|---|---|---|---|
+| G0 | Generation baseline and spending protection | Current beta | Every entry point explains its inputs and cost or blocks unsafe paid submission. |
+| G1 | Image-to-clip continuity | G0 | Inspect the source image’s memory, edit motion and request a fresh quote. |
+| G2 | Reusable creative memory | G1 | Save a look or subject and reuse a chosen version in another project. |
+| G3 | Image creation and refinement | G1–G2 | Compare variations, branch from a take and refine one detail. |
+| G4 | Video controls and clip iterations | G1, G3 | Turn a selected image into multiple motion takes and keep the preferred clips. |
+| G5 | Consistency across scenes and shots | G2–G4 | Change shared direction, identify affected takes and regenerate selected shots only. |
+| G6 | Library and handoff | G2, G4 | Find an earlier take, reuse its inputs and download ordered clips. |
+| G7 | Provider coverage and model choice | G0–G1 for discovery, G3–G4 for controls | Choose by task, reference support, price and verified availability. |
+| G8 | Durable generation and batches | G0–G1 for job identity, G5 for batch selection | Close the tab and return to completed work without duplicate submission. |
+| G9 | Private beta validation and shipping | G0–G8 | Complete the workflow on a second device with verified costs and recoverable work. |
+
+Start the model capability inventory and recovery audit in G0. Any billing, authorization or lost-work defect blocks the affected route immediately. Advanced model controls can wait for verified support. Do not defer foundational protection to G7 or G8.
+
+## First implementation cycle
+
+### G0 · Confirm entry points and cost boundaries
+
+1. Trace project image, Animate, Quick Generate, remix, assistant, storyboard and batch requests from UI to provider. Record the current model, effective inputs, reference order, price source, reservation, job ID and stored result for each. Use synthetic content and free routes. Record unavailable paths explicitly.
+2. Close differences in review and submission. Use the same server calculation for preview and confirmation. Bind approval to the selected inputs, resolved provider route, quantity and current price. If a route lacks a safe upper bound, keep the model discoverable and disable paid submission with a specific reason.
+
+**Exit:** Test a stale quote, changed reference, double click, exhausted project limit and two projects competing for the same shared balance. Each rejected request must make zero provider submissions. Free demo jobs still work. Retain the existing shared $50 monthly beta cap and user-configured project and profile limits.
+
+### G1 · Show and control the inputs to a clip
+
+3. In the project composer, select an image and choose Animate. Keep its thumbnail visible beside motion direction. Show inherited text by layer, character, source frame, source model, and whether each reference is embedded visually in the frame, sent separately or omitted. Show the exact proposed prompt and model settings. Avoid resending the original image prompt as motion by default.
+4. Default to the source take’s saved context. Offer current project context and a one-generation override with a before-and-after comparison. Keep motion separate. Changing source, memory, model, duration or format refreshes the estimate and invalidates confirmation. Preserve the original image and earlier clips. For an import or legacy take, show unavailable fields and offer an explicit choice of current context.
+5. Save the accepted inputs with the new clip. Reopen a completed take to inspect them, remix with the saved version or start from current direction. If a reference is missing, identify it and ask for a replacement or an explicit omission before quoting again.
+
+**Exit:** Generate a demo image with direction A, change the project to B and animate the old image. Verify the default review and outgoing request still use A. Choose B, change motion, reload and confirm both takes retain their own inputs. Repeat with an excluded layer, a locked shot, a reference-only model and an imported frame. Inspect the request payload against the review. No old take changes.
+
+**First beta walkthrough:** In one project, create a sunrise harbour scene and a second scene in the same location. Pick a frame, change the project lighting to evening, then animate the sunrise frame. Ask the tester which lighting will be used, which files will be sent, how much will be reserved and how to change the motion without losing the first clip. Any answer that requires explaining the interface is a usability finding.
+
+## Creative workflow milestones
+
+### G2 · Profiles, projects and reusable memory
+
+6. Give each profile an optional library for characters, places, objects, styles and general references. Let creators label and group uploaded files or generated images, add short instructions, and save several views of a subject. Keep categories extensible. Wardrobe and similar details can live in descriptions or references.
+7. Add Save to memory from a take and a visual picker in both image and video modes. Choose project-only or profile reuse explicitly. Show previews, scope, selected version and reference slots. Keep a profile’s identity, audience and creative preferences separate from a project’s brief, deliverable, format and budget.
+8. Add version history and explicit adoption of updates. Preview affected scenes and shots before changing shared memory. Allow a project or shot to stay pinned. Separate removal from a library from permanent deletion of underlying media. Explain dependencies before removal.
+
+**Exit:** Use two accounts, two profiles and three projects. Reuse one character across projects without leaking private instructions. Edit the saved character, adopt the change in only one project and verify pinned work and previous outputs stay intact. Confirm unauthorized media and memory reads fail. Restore a backup with references intact.
+
+### G3 · Image variations, comparison and editing
+
+9. Align Quick Generate and the project composer around prompt, references, model, format, variation count, cost and results. Make inherited defaults visible and removable. Let a creator save a quick result to a chosen project, scene and shot with its creation details. Keep a project optional at entry.
+10. Improve the existing take comparison with full-size inspection, pin, favorite, selected take, prompt differences and per-take cost. Keep results as they arrive and retain successful siblings after failures. Let a creator branch from any result without overwriting the original.
+11. Add image-to-image refinement, then region editing where an adapter supports masks. Preview the edited region, explain reference limits and distinguish a full regeneration from a targeted edit. Preserve the original and link the result to it.
+
+**Exit:** Compare four variations, keep two, refine one and animate the other. Reopen the project and verify selection, source links, prompt, references and cost. A model change that drops mask support must require a deliberate choice. Demonstrate a failed variation without losing the other three.
+
+### G4 · Video generation and clip control
+
+12. Separate subject action, camera movement and motion instructions in a compact video composer. Show supported durations, aspect ratios, resolution and any audio-generation option only when the route accepts them. Let a creator compare motion presets without submitting work. Preserve a draft when switching tabs.
+13. Add start and end frames for verified adapters. Validate dimensions, ordering and format, then show the two frames exactly as they will be sent. Offer text-to-video, reference video or native extension only on verified routes. Where native extension is absent, label creation from an extracted last frame as a new continuation clip.
+14. Add side-by-side clip review with synchronized restart, poster frames, keep, download, retry and remix. Show the parent image, motion and model differences. Keep all takes unless the creator explicitly removes one.
+
+**Exit:** Animate the same still twice with different camera motions. Confirm switching models preserves supported inputs and flags unsupported ones. Verify frame ordering at the adapter boundary, duration and decodability of returned clips, and that a continuation links back to its parent. Recheck price for each change.
+
+### G5 · Continuity across scenes and shots
+
+15. Extend the existing storyboard with shared visual memory assignments, shot exceptions and a summary of which inputs changed since each selected take. Let creators pin an approved frame as the anchor for later shots. Keep automated suggestions editable.
+16. Preview a selective regeneration list showing the previous take, changed input, included references, estimated cost and maximum reservation for each shot. Allow deselection and cancellation of unsent work. Keep existing selections until replacements are accepted.
+
+**Exit:** In a three-scene, six-shot project, change one character used in two scenes. Show only affected shots, exclude a pinned shot and regenerate one selected shot. Confirm the other five keep their files, selections and history. Review identity and style visually with a real provider before claiming consistency.
+
+### G6 · Asset library and clip delivery
+
+17. Unify project and profile browsing for images, clips and saved references. Search titles and prompts. Filter by project, scene, character, style, model, date, favorite and status. Open an asset to see its source, variants and child clips. Preserve permissions when copying between projects.
+18. Enable single-file download and an ordered selection of original clips for external editors. Reuse existing export code. Let the creator confirm order, filenames and missing clips. Keep private prompts and reference files out of the package unless explicitly selected.
+
+**Exit:** Find a take from a prior project, reuse it without changing the source, then download three clips in a chosen order. Verify filenames, playable files and archive contents. Check mobile download and desktop import into an external editor separately.
+
+## Provider and production milestones
+
+### G7 · Model discovery, verified capabilities and live estimates
+
+19. Maintain a capability record per provider route and model revision. Include supported input types, reference count and roles, frame controls, duration, resolution, format, pricing units, price timestamp, provider availability and last successful verification. Refresh catalog data independently of application releases where possible. Review adapter compatibility before enabling a new route.
+20. Evaluate requested families by task. Check Seedream, Gemini image and OpenAI image options for stills and editing. Check Seedance and other supported video families for animation. Evaluate Gemini, GPT and DeepSeek text options for planning and prompt work separately. Check existing OpenRouter and Together adapters first, followed by Wan via RunPod and local open-source options. These are evaluation targets, not promises of availability.
+21. Give the picker task filters, a shortlist, favorites and plain-language reasons for restrictions. Distinguish listed, configured, tested and currently available. Recommend a compatible option using observed task quality, duration and price. Explain the reason and let the user override it. Never silently reroute a paid request.
+
+**Exit:** Demonstrate a new listing, stale price, retired model, unavailable credentials, reference mismatch and variable charge. Verify selection, review, adapter payload and ledger agree. For hosted open-source work include startup, processing and idle exposure in the bound. Keep the route disabled for paid beta use if that bound cannot be enforced.
+
+### G8 · Durable jobs and accurate accounting
+
+22. Compare current job persistence and provider recovery with the hosted browser queue. Persist approved work and its per-item states server-side before submission. Separate queued, submitting, accepted, running, completed, failed, canceled and uncertain outcomes. Save the provider request ID as soon as available. Use an idempotency key per intended output.
+23. Recover the queue after a tab closes or a worker restarts. Respect deployment limits, concurrency and rate limits. Resume polling accepted jobs. If acceptance is unknown, hold the reservation, identify the affected job and require reconciliation before another billable submission. Never infer failure from a timeout alone.
+24. Connect job status to project and profile history. Show completed versus remaining work, estimated cost, reserved funds, actual provider charges and adjustments. Support canceling unsent work, retrying confirmed failures and exporting a private cost breakdown. Renew approval before any increase or materially different route.
+
+**Exit:** Interrupt before submission, after provider acceptance, during download and after saving the file. Reopen on another device. Verify one intended output produces at most one billable submission, successful items persist, uncertain amounts remain reserved and confirmed failures release only their own holds. Exercise duplicate callbacks, concurrent projects, monthly rollover and price changes mid-batch.
+
+### G9 · Validation, private beta and release
+
+25. Run a repeatable desktop and mobile walkthrough with isolated accounts, generated test fixtures and free demo jobs. Check keyboard access, touch targets, loading and failure states, returning after sign-out, account separation and recovery from an interrupted upload. Verify the Mac client can still open existing projects.
+26. With separate spending approval, run a small live matrix. Start with one image route and one video route. Present the current quote, maximum total, allowed models and stop conditions before submitting. Compare provider receipts to reservations and final charges. Expand only to routes intended for launch. Distinguish quality failures from integration failures.
+27. Run a private creator trial on a second device. Include a fresh project, a returning creator reusing memory, a failed job and a clip handoff. Collect observations with consent. Resolve blockers, rehearse restoration and rollback, then request a release decision with evidence and outstanding limitations.
+
+**Exit:** No unresolved cross-account access, duplicate charges, lost accepted jobs or silent input substitutions. Each enabled paid route has evidence for the capabilities advertised. Verify provider terms, rights to reference media and generated output, data retention, deletion, support ownership and incident response before wider release. Keep unverified features restricted. Public launch requires explicit approval.
+
+## Shared implementation decisions
+
+### What the creator controls
+
+| Scope | Examples | Behavior |
+|---|---|---|
+| Profile | Reusable subjects, visual styles, preferred models, creative direction | Selected defaults are visible and removable. No cross-profile reuse without an authorized copy. |
+| Project | Brief, format, shared references, target budget | Applies within one project. New projects start independently. |
+| Scene | Location, lighting, character assignments | Shared by shots unless explicitly excluded, replaced or pinned. |
+| Shot | Composition, action, camera and exceptions | A lock preserves selected inherited versions for that shot. |
+| Generation | One-off prompt, motion, source frames, model choices | Captured with the output. Changes do not rewrite shared memory. |
+
+Keep the existing broad-to-narrow text rules. An excluded layer contributes nothing. A replacement clears earlier direction. A locked shot starts from its saved layers. Let a creator deselect a reference independently of its text. Apply explicit ordering and show any model limit before submission. Do not silently infer persistent preferences from private prompts or images.
+
+### Proposed data and API changes
+
+- **Saved memory:** Stable ID, owner scope, kind, name, description, version, ordered media references, provenance and visibility. Build on the existing character, asset and direction collections. Avoid duplicating entire libraries for every shot.
+- **Generation record:** Immutable input snapshot with parent take, effective layers, original user text, final prompt, included and omitted references with reasons, frame roles, model route, settings, seed when supported, quote ID, job ID and result IDs. Keep credentials, temporary URLs and private media bytes out of logs.
+- **Review and submit:** Resolve inputs on the server once. Return a human-readable review backed by the same input snapshot used for the provider request. Bind confirmation to account, scope, input revisions, expiry and price. Revalidate authorization, funds and source availability at submission. Reject stale or replayed approval.
+- **Compatibility:** Add optional fields with defaults. Read old projects without rewriting them. Mark missing historical inputs as unknown. Test backup, restore, project duplication and deletion with both old and new records. A permanent deletion must follow the retention policy even when that means an old take cannot be reproduced.
+
+### Cost behavior on every generation surface
+
+Show the estimate, maximum reservation, number of outputs, price freshness and remaining applicable balances before confirmation. Refresh on model, reference, duration, resolution, quantity and paid assistant changes. Include all billable steps. Preserve the shared monthly beta limit and any stricter project, profile or provider limit. Reconcile provider-reported charges exactly once. Label unknown charges as pending. Never present missing prices as free. A budget is a ceiling and does not authorize paid trials.
+
+### Implementation map
+
+| Area | Start with |
+|---|---|
+| Memory resolution, project state and source links | [Context](src/sceneforge/context.py), [profiles](src/sceneforge/profile.py), [projects](src/sceneforge/project.py) |
+| Creation, comparison and storyboard | [Shot workspace](frontend/src/pages/ShotWorkspace.tsx), [Quick Generate](frontend/src/pages/QuickGenerate.tsx), [storyboard](frontend/src/components/Storyboard.tsx), [project board](frontend/src/pages/ProjectBoard.tsx) |
+| Requests, history and provider dispatch | [Studio API](src/sceneforge/server/api.py), [browser API](frontend/src/api.ts), [jobs](src/sceneforge/server/jobs.py), [adapters](src/sceneforge/backends/) |
+| Catalog, quotes and budget enforcement | [Configuration](src/sceneforge/config.py), [pricing](src/sceneforge/pricing.py), [beta budget](src/sceneforge/beta_budget.py) |
+
+## How to judge progress
+
+Measure the baseline in G0 and compare the same tasks after each release. Suggested trial targets below are proposed acceptance thresholds, not observed performance. Report raw counts for a small beta. Record only consented observations or minimal operational events, never raw creative content in analytics.
+
+| Measure | Evidence and proposed threshold |
+|---|---|
+| First usable clip | A first-time tester completes image → selected frame → playable clip without assistance. Record active time separately from provider wait. |
+| Memory reuse | A returning tester reuses a character and style in a second project without re-uploading or copying the prompt. Verify zero unintended private references. |
+| Control and cost | For every reviewed trial job, the tester can identify source, included inputs and maximum charge before submission. No charge exceeds its approved bound. |
+| Consistency | Review at least three shots per tested workflow for identity, style and motion against the creator’s brief. Record accepted takes and reasons for rejection by model. |
+| Recovery | All injected interruptions resolve to a saved result, confirmed failure or explicit reconciliation state. Zero duplicate paid submissions. |
+| Handoff | Downloaded clips match the selected order and open in the intended external editor. Record device and format. |
+
+## Delivery and rollback
+
+- **Every PR:** Use an isolated worktree. Verify the exact diff and sanitized contribution record with the owner before pushing. Run applicable existing checks, production build and relevant browser paths. Keep each merge and deployment subject to explicit authorization.
+- **Each beta release:** Record the commit, checks, tested device widths, provider mode, observed costs, known gaps and rollback target. Deploy only the approved merged revision. Verify the live domain with an isolated tester and revoke temporary access.
+- **Stop conditions:** Pause an affected route if inputs differ from review, a price cannot be bounded, a job is billed twice or private data crosses scope. Preserve reconciliation records. Roll back the application to the last verified version only after checking data compatibility. Never replay a paid queue as part of rollback.
+- **Prior roadmap:** G0–G2 cover the generation-facing parts of M0–M2. G7–G8 continue M3–M5 and provider work in M12–M14. G3–G6 continue M6–M8 and the clip handoff portion of M9–M11. G9 covers validation and operations from M15–M19. Deferred editing and native expansion remain outside this release. This mapping does not mark any milestone complete.
+
+---
+
+<details>
+<summary>Archived roadmap and earlier Studio plan for reference only</summary>
+
 # SceneForge generation-first release goal
 
 A creator can start with a brief, develop multiple scenes and shots, generate and compare takes, revise one shot without disturbing the others, and export a finished sequence. Creative profiles and shared context are optional. Existing projects must still work.
@@ -529,3 +717,5 @@ Tests:
 - Test zip export contains correct files.
 - Test zip import creates valid project.
 - Test round-trip: export → import → compare.
+
+</details>
