@@ -157,7 +157,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                log: Log = print, profile=None, unit_usd: float = 0,
                upgrade_from: ImageArtifact | None = None,
                reviewed_hashes: list[str] | None = None,
-               generated_hashes: dict[str, str] | None = None) -> int:
+               generated_hashes: dict[str, str] | None = None,
+               on_image: Callable[[int], None] | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     if project.budget_usd and not unit_usd:
         unit_usd = config.media_quote(model_key, "image")["unit_usd"]
@@ -196,6 +197,13 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             log(f"WARNING: {model_key} accepts {cap} reference images — "
                 f"dropping from the tail: {dropped}")
             refs = refs[:cap]
+        if upgrade_from:
+            draft = upgrade_from.meta.get("draft")
+        elif sc.active_shot:
+            direction = next(shot.direction for shot in sc.shots if shot.id == sc.active_shot)
+            draft = direction.text if direction.mode != "exclude" else ""
+        else:
+            draft = sc.description
         for _ in range(needed):
             project.check_budget(unit_usd)
             opt_num = len(sc.images) + 1
@@ -206,7 +214,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             attempt = ImageAttempt(project, sc, {
                 "prompt": prompt, "enhanced_prompt": enhanced, "generation_id": gen_id,
                 "upgraded_from": upgrade_from.model if upgrade_from else "",
-                "meta": {"context": context, "references": names,
+                "meta": {"context": context, "draft": draft, "aspect": project.settings.aspect, "references": names,
                          "reference_images": names, "reference_limit": cap},
             })
             result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
@@ -228,6 +236,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             if generated_hashes is not None:
                 generated_hashes[sc.images[-1].file] = reference_digest(out)
             count += 1
+            if on_image:
+                on_image(count)
             log(f"{sc.id} opt-{opt_num}: {out.relative_to(project.root)}"
                 + _cost_suffix(result.meta))
     return count

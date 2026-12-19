@@ -537,9 +537,9 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
  .studio .work-grid .under-screen button {font-size:12px;padding:5px}
  .studio .under-screen {padding:0;border:0;gap:2px;margin:0}
  .under-screen>span {font-size:11px}
- .studio .work-grid .screen>.section-line:nth-last-child(2) {min-height:0}
- .screen>.section-line:nth-last-child(2) strong {display:none}
- .screen>.section-line:nth-last-child(2) button {padding:1px 3px}
+ .studio .work-grid .screen>.take-controls {min-height:0}
+ .screen>.take-controls strong {display:none}
+ .screen>.take-controls button {padding:1px 3px}
  .studio .take-list {margin:-5px 0;gap:10px}
  .studio .take-list>button {width:76px;font-size:11px}
  .studio .composer {padding:12px;gap:10px;border-left:0;border-top:1px solid var(--edge)}
@@ -678,3 +678,63 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .studio .memory-entry {border-top:1px solid #39393e;padding:8px 0}
 .studio .memory-entry .row {justify-content:space-between;flex-wrap:wrap}
 .studio .memory-entry button:first-child {color:var(--gold)}
+
+.project-memory {margin:14px 0}
+.project-memory summary {cursor:pointer;font-size:14px}
+.project-cover {width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:7px;margin-bottom:12px}
+.first-project {padding:clamp(18px,4vw,42px);border:1px solid var(--line);border-radius:14px;margin:20px 0;background:#19191b}
+.first-project h2 {margin:0;font-size:24px}
+.first-project small {color:var(--quiet,#aaaab0)}
+.studio .screen {gap:12px;padding:14px clamp(14px,1.6vw,30px) 18px}
+.viewer:has(.canvas-start) {background:radial-gradient(ellipse at 50% 52%,#212124 0%,#121214 65%,#0c0c0e);border:1px solid var(--edge)}
+.canvas-start {gap:12px;max-width:365px}
+.canvas-start strong {font-size:clamp(16px,1.6vw,23px);letter-spacing:-.5px}
+.canvas-start span {line-height:1.5;color:var(--quiet)}
+.canvas-start .canvas-format {font:12px var(--font-mono);letter-spacing:.04em;color:#ecae94}
+.studio .under-screen {flex-wrap:wrap;padding-bottom:8px;margin:0}
+.studio .take-controls {flex-wrap:wrap}
+.studio .take-controls button {padding:5px 7px}
+.studio .take-list {gap:10px;flex-shrink:0}
+.take-number,.compare-labels span {position:absolute;left:6px;top:6px;background:#121214db;color:#eee;padding:3px 6px;font-size:11px;border-radius:5px}
+.take-list button:disabled:has(.take-number) {opacity:1;outline:1px solid #ddd}
+.compare-labels span {top:10px;left:10px}
+.compare-labels span+span {left:calc(50% + 10px)}
+.studio .take-history {max-width:min(92vw,560px);width:100%;max-height:78dvh;color:white;background:var(--panel);padding:18px;border:1px solid var(--edge);border-radius:14px}
+.take-history::backdrop {background:#000a}
+.take-history article {border-top:1px solid var(--edge);margin-top:12px;padding-top:10px}
+.take-history article p {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.studio .take-history article button {color:var(--gold);padding-left:0}
+.take-history small {color:var(--quiet)}
+.studio .composer {padding-bottom:0;gap:12px;scroll-padding-bottom:110px}
+.studio .composer textarea {height:clamp(86px,13vh,168px)}
+.studio .composer .model-field {padding-top:10px}
+.studio .composer .format select {min-width:0;padding:6px 8px}
+.studio .submit-area {gap:7px}
+.studio .ledger {padding-top:8px;margin-top:0}
+.studio .review-action {position:sticky;bottom:0;z-index:3;padding:10px 0 max(10px,env(safe-area-inset-bottom));background:var(--panel);box-shadow:0 -10px 12px -8px #19191b}
+.studio .review-action .queue-link {color:var(--gold)}
+.studio .cost-review {margin-top:0}
+@media(min-width:761px) and (max-width:1000px){
+ .studio .screen,.studio .composer {height:calc(100dvh - 142px);min-height:610px;overflow:auto}
+}
+@media(max-width:760px){
+ .studio .screen {gap:6px;padding:5px 12px 9px}
+ .studio .canvas-start {padding:10px;gap:6px}
+ .studio .canvas-start span:not(.canvas-format) {font-size:12px}
+ .studio .composer {gap:8px}
+ .studio .composer textarea {height:72px}
+ .studio .review-action {margin-top:0}
+ .studio .take-controls {justify-content:flex-end}
+ .studio .take-controls:has(strong:only-child) {display:none}
+ .studio .view-actions {top:auto;bottom:8px;right:8px}
+ .studio .viewer:has(video) .view-actions {bottom:auto;top:6px}
+ .studio .viewer:has(video) .compare-labels span {top:48px}
+ .studio .model-field {grid-template-columns:1fr}
+ .studio .model-field .format {grid-column:1/-1}
+ .studio .under-screen>span {max-width:100%;overflow-wrap:anywhere}
+}
+.studio .take-list[hidden] {display:none}
+.generation-queue {position:sticky;top:0;z-index:15;display:flex;align-items:center;justify-content:center;gap:14px;background:#272729;color:white;padding:8px 12px;font-size:13px}
+.generation-queue progress {accent-color:var(--gold);height:8px}
+.generation-queue button {font-size:12px;padding:6px}
+@media(max-width:600px){.generation-queue progress {display:none}}
