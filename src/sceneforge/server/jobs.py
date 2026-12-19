@@ -57,6 +57,9 @@ class Job:
             return self._settlement(project, receipt)
 
     def _settlement(self, project, receipt):
+        if receipt["provider"] == "OpenRouter" and os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
+            receipt["shared_hold"] = True
+
         def settle(amount):
             cost = project.submission_cost(receipt["attempt"])
             if cost is None or cost.confirmed:
@@ -67,6 +70,7 @@ class Job:
                 self.submissions.remove(receipt)
                 self.save()
             else:
+                receipt.pop("shared_hold", None)
                 cost.usd = amount
                 cost.confirmed = True
                 project.save()
@@ -111,6 +115,8 @@ class Job:
                 project = attempt.project
 
                 def clear():
+                    if receipt.get("shared_hold"):
+                        return
                     self.submissions.remove(receipt)
                     self.save()
 
@@ -124,7 +130,9 @@ class Job:
         """Persist the attempt before submission so a restart can identify its clip."""
         check_generation()
         attempt = uuid4().hex
-        project.check_budget(config.media_quote(backend.model["key"], "video", clip.seconds)["unit_usd"])
+        end_frame = kwargs.get("end_image") is not None
+        project.check_budget(config.media_quote(backend.model["key"], "video", clip.seconds,
+                                                 end_frame=end_frame)["unit_usd"])
         project.retain_cost(clip)
         cost_at = now_iso()
         model = backend.model
@@ -135,7 +143,7 @@ class Job:
 
         def estimated_cost():
             if "price_per_s" in model and clip.seconds:
-                return round(model["price_per_s"] * clip.seconds + model.get("input_fee", 0), 8)
+                return config.video_charge(model, clip.seconds, end_frame=end_frame)
             return model.get("price", 0)
 
         def capture(provider, job_id, submitted_model):
@@ -203,12 +211,14 @@ class Job:
 
     def as_dict(self, project=None) -> dict:
         submissions = self.submissions.copy()
-        if project is not None and self.status in ("failed", "interrupted", "stopped"):
+        if project is not None and self.status in ("failed", "interrupted", "stopped", "done"):
             for index, item in enumerate(submissions):
                 entry = {**item, "restorable": self.destination(project, item) is not None}
                 cost = project.submission_cost(item.get("attempt"))
                 if cost:
                     entry.update(recorded_usd=cost.usd, confirmed=cost.confirmed)
+                if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and item["provider"] == "OpenRouter":
+                    entry["shared_hold"] = cost is not None and not cost.confirmed
                 submissions[index] = entry
         return {
             "id": self.id,
@@ -396,7 +406,8 @@ class JobManager:
         previous = Job(root, **json.loads(path.read_text()))
         if previous.stoppable:
             previous.stop_file.unlink(missing_ok=True)
-        if not previous.submissions or previous.status == "done":
+        if not previous.submissions or (previous.status == "done" and not any(
+                item.get("shared_hold") for item in previous.submissions)):
             return
         if not re.fullmatch(r"[0-9a-f]{32}", previous.id):
             raise ValueError("Invalid job identifier")

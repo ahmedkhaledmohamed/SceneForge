@@ -165,6 +165,7 @@ MODELS = {
         "id": "lavfi/testsrc",
         "price": 0.0,
         "supports_i2v": False,
+        "supports_text_video": True,
         "resolutions": ["720x1280"],
         "durations": [5],
         "params": [],
@@ -562,7 +563,12 @@ def runpod_endpoint_id(profile=None) -> str:
     return _credential(profile, "runpod_endpoint", "RUNPOD_ENDPOINT_ID", "RunPod endpoint ID")
 
 
-def media_quote(key: str, kind: str, seconds: int | None = None, *, preview=False) -> dict:
+def video_charge(rate: dict, seconds: int, *, end_frame=False) -> float:
+    frames = 2 if end_frame else 1
+    return round(rate["price_per_s"] * seconds + rate.get("input_fee", 0) * frames, 8)
+
+
+def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=False, preview=False) -> dict:
     """Estimate the most expensive eligible route after a submission rejection."""
     if seconds is None:
         seconds = default_seconds(key)
@@ -585,7 +591,7 @@ def media_quote(key: str, kind: str, seconds: int | None = None, *, preview=Fals
                 if seconds != 5 and "price_per_s" not in model:
                     raise ValueError(f"Only five-second pricing is available for {key}.")
             if "price_per_s" in model:
-                price = model["price_per_s"] * seconds + model.get("input_fee", 0)
+                price = video_charge(model, seconds, end_frame=end_frame)
         if not math.isfinite(price) or price < 0:
             raise ValueError("Check the model price.")
         prices.append(round(price, 8))

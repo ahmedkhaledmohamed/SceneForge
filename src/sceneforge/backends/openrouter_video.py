@@ -29,7 +29,7 @@ def video_status(job_id: str, api_key: str) -> dict:
 
 class OpenRouterVideoBackend(VideoBackend):
     def generate_clip(self, prompt, out_path, *, image=None, width=720, height=1280,
-                      seconds=None, timeout_s=600):
+                      seconds=None, timeout_s=600, end_image=None, generate_audio=None):
         body: dict = {
             "model": self.model["id"],
             "prompt": prompt,
@@ -50,8 +50,21 @@ class OpenRouterVideoBackend(VideoBackend):
             else:
                 body["frame_images"] = [{**source, "frame_type": "first_frame"}]
 
+        if end_image is not None:
+            if not self.model.get("supports_last_frame") or "frame_images" not in body:
+                raise ValueError("Choose a model that accepts both frames.")
+            body["frame_images"].append({"type": "image_url", "frame_type": "last_frame",
+                                         "image_url": {"url": image_data_uri(end_image)}})
+        if generate_audio is not None:
+            if not self.model.get("supports_audio") or type(generate_audio) is not bool:
+                raise ValueError("Audio generation is unavailable on this route.")
+            body["generate_audio"] = generate_audio
+
         # A lost POST response can still mean a billable generation.
-        api_key, settle = begin_media(self.model, body.get("duration"))
+        request_model = {**self.model, "end_frame": end_image is not None,
+                         "audio_choice": generate_audio is not None,
+                         "text_video": image is None and self.model.get("supports_text_video")}
+        api_key, settle = begin_media(request_model, body.get("duration"))
         started = time.monotonic()
         try:
             # The first response carries the only recovery ID. Allow a slow

@@ -151,6 +151,16 @@ def _video(model, entry):
         raise ValueError("Missing video rate")
     result = {"price_per_s": rate, "input_fee": fee, "variable": variable,
               "price": round(rate * model["default_seconds"] + fee, 8)}
+    # Show controls only when both the capability and its price are covered.
+    roles = entry.get("supported_frame_images") or []
+    if not fee and entry.get("required_input_modalities") == ["text"]:
+        result["supports_text_video"] = True
+    if not model.get("reference_only") and {"first_frame", "last_frame"} <= set(roles):
+        result["supports_last_frame"] = True
+    if entry.get("generate_audio") is True:
+        audio_rate = skus.get(f"duration_seconds_with_audio_{res}", skus.get("duration_seconds_with_audio"))
+        if audio_rate is None or audio_rate <= rate:
+            result["supports_audio"] = True
     if variable:
         if res != "720p":
             raise ValueError("Unsupported token video resolution")
@@ -377,6 +387,12 @@ def verify_media(model):
         raise ValueError(current["preview_reason"])
     if not current.get("priced_at"):
         raise ValueError("No current provider price. Refresh pricing before generating.")
+    if model.get("text_video") and not current.get("supports_text_video"):
+        raise ValueError("Text-to-video support changed. Review the clip again.")
+    if model.get("end_frame") and not current.get("supports_last_frame"):
+        raise ValueError("Ending frame support changed. Review the clip again.")
+    if model.get("audio_choice") and not current.get("supports_audio"):
+        raise ValueError("Generated audio support changed. Review the clip again.")
     if any(current.get(k) != model.get(k) for k in ("price", "price_per_s", "input_fee", "route_revision")):
         raise ValueError("Pricing changed. Review the updated estimate before generating.")
 
