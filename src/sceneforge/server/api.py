@@ -319,12 +319,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         data["unresolved_images"] = scene.unresolved_images()
         return data
 
+    def project_state(project: Project):
+        # A cloud restore moves the same project to a new temporary directory.
+        # Review identity includes the profile and project slugs separately.
+        state = asdict(project)
+        state.pop("root")
+        return state
+
     def project_doc(project: Project, prof: str, slug: str,
                     profile: Profile | None = None) -> dict:
         from ..prompts import compose_prompt
 
-        doc = asdict(project)
-        doc.pop("root")
+        doc = project_state(project)
         doc["slug"] = slug
         doc["profile"] = prof
         shared = project.saved_profile_direction or (profile.direction if profile else None)
@@ -2330,7 +2336,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         checkpoint = project.root / ".job.json"
         previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
         state = [profile.root.name, profile.provider_revision, project.root.name, previous, named, single, additional, targets, estimate, hashes,
-                 asdict(project), asdict(profile.direction), [asdict(c) for c in profile.characters]]
+                 project_state(project), asdict(profile.direction), [asdict(c) for c in profile.characters]]
         estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
         return estimate, todo, hashes
 
@@ -2878,7 +2884,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         import hashlib
 
         # New clips exist only in this request's in-memory project until the worker starts.
-        revision = hashlib.sha256(json.dumps(asdict(project), sort_keys=True, default=str).encode()).hexdigest()
+        revision = hashlib.sha256(json.dumps(project_state(project), sort_keys=True, default=str).encode()).hexdigest()
         named = payload.get("named_shots") is True
         if cid is not None:
             clip = find_or_404(project.find_clip, cid)
@@ -3416,7 +3422,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         estimate.update(text_usd=round(text, 8), cost_usd=round(cost + text, 8))
         if check_funds:
             check_budget(project, estimate["cost_usd"])
-        revision = hashlib.sha256(json.dumps(asdict(project), sort_keys=True, default=str).encode()).hexdigest()
+        revision = hashlib.sha256(json.dumps(project_state(project), sort_keys=True, default=str).encode()).hexdigest()
         state = [revision, profile.root.name, profile.provider_revision, project.root.name, asdict(profile.direction),
                  character_desc, hashes, estimate]
         fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
