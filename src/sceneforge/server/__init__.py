@@ -488,8 +488,6 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
 
     @app.get("/", include_in_schema=False)
     def root_redirect():
-        if invite_only:
-            return RedirectResponse("/app", status_code=302)
         if has_landing:
             return RedirectResponse("/landing/", status_code=302)
         if has_studio:
@@ -499,7 +497,7 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     if has_landing:
         @app.get("/landing", include_in_schema=False)
         def landing_root():
-            return FileResponse(site_dir / "index.html")
+            return RedirectResponse("/landing/", status_code=302)
 
         @app.get("/landing/{path:path}", include_in_schema=False)
         def landing_files(path: str):

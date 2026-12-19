@@ -1,4 +1,4 @@
-"""Operator-controlled, lifetime OpenRouter media allowance for the private beta."""
+"""Operator-controlled, shared OpenRouter media allowance for the private beta."""
 
 import math
 import os
@@ -9,12 +9,17 @@ import httpx
 from .config import MissingCredential
 
 
+def _monthly():
+    return "SCENEFORGE_BETA_MONTHLY_USD" in os.environ
+
+
 def limit():
     if (os.getenv("SCENEFORGE_PRIVATE_BETA") != "1" or os.getenv("SCENEFORGE_CLOUD") != "1"
             or not os.getenv("SCENEFORGE_BETA_OPENROUTER_KEY")):
         return 0
     try:
-        amount = float(os.getenv("SCENEFORGE_BETA_USD", "0"))
+        setting = "SCENEFORGE_BETA_MONTHLY_USD" if _monthly() else "SCENEFORGE_BETA_USD"
+        amount = float(os.getenv(setting, "0"))
     except ValueError:
         return 0
     return amount if math.isfinite(amount) and amount > 0 else 0
@@ -25,10 +30,12 @@ def _provider_remaining(key, cap):
                          headers={"Authorization": f"Bearer {key}"}, timeout=5)
     data = response.raise_for_status().json()["data"]
     maximum, remaining = data["limit"], data["limit_remaining"]
-    if (data["limit_reset"] is not None or data["is_provisioning_key"] is not False
+    reset = "monthly" if _monthly() else None
+    if (data["limit_reset"] != reset or data.get("is_management_key", data.get("is_provisioning_key")) is not False
+            or data.get("is_provisioning_key", False) is not False
             or type(maximum) not in (int, float) or type(remaining) not in (int, float)
-            or not 0 <= remaining <= maximum <= cap):
-        raise ValueError("A dedicated, lifetime-capped media key is required.")
+            or not 0 <= remaining <= maximum <= cap or (_monthly() and maximum != cap)):
+        raise ValueError("The media key must match the configured budget and reset period.")
     return remaining
 
 
@@ -43,12 +50,17 @@ def _ledger(cap, *, reservation=None, amount=0, settle=False):
         db.execute("""CREATE TABLE IF NOT EXISTS sf_media_budget
                    (id uuid PRIMARY KEY, usd numeric NOT NULL CHECK (usd >= 0),
                     pending boolean NOT NULL, created timestamptz DEFAULT now())""")
+        # Count unresolved requests across month boundaries. Charge settled
+        # requests in the month of settlement, even if reserved last month.
         if settle:
-            db.execute("UPDATE sf_media_budget SET usd=%s,pending=false WHERE id=%s AND pending",
+            db.execute("UPDATE sf_media_budget SET usd=%s,pending=false,created=now() "
+                       "WHERE id=%s AND pending",
                        (amount, reservation))
             return
         total, pending = db.execute(
-            "SELECT coalesce(sum(usd),0), coalesce(sum(usd) FILTER (WHERE pending),0) FROM sf_media_budget"
+            "SELECT coalesce(sum(usd),0), coalesce(sum(usd) FILTER (WHERE pending),0) "
+            "FROM sf_media_budget WHERE %s OR pending OR created >= date_trunc('month', now(), 'UTC')",
+            (not _monthly(),),
         ).fetchone()
         remaining = max(0, round(cap - float(total), 8))
         if reservation:
@@ -65,6 +77,7 @@ def balance():
         return None
     try:
         status = _ledger(cap)
+        status["monthly"] = _monthly()
         available = _provider_remaining(os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"], cap)
         status["remaining"] = min(status["remaining"], available)
         return status

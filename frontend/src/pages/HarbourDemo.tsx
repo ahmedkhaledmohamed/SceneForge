@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import harbour from "./harbour.svg";
+import harbour from "../../../site/images/harbour.svg";
 
 const shots = [
   { name: "The lighthouse", start: 0, duration: 3, move: "Push in",
