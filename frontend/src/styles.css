@@ -178,6 +178,13 @@ label {
 .job-banner.failed { border-color: var(--danger); background: rgba(255, 95, 86, 0.06); }
 .job-banner pre { margin: 6px 0 0; white-space: pre-wrap; color: var(--taupe); font-size: 0.72rem; }
 
+.quick-empty { max-width:44ch; margin:clamp(14px,6vh,78px) auto 0; text-align:center; line-height:1.5; }
+.quick-empty p { color:var(--taupe); }
+.quick-defaults { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin-bottom:10px; }
+.quick-defaults select { font-size:12px; padding:6px; max-width:100%; }
+.quick-defaults label { display:flex; align-items:center; gap:6px; margin:0; overflow-wrap:anywhere; }
+.quick-defaults input { width:auto; accent-color:var(--gold); }
+
 /* ---------- gallery & thumbnails ---------- */
 
 .gallery { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0; }

@@ -570,83 +570,109 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         p.save()
         return p
 
+    @router.post("/profiles/{prof}/quick-generate/estimate", dependencies=provider_access)
     @router.post("/profiles/{prof}/quick-generate", status_code=202, dependencies=provider_access)
     async def quick_generate(prof: str, request: Request,
                              prompt: str = Form(""),
                              model: str = Form("muse-image-2"),
                              mode: str = Form("image"),
+                             confirmation: str = Form(""),
+                             options: int = Form(1), aspect: str = Form("9:16"),
+                             use_character: bool = Form(True), use_style: bool = Form(True),
+                             use_direction: bool = Form(True),
                              file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
+        import hashlib
+        import time
+        from datetime import UTC, datetime
+
+        preview = request.url.path.endswith("/estimate")
+        if mode not in ("image", "video"):
+            raise _err(400, "invalid", "Choose image or video.")
+        if mode == "video" and not (file and file.filename):
+            raise _err(400, "invalid", "Video mode requires a start image")
+        catalog = models() if invite_only else {}
+        if not model or (invite_only and (model not in catalog or catalog[model].get("preview_reason"))):
+            raise _err(400, "invalid", "Choose an available model with verified pricing.")
+        if aspect not in config.ASPECTS or not 1 <= options <= (4 if mode == "image" else 1):
+            raise _err(400, "invalid", "Choose a supported format and up to four images or one clip.")
+        try:
+            route = config.resolve_model(model, mode)
+        except ValueError as exc:
+            raise _err(400, "invalid", "Choose a model for this format.") from exc
+        if route.get("aspect_ratios") and aspect not in route["aspect_ratios"]:
+            raise _err(400, "invalid", "This model does not support the selected format.")
+        now = int(time.time())
+        issued = now
+        if confirmation and not preview:
+            stamp = confirmation.partition(".")[0]
+            if not re.fullmatch(r"[0-9]{10}", stamp) or not 0 <= now - int(stamp) <= 300:
+                raise _err(409, "changed", "Review expired. Check the latest cost.")
+            issued = int(stamp)
         profile = load_profile(prof)
         project = _quick_project(prof)
-
-        if mode in ("image", "video"):
-            unit_price(model, mode)
-        if mode == "image":
+        project.settings.aspect = aspect
+        project.settings.width, project.settings.height = config.ASPECTS[aspect]
+        # Stage under the scratch lock. A review must not retain the upload or
+        # change the project revision before the matching submission.
+        with ExitStack() as cleanup:
             scene_id = f"qg-{len(project.scenes) + 1:04d}"
-            # Auto-attach profile's main character for multi-ref composition
-            main_char = profile.main_character
-            char_id = main_char.id if main_char else None
-            scene = Scene(id=scene_id, description=prompt or "quick generation",
-                          character_id=char_id)
+            scene = Scene(id=scene_id, description=prompt or "quick generation")
+            source = None
             if file and file.filename:
-                dest = await save_upload(file, project.scene_refs_dir(scene), root=project.root)
-                scene.refs.append(SceneRef(
-                    file=str(dest.relative_to(project.root)),
-                    role="other", label="reference",
-                ))
-            # Sync profile style into project so prompt composition uses it
-            project.style.anchor = profile.style.anchor
-            project.style.suffix = profile.style.suffix
-            project.scenes.append(scene)
+                folder = project.scene_refs_dir(scene) if mode == "image" else project.root / "uploads"
+                dest = await save_upload(file, folder, root=project.root)
+                cleanup.callback(dest.unlink, missing_ok=True)
+                source = str(dest.relative_to(project.root))
+
+            if mode == "image":
+                project.saved_profile_direction = None if use_direction else Direction(mode="exclude")
+                if use_character and profile.main_character:
+                    scene.character_id = profile.main_character.id
+                if source:
+                    scene.refs.append(SceneRef(file=source, role="other", label="reference"))
+                project.style.anchor = profile.style.anchor if use_style else ""
+                project.style.suffix = profile.style.suffix if use_style else ""
+                project.scenes.append(scene)
+                estimate, todo, hashes = image_batch_plan(profile, project, {
+                    "model": model, "scene_id": scene.id, "options": options,
+                })
+
+                def job(log, _job=None):
+                    ops.run_images(project, todo, model, log=log, profile=profile,
+                                   unit_usd=estimate["unit_usd"], reviewed_hashes=hashes[0])
+            else:
+                clip = project.add_clip([source], prompt or "gentle motion", model=model)
+                # Keep the draft revision stable across estimate and submit.
+                clip.created_at = datetime.fromtimestamp(issued, UTC).isoformat(timespec="seconds")
+                clip.seconds = config.default_seconds(model)
+                estimate, clips, digests = video_batch_plan(project, {}, False, cid=clip.id)
+
+                def job(log, _job):
+                    run_video_batch(project, clips, estimate["rows"], digests, log, _job)
+
+            estimate["aspect"] = aspect
+            if mode == "video":
+                estimate["frame_role"] = ("skipped" if route.get("supports_i2v") is False else
+                                          "reference" if route.get("reference_only") else "start")
+            state = [request.state.provider_actor, issued, mode, model, aspect, options,
+                     use_character, use_style, use_direction, estimate.get("frame_role"), estimate["confirmation"]]
+            digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
+            estimate["confirmation"] = f"{issued}.{digest}"
+            if preview:
+                from ..pricing import profile_total
+                if profile.budget_usd:
+                    estimate["profile_remaining"] = max(0, profile.budget_usd - profile_total(profile))
+                if beta_limit():
+                    estimate["beta"] = beta_budget()
+                return estimate
+            # Retain direct demo calls for existing clients. All other models
+            # require review even when a configured price rounds down to zero.
+            demo = model in ("fake-image", "fake-video") and not estimate["cost_usd"]
+            if (confirmation or not demo) and confirmation != estimate["confirmation"]:
+                raise _err(409, "changed", "Inputs or cost changed. Review before generating.")
             project.save()
-
-            def job(log, _job=None):
-                todo = [(scene, 1)]
-                ops.run_images(project, todo, model, log=log, profile=profile)
-
-            return start_job("quick generate image", job)
-
-        elif mode == "video":
-            if not file or not file.filename:
-                raise _err(400, "invalid", "Video mode requires a start image")
-            dest_dir = project.root / "uploads"
-            dest = await save_upload(file, dest_dir, root=project.root)
-            src_file = str(dest.relative_to(project.root))
-            clip = project.add_clip(
-                source_images=[src_file],
-                prompt=prompt or "gentle motion",
-                model=model,
-            )
-            clip.seconds = config.default_seconds(model)
-            project.save()
-
-            def job(log, _job=None):
-                from ..backends import get_video_backend
-                resolved = config.resolve_model(model, "video")
-                backend = get_video_backend(model, log)
-                image = project.root / clip.source_images[0]
-                out = project.clips_dir / f"{clip.id}.mp4"
-                out.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    result = _job.generate_clip(project, clip, backend,
-                        clip.prompt, out, image=image,
-                        width=project.settings.width,
-                        height=project.settings.height,
-                        seconds=clip.seconds or None,
-                        timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-                    )
-                    clip.file = str(out.relative_to(project.root))
-                    clip.status = "completed"
-                    clip.duration_s = result.duration_s
-                    clip.meta = result.meta
-                except Exception as exc:
-                    clip.status = "failed"
-                    clip.error = str(exc)
-                project.save()
-
-            return start_job("quick generate video", job)
-        else:
-            raise _err(400, "invalid", f"Unknown mode '{mode}'. Use 'image' or 'video'.")
+            cleanup.pop_all()
+            return start_job(f"quick generate {mode}", job)
 
     @router.get("/profiles/{prof}/quick-generate/results")
     def quick_results(prof: str):
@@ -670,6 +696,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "scene_id": scene.id,
                     "index": i,
                     "file": img.file,
+                    "aspect": img.meta.get("aspect"),
                     "prompt": img.prompt,
                     "model": img.model,
                     "cost_usd": img.meta.get("cost_usd", 0),

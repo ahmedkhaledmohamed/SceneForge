@@ -114,6 +114,15 @@ export const api = {
   dashboard: () => request<DashboardData>("/dashboard"),
 
   // quick generate
+  quickEstimate: (prof: string, form: FormData) =>
+    request<{
+      aspect: string; images?: number; frame_role?: string;
+      confirmation: string; cost_usd: number; planned_usd?: number; models?: string[];
+      spent_usd: number; budget_usd: number; profile_remaining?: number;
+      beta?: { remaining: number; unavailable?: boolean };
+      rows: { prompt: string; models?: string[]; seconds?: number; source?: string;
+        references?: string[]; omitted_references?: string[] }[];
+    }>(`/profiles/${prof}/quick-generate/estimate`, { method: "POST", body: form }),
   quickGenerate: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
   quickResults: (prof: string) =>
