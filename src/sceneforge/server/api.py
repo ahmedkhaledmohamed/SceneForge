@@ -1344,20 +1344,48 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/memory",
                  dependencies=profile_write + project_write)
     def apply_memory(prof: str, slug: str, sid: str, payload: dict):
+        profile, project = load_profile(prof), load_project(prof, slug)
+        targets = payload.get("targets")
+        if targets is None:
+            result = assign_memory(profile, project, find_or_404(project.find_scene, sid), payload)
+        else:
+            result = {}
+            for scene, target in reviewed_shots(project, targets):
+                assign_memory(profile, project, scene, {**payload, "previous": target.get("previous"),
+                                                         "shot_id": scene.active_shot})
+        project.save()
+        return result
+
+    def reviewed_shots(project, targets):
+        if not isinstance(targets, list) or not targets or len(targets) > 100:
+            raise _err(400, "invalid", "Choose between one and 100 shots.")
+        seen = set()
+        for target in targets:
+            if not isinstance(target, dict) or not isinstance(target.get("scene"), str):
+                raise _err(400, "invalid", "Choose a scene.")
+            scene = find_or_404(project.find_scene, target["scene"])
+            key = target.get("shot", "")
+            if key is not None and not any(shot.id == key for shot in scene.shots):
+                raise _err(409, "changed", "Shot changed. Reopen the storyboard.")
+            if (scene.id, key) in seen:
+                raise _err(400, "invalid", "Choose each shot once.")
+            seen.add((scene.id, key))
+            # Share the artifact and pin lists without changing the scene's active shot.
+            index = scene.selected_image if key == scene.active_shot else scene.shot_selections.get(key or "")
+            yield replace(scene, active_shot=key, selected_image=index), target
+
+    def assign_memory(profile, project, scene, payload):
         import shutil
         from uuid import uuid4
 
         from ..project import ImageArtifact
 
-        profile, project = load_profile(prof), load_project(prof, slug)
-        scene = find_or_404(project.find_scene, sid)
         key, action = payload.get("id"), payload.get("action")
         old = next((pin for pin in scene.active_memory() if pin["id"] == key), None)
         if payload.get("shot_id", "") != scene.active_shot or payload.get("previous") != (old and old["version"]):
             raise _err(409, "changed", "The selected shot or pinned memory changed. Review it again.")
         if action == "detach" and old:
             scene.memory_pins.remove(old)
-            project.save()
             return {"removed": key}
         owner = memory_owner(profile, project, payload.get("scope"))
         item = memory_item(owner, key, payload.get("expected"))
@@ -1406,7 +1434,6 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 scene.memory_pins[scene.memory_pins.index(old)] = pin
             else:
                 scene.memory_pins.append(pin)
-        project.save()
         return {"frame": local[0] if action == "frame" else None}
 
     # ---------------------------------------------------------- assets
@@ -2070,7 +2097,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 if not isinstance(saved, list) or type(limit) is not int:
                     continue
                 try:
-                    _, current = review_references(project, profile, scene, None, cache, limit=limit)
+                    shot = (image.meta.get("context") or {}).get("shot_id")
+                    source = replace(scene, active_shot=shot)
+                    _, current = review_references(project, profile, source, None, cache, limit=limit)
                 except HTTPException:
                     changes[image.file] = "Missing reference"
                     continue
@@ -2671,7 +2700,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", "Choose 1–4 images per shot.")
         named = payload.get("named_shots") is True
         single = payload.get("scene_id")
-        if single is not None:
+        regenerate = "regenerate" in payload
+        if regenerate:
+            if single is not None or named or additional or options != 1:
+                raise _err(400, "invalid", "Choose one replacement per shot.")
+            todo = []
+            for scene, target in reviewed_shots(project, payload["regenerate"]):
+                index = scene.selected_image
+                if index is None or scene.images[index].file != target.get("file"):
+                    raise _err(409, "changed", "Selected image changed. Reopen the storyboard.")
+                if scene.unresolved_images().get(scene.active_shot or ""):
+                    raise _err(409, "changed", "Resolve the previous request before generating again.")
+                todo.append((scene, 1))
+        elif single is not None:
             scene = find_or_404(project.find_scene, single)
             if named or payload.get("active_shot") != scene.active_shot:
                 raise _err(409, "changed", "The active shot changed. Review the scene again.")
@@ -2728,8 +2769,20 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             hashes.append(digests)
         from ..pricing import planning_allowance
         text = planning_allowance(profile, [r["prompt"] for r in rows]) if enhancement else 0
-        serial = foreground_jobs and additional and payload.get("queue") is True
-        if serial:
+        serial = foreground_jobs and (regenerate or (additional and payload.get("queue") is True))
+        if regenerate:
+            text = 0
+            rate = config.resolve_model(model_key, "image")
+            for row in rows:
+                allowance = planning_allowance(profile, [row["prompt"]]) if enhancement else 0
+                text += allowance
+                expected = price
+                if rate.get("planned_price") is not None and len(quote["models"]) == 1:
+                    prices = rate.get("reference_prices")
+                    expected = prices[len(row["references"])] if prices else rate["planned_price"]
+                row.update(max_usd=round(price + allowance, 8), predicted_usd=round(expected + allowance, 8))
+            text = round(text, 8)
+        elif serial:
             text = round(text * total, 8)
         check_budget(project, cost + text)
         estimate = {**quote, "images": total, "cost_usd": round(cost + text, 8), "text_usd": text,
@@ -2884,19 +2937,21 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not remaining:
             return {**result, "note": "Images saved."}
         try:
+            selective = not additional and "regenerate" in payload
             upcoming, _, inputs = image_batch_plan(profile, project, queue.remaining_request())
             sign_image_review(upcoming, queue, int(stamp))
         except (HTTPException, config.TextGenerationError):
             return {**result, "note": "Image saved. Review the remaining budget and prices to continue."}
         # Never extend the original approval to new inputs or higher rates.
-        if (inputs != hashes or upcoming["models"] != estimate["models"]
-                or upcoming["rows"] != [{**estimate["rows"][0], "images": remaining}]
+        expected_rows = estimate["rows"][1:] if selective else [{**estimate["rows"][0], "images": remaining}]
+        if (inputs != (hashes[1:] if selective else hashes) or upcoming["models"] != estimate["models"]
+                or upcoming["rows"] != expected_rows
                 or upcoming["unit_usd"] != estimate["unit_usd"]
                 or upcoming.get("route_revision") != estimate.get("route_revision")
                 or ("planned_usd" in upcoming and len(estimate["rows"]) == 1 and
                     upcoming["planned_usd"] * estimate["images"] > estimate.get("planned_usd", 0) * remaining + 1e-7)
                 or upcoming["enhancement"] != estimate["enhancement"]
-                or upcoming["text_usd"] * estimate["images"] > estimate["text_usd"] * remaining + 1e-9):
+                or (not selective and upcoming["text_usd"] * estimate["images"] > estimate["text_usd"] * remaining + 1e-9)):
             return {**result, "note": "Image saved. Review the updated inputs or price before continuing."}
         return {**result, "next_confirmation": upcoming["confirmation"]}
 

@@ -93,7 +93,7 @@ export type SavedImageBatch = {
 type ImageEstimate = {
   serial?: boolean; planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
-  rows: { scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
+  rows: { predicted_usd?: number; max_usd?: number; scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
     references: string[]; omitted_references: string[] }[];
 };
 
@@ -350,7 +350,7 @@ export const api = {
 
   memory: (prof: string, slug: string) => request<VisualMemory[]>(`${p(prof, slug)}/memory`),
   saveMemory: (prof: string, slug: string, body: FormData) =>
-    request(`${p(prof, slug)}/memory`, { method: "POST", body }),
+    request<VisualMemory>(`${p(prof, slug)}/memory`, { method: "POST", body }),
   archiveMemory: (prof: string, slug: string, body: object) =>
     request(`${p(prof, slug)}/memory/archive`, json(body)),
   applyMemory: (prof: string, slug: string, sid: string, body: object) =>
