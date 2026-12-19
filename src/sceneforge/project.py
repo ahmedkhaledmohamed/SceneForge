@@ -279,6 +279,12 @@ class Project:
         """Replace the pending estimate with the asset cost in the same project save."""
         cost = self.submission_cost(attempt)
         if cost:
+            if (os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and not cost.confirmed
+                    and not meta.get("provider_reported")):
+                # A saved result can precede its invoice. Count the hold only
+                # on the original attempt so a later status check can settle it.
+                meta.pop("cost_usd", None)
+                return
             self.prior_costs.remove(cost)
             meta.setdefault("cost_usd", cost.usd)
             if cost.original_usd is not None:
