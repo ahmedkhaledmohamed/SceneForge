@@ -1,3 +1,4 @@
+import { BetaMediaNotice, useBatchBalance } from "./GenerationReview";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, media, profileMedia, type AssistantReply } from "../api";
@@ -129,6 +130,7 @@ export default function Storyboard({
     retry: false, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false,
   });
   const estimateRows = quote.data;
+  const balance = useBatchBalance(p, reviewing ? estimateRows : undefined);
   const assign = frames.filter(f => selected.includes(f.scene) && !exceptions.includes(f.key))
     .map(f => ({ scene: f.scene, shot: f.shot, previous: f.pins.find(pin => pin.id === memoryId)?.version ?? null }));
   async function regenerateShots() {
@@ -363,8 +365,10 @@ export default function Storyboard({
               stop.current = true; e.currentTarget.disabled = true;
             }}>Stop after shot {position} of {included.length}</button> :
               !!included.length && estimateRows && !quote.isFetching && !quote.error && <>
+                {balance.details}
+                {p.beta_media && estimateRows.cost_usd > 0 && <BetaMediaNotice models={estimateRows.models} />}
                 <p>{estimateRows.enhancement && "Includes prompt enhancement. "}{estimateRows.budget_usd > 0 && "Project remaining " + dollars(estimateRows.budget_usd - estimateRows.spent_usd)}</p>
-                <button className="action" disabled={blocked || changes.isFetching || changes.isError}
+                <button className="action" disabled={blocked || balance.blocked || changes.isFetching || changes.isError}
                   onClick={() => save(regenerateShots)}>Generate {included.length} · up to {dollars(estimateRows.cost_usd)}</button>
               </>}
           </section>}

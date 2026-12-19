@@ -34,7 +34,7 @@ from .context import Direction
 
 from .project import Character, Project, now_iso
 
-PROFILE_SCHEMA_VERSION = 3
+PROFILE_SCHEMA_VERSION = 4  # Older saves discard the shared visual memory library.
 
 PROFILE_FILE = "profile.json"
 

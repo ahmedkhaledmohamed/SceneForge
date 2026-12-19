@@ -1,6 +1,7 @@
 """Public provider rates. Never send project text or media when pricing a request."""
 import math
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -114,6 +115,12 @@ def _image(model):
         totals.append(total)
         holds.append(hold)
     result = {"price": round(max(totals), 8), "variable": variable}
+    if model["id"] == "black-forest-labs/flux-3-1-image" and not variable and any(
+        endpoint.get("provider_slug") == "black-forest-labs"
+        and "mask" in (endpoint.get("allowed_passthrough_parameters") or [])
+        and endpoint.get("input_image_role") == "edit" for endpoint in data["endpoints"]
+    ):
+        result["supports_mask"] = True
     if variable and any(input_rates):
         # The most expensive endpoint can change with the number of inputs.
         # Only the planning estimate varies. Keep the full reservation.
@@ -127,20 +134,64 @@ def _image(model):
     return result
 
 
+class UnsupportedVideoPricing(ValueError):
+    """The provider lists charges outside the adapter's pricing contract."""
+
+
+def _check_video_units(skus, res):
+    # Our adapter sends text and optional stills, never input video. Allow
+    # alternate resolutions of known tariffs, but never discard a new fee.
+    image_fees = {"reference_images", "reference_input_images", "cents_per_image_input"}
+    families = set()
+    for key in skus:
+        unit = re.sub(r"_(?:[0-9]+p|[0-9]+k)$", "", key)
+        if key in image_fees:
+            continue
+        if unit in {"input_video_seconds", "video_input_seconds"} or (key == "duration_seconds_4k_hdr" and res != "4k"):
+            continue
+        if unit in {"duration_seconds", "reference_duration_seconds", "long_duration_seconds",
+                    "long_reference_duration_seconds", "duration_seconds_with_audio",
+                    "duration_seconds_without_audio"}:
+            families.add("duration")
+        elif unit in {"cents_per_second_output_low", "cents_per_second_output_high",
+                      "cents_per_second_reference_low", "cents_per_second_reference_high"}:
+            families.add("quality")
+        elif unit in {"cents_per_video_output_second", "video_output_seconds", "cents_per_second_output"}:
+            families.add(unit)
+        elif key == "video_tokens_without_audio" or re.fullmatch(r"video_tokens(_[0-9]+[pk])?(_with_video_input)?", key):
+            families.add("tokens")
+        else:
+            raise UnsupportedVideoPricing
+    if len(families) != 1 or len(skus.keys() & image_fees) > 1:
+        raise UnsupportedVideoPricing
+
+
 def _video(model, entry):
     skus = {key: _number(v) for key, v in entry["pricing_skus"].items()}
     res = model["resolutions"][0].lower()
+    _check_video_units(skus, res)
     quality = model.get("quality")
     rates = []
     for key in (f"duration_seconds_{res}", f"reference_duration_seconds_{res}",
-                f"video_output_seconds_{res}", "duration_seconds", "duration_seconds_with_audio",
-                "duration_seconds_without_audio"):
+                f"long_duration_seconds_{res}", f"long_reference_duration_seconds_{res}",
+                f"video_output_seconds_{res}", "duration_seconds"):
         if key in skus:
             rates.append(skus[key])
-    for key in (f"cents_per_video_output_second_{res}", "cents_per_second_output",
-                f"cents_per_second_output_{quality}_{res}"):
+    for key in (f"cents_per_video_output_second_{res}", "cents_per_video_output_second", "cents_per_second_output",
+                f"cents_per_second_output_{res}", f"cents_per_second_output_{quality}_{res}"):
         if key in skus:
             rates.append(skus[key] / 100)
+    # Resolution-specific tariffs supersede generic audio rates for this output.
+    # Without an explicit choice reserve the more expensive supported variant.
+    audio_rates = {}
+    for label, suffix in (("on", "with_audio"), ("off", "without_audio")):
+        key = "duration_seconds_" + suffix
+        value = skus.get(f"{key}_{res}", skus.get(key))
+        if value is not None:
+            if value <= 0:
+                raise ValueError("Missing video option rate")
+            audio_rates[label] = max([value, *rates])
+    rates.extend(audio_rates.values())
     variable = "video_tokens" in skus
     if variable:
         rates.append(skus["video_tokens"] * 21600)
@@ -158,9 +209,9 @@ def _video(model, entry):
     if not model.get("reference_only") and {"first_frame", "last_frame"} <= set(roles):
         result["supports_last_frame"] = True
     if entry.get("generate_audio") is True:
-        audio_rate = skus.get(f"duration_seconds_with_audio_{res}", skus.get("duration_seconds_with_audio"))
-        if audio_rate is None or audio_rate <= rate:
-            result["supports_audio"] = True
+        result["supports_audio"] = True
+        if len(audio_rates) == 2 and not variable:
+            result["audio_rates"] = audio_rates
     if variable:
         if res != "720p":
             raise ValueError("Unsupported token video resolution")
@@ -200,6 +251,8 @@ def refresh_media(models):
                     rate = _video(model, listing)
                 return key, {**rate, "priced_at": directory["checked_at"],
                              "route_revision": [listing["revision"], listing["created"]]}
+            except UnsupportedVideoPricing:
+                return key, {"price_unavailable": True, "unsupported_fees": True}
             except (httpx.HTTPError, LookupError, ValueError, TypeError, AttributeError, OverflowError):
                 return key, {"price_unavailable": True}
 
@@ -210,6 +263,29 @@ def refresh_media(models):
 
 
 def media_rate(key):
+    rate = _media_rate(key)
+    if os.getenv("SCENEFORGE_PRIVATE_BETA") != "1":
+        return rate
+    from .config import MODELS
+
+    model = MODELS.get(key, {})
+    if model.get("backend") == "fake" or rate.get("price_unavailable") or rate.get("preview_reason"):
+        return rate
+    if model.get("backend") != "openrouter":
+        return dict(rate, preview_reason="This provider isn’t connected to the private beta.")
+    if rate.get("variable") is not False or not rate.get("priced_at"):
+        return dict(rate, preview_reason="This beta requires a current, fixed price.")
+    # Each entry is the Studio key, canonical provider slug and creation timestamp.
+    # A replaced listing must be reviewed again even if the price stays the same.
+    revision, created = rate.get("route_revision") or (None, None)
+    enabled = os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split()
+    if (not revision or type(created) is not int or created <= 0
+            or f"{key}@{revision}#{created}" not in enabled):
+        return dict(rate, preview_reason="This model version isn’t enabled for paid beta generation.")
+    return rate
+
+
+def _media_rate(key):
     # Endpoint hardware, startup and idle costs are deployment-specific. Require
     # an operator allowance per job across all endpoints served by this Studio.
     if key in ("runpod-flux", "runpod-wan-i2v"):
@@ -300,17 +376,21 @@ def check_shared_budget(project, amount):
     if project.root.parent.name != "projects" or not (root / "profile.json").exists():
         return
     from .beta_budget import balance, limit
+    balances = {}
     if limit():
         if any(cost.attempt and not cost.confirmed for cost in project.prior_costs):
             raise BudgetExceeded("Resolve the previous provider charge in job history before generating again.")
         status = balance()
         if not status or status.get("unavailable") or amount > status["remaining"]:
             raise BudgetExceeded("Insufficient verified beta credit for this request.")
+        balances["beta_remaining"] = status["remaining"]
     profile = Profile.load(root)
     if profile.budget_usd:
         total = profile_total(profile)
         if not math.isfinite(total) or round(total + amount, 8) > profile.budget_usd:
             raise BudgetExceeded(f"This request exceeds the shared ${profile.budget_usd:.4f} budget.")
+        balances["profile_remaining"] = max(0, profile.budget_usd - total)
+    return balances
 
 
 def text_allowance(provider, model, messages, options, key=None):
@@ -387,13 +467,15 @@ def verify_media(model):
         raise ValueError(current["preview_reason"])
     if not current.get("priced_at"):
         raise ValueError("No current provider price. Refresh pricing before generating.")
+    if model.get("masked_edit") and not current.get("supports_mask"):
+        raise ValueError("Region editing is no longer available. Review the image again.")
     if model.get("text_video") and not current.get("supports_text_video"):
         raise ValueError("Text-to-video support changed. Review the clip again.")
     if model.get("end_frame") and not current.get("supports_last_frame"):
         raise ValueError("Ending frame support changed. Review the clip again.")
     if model.get("audio_choice") and not current.get("supports_audio"):
         raise ValueError("Generated audio support changed. Review the clip again.")
-    if any(current.get(k) != model.get(k) for k in ("price", "price_per_s", "input_fee", "route_revision")):
+    if any(current.get(k) != model.get(k) for k in ("price", "price_per_s", "input_fee", "audio_rates", "route_revision")):
         raise ValueError("Pricing changed. Review the updated estimate before generating.")
 
 

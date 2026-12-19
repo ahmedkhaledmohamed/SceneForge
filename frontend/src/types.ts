@@ -52,7 +52,7 @@ export interface VisualMemory {
   id: string; scope: "project" | "profile"; versions: MemoryVersion[];
 }
 export interface Scene {
-  memory_pins?: (MemoryVersion & {id: string; version: number; scope: string; shot_id: string | null})[];
+  memory_pins?: (MemoryVersion & {all_views?: string[]; id: string; version: number; scope: string; shot_id: string | null})[];
   shots?: Shot[];
   active_shot?: string | null;
   unresolved_images?: Record<string, number>;
@@ -291,6 +291,7 @@ export interface Job {
     clip_id?: string;
     shot_name?: string;
     restorable?: boolean;
+    restored?: boolean;
     recorded_usd?: number;
     shared_hold?: boolean;
     confirmed?: boolean;
@@ -307,6 +308,8 @@ export interface Job {
 export interface ModelInfo {
   id?: string;
   preview_reason?: string;
+  expires_at?: number;
+  route_revision?: [string, number | null];
   priced_at?: number;
   price_unavailable?: boolean;
   variable?: boolean;
@@ -314,6 +317,7 @@ export interface ModelInfo {
   reference_prices?: number[];
   planned_per_s?: number;
   input_fee?: number;
+  audio_estimates?: Record<"on" | "off", Record<number, number>>;
   resolutions?: string[];
   image_options?: { resolution?: string; quality?: string };
   default_seconds?: number;
@@ -323,6 +327,7 @@ export interface ModelInfo {
   kind: "image" | "video";
   price: number;
   max_refs?: number;
+  supports_mask?: boolean;
   supports_text_video?: boolean;
   supports_last_frame?: boolean;
   supports_audio?: boolean;

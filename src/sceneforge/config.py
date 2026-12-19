@@ -153,6 +153,7 @@ MODELS = {
         "kind": "image",
         "backend": "fake",
         "id": "lavfi/color",
+        "supports_mask": True,
         "price": 0.0,
         "max_refs": 14,
         "resolutions": ["720x1280"],
@@ -563,12 +564,17 @@ def runpod_endpoint_id(profile=None) -> str:
     return _credential(profile, "runpod_endpoint", "RUNPOD_ENDPOINT_ID", "RunPod endpoint ID")
 
 
-def video_charge(rate: dict, seconds: int, *, end_frame=False) -> float:
+def video_charge(rate: dict, seconds: int, *, end_frame=False, generate_audio=None) -> float:
     frames = 2 if end_frame else 1
-    return round(rate["price_per_s"] * seconds + rate.get("input_fee", 0) * frames, 8)
+    per_second = rate["price_per_s"]
+    if generate_audio is not None:
+        if type(generate_audio) is not bool or not rate.get("supports_audio"):
+            raise ValueError("Check the generated audio setting for this model.")
+        per_second = rate.get("audio_rates", {}).get("on" if generate_audio else "off", per_second)
+    return round(per_second * seconds + rate.get("input_fee", 0) * frames, 8)
 
 
-def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=False, preview=False) -> dict:
+def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=False, generate_audio=None, preview=False) -> dict:
     """Estimate the most expensive eligible route after a submission rejection."""
     if seconds is None:
         seconds = default_seconds(key)
@@ -591,7 +597,7 @@ def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=Fa
                 if seconds != 5 and "price_per_s" not in model:
                     raise ValueError(f"Only five-second pricing is available for {key}.")
             if "price_per_s" in model:
-                price = video_charge(model, seconds, end_frame=end_frame)
+                price = video_charge(model, seconds, end_frame=end_frame, generate_audio=generate_audio)
         if not math.isfinite(price) or price < 0:
             raise ValueError("Check the model price.")
         prices.append(round(price, 8))

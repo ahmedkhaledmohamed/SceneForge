@@ -129,7 +129,39 @@ take_attempt: ContextVar[tuple[Project, str, ClipArtifact] | None] = ContextVar(
 image_attempt: ContextVar[ImageAttempt | None] = ContextVar("image_attempt", default=None)
 
 
-def _generate_image(backend, prompt, out, settings, refs, attempt, expected_hashes=None):
+def region_mask(source, encoded, settings):
+    """Normalize the reviewed mask before forwarding it. Never send PNG metadata."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    try:
+        if not isinstance(encoded, str) or len(encoded) > 2_000_000:
+            raise ValueError
+        with Image.open(source, formats=["PNG", "JPEG", "WEBP"]) as image:
+            size = image.size
+            if (min(size) < 256 or image.width * image.height > 16_777_216
+                    or abs(image.width * settings.height / (image.height * settings.width) - 1) > 0.02
+                    or image.getexif().get(274, 1) != 1):
+                raise ValueError
+        raw = base64.b64decode(encoded, validate=True)
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as mask:
+            if mask.size != size or mask.is_animated:
+                raise ValueError
+            if mask.convert("RGBA").getchannel("A").getextrema() != (255, 255):
+                raise ValueError
+            binary = mask.convert("L").point(lambda v: 255 if v >= 128 else 0)
+            if binary.getextrema() != (0, 255):
+                raise ValueError
+            result = io.BytesIO()
+            binary.save(result, format="PNG")
+            return result.getvalue()
+    except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("Paint part of a still matching the project format. Leave some of the original unpainted.") from exc
+
+
+def _generate_image(backend, prompt, out, settings, refs, attempt, expected_hashes=None, mask=None):
     # Hash exactly the bytes supplied to the backend, even if a shared file
     # changes during submission. Separate slots can have the same filename.
     with TemporaryDirectory() as tmp:
@@ -143,12 +175,18 @@ def _generate_image(backend, prompt, out, settings, refs, attempt, expected_hash
         if expected_hashes is not None and hashes != expected_hashes:
             raise ValueError("Original references have changed. Generate a new option instead.")
         attempt.snapshot["meta"]["reference_hashes"] = hashes
+        extra = {}
+        if attempt.snapshot["meta"].get("mask_hash"):
+            data = region_mask(inputs[0], mask, settings)
+            if hashlib.sha256(data).hexdigest() != attempt.snapshot["meta"]["mask_hash"]:
+                raise ValueError("The selected region changed. Review again.")
+            extra["mask"] = data
         token = image_attempt.set(attempt)
         try:
             check_generation()
             return backend.generate_image(
                 prompt, out, width=settings.width, height=settings.height,
-                reference_images=inputs or None,
+                reference_images=inputs or None, **extra,
             )
         finally:
             image_attempt.reset(token)
@@ -159,7 +197,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                upgrade_from: ImageArtifact | None = None,
                reviewed_hashes: list[str] | None = None,
                generated_hashes: dict[str, str] | None = None,
-               refinement: dict | None = None,
+               refinement: dict | None = None, mask: str | None = None,
                queue_item: str | None = None,
                on_image: Callable[[int], None] | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
@@ -195,7 +233,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             refs = refs[:len(expected_hashes)]
             skipped = upgrade_from.meta.get("skipped_references", [])
         else:
-            prompt = compose_prompt(project, sc, profile=profile, enhanced_description=enhanced or None)
+            prompt = compose_prompt(project, sc, profile=profile, enhanced_description=enhanced or None,
+                                    reference_limit=cap)
             context = resolve(profile, project, sc)
         if refs and cap == 0:
             log(f"note: {model_key} does not accept reference images — "
@@ -228,6 +267,9 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             })
             if refinement:
                 attempt.snapshot["meta"].update(refined_from=refinement["file"], draft=refinement["instruction"])
+                if refinement.get("mask_hash"):
+                    attempt.snapshot["meta"]["mask_hash"] = refinement["mask_hash"]
+                    attempt.snapshot["inpainted_from"] = refinement["file"]
             elif not upgrade_from:
                 attempt.snapshot["meta"]["character_id"] = sc.character_id
                 if sc.character_id:
@@ -239,7 +281,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 attempt.snapshot["meta"]["character_name"] = upgrade_from.meta.get("character_name")
             if queue_item:
                 attempt.snapshot["meta"]["queue_item"] = queue_item
-            result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
+            result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes, mask)
             if result is None:
                 continue
             if attempt.id:

@@ -16,7 +16,7 @@ def _prompt_color(prompt: str) -> str:
 
 class FakeImageBackend(ImageBackend):
     def generate_image(self, prompt, out_path, *, width, height,
-                       reference_images=None, seed=None):
+                       reference_images=None, seed=None, mask=None):
         refs = [p.name for p in (reference_images or [])]
         out_path.parent.mkdir(parents=True, exist_ok=True)
         run_ffmpeg([
@@ -26,6 +26,14 @@ class FakeImageBackend(ImageBackend):
             "-frames:v", "1",
             str(out_path),
         ])
+        if mask is not None:
+            import io
+
+            from PIL import Image
+
+            with Image.open(reference_images[0]) as original, Image.open(io.BytesIO(mask)) as region:
+                fill = Image.new("RGB", original.size, _prompt_color(prompt + "".join(refs)))
+                Image.composite(fill, original.convert("RGB"), region).save(out_path, format="PNG")
         return ImageResult(
             path=out_path, prompt=prompt, model=self.model["key"],
             meta={"reference_images": refs} if refs else {},

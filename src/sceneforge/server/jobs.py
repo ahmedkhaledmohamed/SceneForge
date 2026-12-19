@@ -5,9 +5,10 @@ import json
 import os
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import TextIO
 from uuid import uuid4
 
 from .. import config
@@ -131,8 +132,9 @@ class Job:
         check_generation()
         attempt = uuid4().hex
         end_frame = kwargs.get("end_image") is not None
+        audio = kwargs.get("generate_audio")
         project.check_budget(config.media_quote(backend.model["key"], "video", clip.seconds,
-                                                 end_frame=end_frame)["unit_usd"])
+                                                 end_frame=end_frame, generate_audio=audio)["unit_usd"])
         project.retain_cost(clip)
         cost_at = now_iso()
         model = backend.model
@@ -143,7 +145,7 @@ class Job:
 
         def estimated_cost():
             if "price_per_s" in model and clip.seconds:
-                return config.video_charge(model, clip.seconds, end_frame=end_frame)
+                return config.video_charge(model, clip.seconds, end_frame=end_frame, generate_audio=audio)
             return model.get("price", 0)
 
         def capture(provider, job_id, submitted_model):
@@ -212,8 +214,17 @@ class Job:
     def as_dict(self, project=None) -> dict:
         submissions = self.submissions.copy()
         if project is not None and self.status in ("failed", "interrupted", "stopped", "done"):
+            # The worker outcome stays in history. Match a later restore to this
+            # exact request, even if other takes use the same frame or model.
+            groups = [project.clips]
+            for scene in project.scenes:
+                groups.extend((scene.images, scene.clips))
+            restored = {asset.meta["recovered_attempt"] for group in groups for asset in group
+                        if asset.file and isinstance(asset.meta.get("recovered_attempt"), str)}
             for index, item in enumerate(submissions):
                 entry = {**item, "restorable": self.destination(project, item) is not None}
+                if item.get("attempt") in restored:
+                    entry["restored"] = True
                 cost = project.submission_cost(item.get("attempt"))
                 if cost:
                     entry.update(recorded_usd=cost.usd, confirmed=cost.confirmed)
@@ -372,16 +383,21 @@ class ImageQueue:
 class JobManager:
     def __init__(self, *, foreground: bool = False):
         self.foreground = foreground
-        self._jobs: dict[Path, Job] = {}
+        self._jobs: dict[Path, tuple[Job, TextIO]] = {}
 
     def get(self, root: Path) -> Job | None:
         path = root / ".job.json"
         if not path.is_file():
             return None
         state = json.loads(path.read_text())
-        local = self._jobs.get(root)
-        if local and local.id == state["id"] and local.status == state["status"]:
-            return local
+        local, worker_lock = self._jobs.get(root, (None, None))
+        if local and local.id == state["id"]:
+            # The final checkpoint is visible before the worker releases its lock.
+            # Return a snapshot so a concurrent finish cannot change this poll.
+            if worker_lock is not None and not worker_lock.closed:
+                return replace(local, status="running")
+            if local.status == state["status"]:
+                return local
         if state["status"] == "running":
             lock = claim_project(root)
             if lock is not None:
@@ -392,7 +408,7 @@ class JobManager:
                         job.status = "interrupted"
                         job.save()
                     # Logs only exist in memory. Keep them if this worker just finished.
-                    local = self._jobs.get(root)
+                    local, _ = self._jobs.get(root, (None, None))
                     if local and local.id == job.id and local.status == job.status:
                         return local
                     return job
@@ -471,7 +487,7 @@ class JobManager:
                 before_start()
             self._archive_previous(root)
             job.save()
-            self._jobs[root] = job
+            self._jobs[root] = (job, lock)
             if self.foreground:
                 runner()
             else:

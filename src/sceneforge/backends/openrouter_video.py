@@ -10,7 +10,7 @@ import httpx
 from ..config import VIDEO_POLL_INTERVAL_S
 from ..util import ffprobe_duration, image_data_uri
 from .base import submitted, ClipResult, VideoBackend
-from .openrouter_image import begin_media, usage_metadata
+from .openrouter_image import begin_media, media_preferences, usage_metadata
 from .status import normalize_status
 
 VIDEOS = "https://openrouter.ai/api/v1/videos"
@@ -32,6 +32,7 @@ class OpenRouterVideoBackend(VideoBackend):
                       seconds=None, timeout_s=600, end_image=None, generate_audio=None):
         body: dict = {
             "model": self.model["id"],
+            **media_preferences(self.model["id"]),
             "prompt": prompt,
             "resolution": self.model.get("resolutions", ["720p"])[0],
             "aspect_ratio": "9:16" if height > width else "16:9",
@@ -62,7 +63,7 @@ class OpenRouterVideoBackend(VideoBackend):
 
         # A lost POST response can still mean a billable generation.
         request_model = {**self.model, "end_frame": end_image is not None,
-                         "audio_choice": generate_audio is not None,
+                         "audio_choice": generate_audio is not None, "generate_audio": generate_audio,
                          "text_video": image is None and self.model.get("supports_text_video")}
         api_key, settle = begin_media(request_model, body.get("duration"))
         started = time.monotonic()

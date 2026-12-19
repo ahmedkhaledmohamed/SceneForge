@@ -22,6 +22,21 @@ def usage_metadata(response):
     return {}
 
 
+def media_preferences(model_id):
+    if os.getenv("SCENEFORGE_PRIVATE_BETA") != "1":
+        return {}
+    # Training restrictions do not imply zero retention. Keep the reviewed
+    # trial routes on a single provider even when the directory changes.
+    provider = {"data_collection": "deny"}
+    slug = {
+        "bytedance-seed/seedream-5-0-flash": "seed",
+        "x-ai/grok-imagine-video-1.5-lite": "xai",
+    }.get(model_id)
+    if slug:
+        provider.update(order=[slug], only=[slug], allow_fallbacks=False)
+    return {"provider": provider}
+
+
 def begin_media(model, seconds=None):
     from ..pricing import verify_media
 
@@ -49,7 +64,7 @@ def begin_media(model, seconds=None):
 
 
 class OpenRouterImageBackend(ImageBackend):
-    def generate_image(self, prompt, out_path, *, width, height, reference_images=None, seed=None):
+    def generate_image(self, prompt, out_path, *, width, height, reference_images=None, seed=None, mask=None):
         refs = reference_images or []
         if len(refs) > self.max_reference_images:
             raise ValueError("Too many references for the selected image model.")
@@ -57,6 +72,7 @@ class OpenRouterImageBackend(ImageBackend):
             "model": self.model["id"], "prompt": prompt, "response_format": "b64_json",
             "aspect_ratio": "9:16" if height > width else "16:9" if width > height else "1:1",
             **self.model.get("image_options", {}),
+            **media_preferences(self.model["id"]),
         }
         if refs:
             body["input_references"] = [
@@ -64,7 +80,17 @@ class OpenRouterImageBackend(ImageBackend):
             ]
         if self.model.get("planned_price") and len(prompt.encode()) > 16384:
             raise ValueError("Shorten the prompt to fit the token reservation.")
-        key, settle = begin_media(self.model)
+        request_model = self.model
+        if mask is not None:
+            if (not self.model.get("supports_mask") or len(refs) != 1
+                    or self.model["id"] != "black-forest-labs/flux-3-1-image"
+                    or os.getenv("SCENEFORGE_PRIVATE_BETA") == "1"):
+                raise ValueError("Region editing is not available on this route.")
+            provider = "black-forest-labs"
+            body["provider"] = {"order": [provider], "only": [provider], "allow_fallbacks": False,
+                                "options": {provider: {"mask": base64.b64encode(mask).decode("ascii")}}}
+            request_model = {**self.model, "masked_edit": True}
+        key, settle = begin_media(request_model)
         started = time.monotonic()
         headers = {"Authorization": f"Bearer {key}"}
         try:

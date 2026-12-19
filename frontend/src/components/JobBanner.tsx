@@ -108,6 +108,11 @@ function CheckSubmission({ jobId, index, receipt }: {
 function Receipts({ job }: { job: Job }) {
   return job.submissions?.map((receipt, index) => {
     const { provider, job_id, step, clip_id, scene_id, take, shot_name } = receipt;
+    if (receipt.restored && !receipt.shared_hold) {
+      return <div key={index}>
+        {job.submissions?.length !== 1 && "Restored · "}{clip_id || scene_id || step} · {provider}
+      </div>;
+    }
     if (job.status === "done" && receipt.recorded_usd == null) return null;
     if (job_id === null && receipt.recorded_usd == null) return null;
     return (
@@ -117,6 +122,17 @@ function Receipts({ job }: { job: Job }) {
       </div>
     );
   }) ?? null;
+}
+
+function recoveryLabel(job: Job) {
+  if (job.status !== "failed" && job.status !== "interrupted") return;
+  const receipts = job.submissions ?? [];
+  if (receipts.some(item => item.shared_hold && !item.job_id)) return "Submission uncertain · Charge pending";
+  if (receipts.some(item => item.restorable)) return "Check provider status before retrying";
+  const count = receipts.filter(item => item.restored).length;
+  if (!count) return;
+  const label = count === 1 ? "Result restored" : count + " results restored";
+  return hasPendingCharge(job) ? label + " · Charge pending" : label;
 }
 
 function RecoveryHistory() {
@@ -138,7 +154,7 @@ function RecoveryHistory() {
           {history.error && <p role="alert">{history.error.message}</p>}
           {history.data?.items.map(job => (
             <section key={job.id} style={{ marginTop: 12 }}>
-              <strong>{job.name}</strong> · {job.status}
+              <strong>{job.name}</strong> · {recoveryLabel(job) ?? job.status}
               <div className="muted">Archived {new Date(job.archived_at * 1000).toLocaleString()}</div>
               <Receipts job={job} />
             </section>
@@ -207,6 +223,19 @@ function CurrentJob({ job }: { job: Job | null }) {
         {receipts}
       </div>
     );
+  }
+  const recovery = recoveryLabel(job);
+  if (recovery) {
+    return <div className="job-banner" role="status">
+      <strong>{recovery}</strong>
+      {receipts}
+      <details>
+        <summary>Original job · {job.status}</summary>
+        <div>{job.name}</div>
+        {job.current && <div>Last step · {job.current}</div>}
+        {job.log.length > 0 && <pre>{job.log.slice(-4).join("\n")}</pre>}
+      </details>
+    </div>;
   }
   if (job.status === "interrupted") {
     return (

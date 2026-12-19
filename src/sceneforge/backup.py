@@ -163,7 +163,10 @@ def _validate_memory(project):
                     or type(pin["version"]) is not int or pin["version"] < 1):
                 raise ValueError("Invalid pinned memory.")
             seen.add(key)
-            check_entry(pin, "pinned")
+            views = pin.get("all_views", pin["files"])
+            check_entry({**pin, "files": views}, "pinned")
+            if not isinstance(pin["files"], list) or pin["files"] != [f for f in views if f in pin["files"]]:
+                raise ValueError("Invalid selected memory views.")
 
 
 def _validate(project):
@@ -212,8 +215,7 @@ def _validate(project):
             if take.file:
                 _media(take.file)
     for clip in project.clips:
-        clip.job_id = None
-        clip.meta.pop("attempt", None)
+        clip.detach_submission()
         if clip.file:
             _media(clip.file)
     if not math.isfinite(project.spent_usd):

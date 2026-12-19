@@ -725,8 +725,13 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .visual-memory article select { width:auto; max-width:52%; }
 .visual-memory article p button { margin-left:6px; }
 .visual-memory dialog p { margin:10px 0; }
+.memory-usage { margin:12px 0; padding:12px; border:1px solid var(--edge); border-radius:10px; overflow-wrap:anywhere; }
+.memory-usage ul { list-style:none; max-height:22dvh; overflow:auto; padding:0; margin:0; }
+.memory-usage li { padding:6px 0; border-top:1px solid var(--edge); }
+.memory-usage b { color:var(--gold); }
 .visual-memory .memory-views { display:flex; gap:8px; overflow:auto; }
 .visual-memory .memory-views button { flex-direction:column; }
+.visual-memory .memory-views label { flex:none; cursor:pointer; padding-bottom:6px; }
 .visual-memory .memory-views img { width:96px; height:96px; max-width:none; display:block; }
 
 .studio .take-history {max-width:min(92vw,560px);width:100%;max-height:78dvh;color:white;background:var(--panel);padding:18px;border:1px solid var(--edge);border-radius:14px}
@@ -865,9 +870,10 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .storyboard .board-memory img {border-radius:6px}
 .storyboard .board-memory p {font-size:13px;margin:8px 0}
 
-.studio .catalog-entry {grid-template-columns:minmax(0,1fr) 38px;gap:4px}
+.studio .catalog-entry {grid-template-columns:minmax(0,1fr) 44px;gap:4px}
+.studio .catalog-actions .catalog-compare {display:grid;place-items:center;width:44px;height:44px;cursor:pointer;margin:0}
 .catalog-actions {display:grid;justify-items:center;gap:6px}
-.studio .catalog-actions .catalog-star {display:block;text-align:center;padding:0;font-size:20px;height:38px;margin:0}
+.studio .catalog-actions .catalog-star {display:block;text-align:center;padding:0;font-size:20px;height:44px;margin:0}
 .studio .catalog-star[aria-pressed=true] {color:var(--gold)}
 .catalog-listing {padding:12px 0;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
 .catalog-listing small,.compare-models small {display:block;overflow-wrap:anywhere}
@@ -934,3 +940,20 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .studio .motion-compare p { max-height:90px; overflow:auto; white-space:pre-wrap; color:var(--quiet); }
 .studio .under-screen { flex-wrap:wrap; }
 .studio .motion-context .text-mode input { width:auto; accent-color:var(--gold); }
+
+@media (pointer:coarse) {
+ .studio :is(.under-screen,.take-controls,.review-action,.view-actions,.take-history,.take-list) :is(button,a),
+ .studio [aria-label="Image variations"],
+ dialog:is([aria-label="Review generation"],[aria-labelledby="batch-title"],[aria-labelledby="video-title"]) button {
+   min-width:44px;min-height:44px
+ }
+}
+@media (max-width:760px) {
+ .studio .viewer:not(.expanded):has(>img,>video) {
+   aspect-ratio:auto;height:clamp(236px,52dvh,460px);max-height:none
+ }
+ .studio .viewer:not(.expanded)>:is(img,video) {height:calc(100% - 48px)}
+ .studio .viewer:not(.expanded) .view-actions {top:auto;bottom:2px;right:4px}
+ .studio .viewer.comparing:not(.expanded)>:is(img,video) {top:26px;height:calc(100% - 74px)}
+ .studio .viewer.comparing:not(.expanded) .compare-labels span {top:2px}
+}

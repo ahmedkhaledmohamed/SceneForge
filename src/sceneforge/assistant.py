@@ -1,6 +1,7 @@
 """Reviewed, text-only suggestions. The assistant cannot run tools or mutate scenes."""
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -55,7 +56,7 @@ def _messages(profile, project, scene, payload):
             {"role": "user", "content": json.dumps(context, ensure_ascii=False, indent=2)}]
 
 
-def suggest(profile, project, scene, payload, beta):
+def suggest(profile, project, scene, payload, beta, actor):
     model = payload.get("model")
     if model not in MODELS:
         raise ValueError("Choose a supported assistant model.")
@@ -65,13 +66,21 @@ def suggest(profile, project, scene, payload, beta):
     if beta and not beta_budget.limit():
         raise ValueError("The beta assistant requires a verified shared budget.")
     key = None if beta else config.openrouter_api_key(profile)
-    project.check_budget(amount)
-    state = [profile.root.name, profile.provider_revision, project.root.name, scene.id, scene.active_shot,
+    balances = project.check_budget(amount)
+    now = int(time.time())
+    stamp = str(now)
+    if "confirmation" in payload:
+        stamp = str(payload["confirmation"]).partition(".")[0]
+        if not stamp.isascii() or not stamp.isdigit() or len(stamp) > 12 or not 0 <= now - int(stamp) < pricing.TTL:
+            raise ValueError("The review expired. Check the current text price.")
+    if not 0 <= now - rates["priced_at"] < pricing.TTL:
+        raise ValueError("Refresh the text price before continuing.")
+    state = [actor, stamp, profile.root.name, profile.provider_revision, project.root.name, scene.id, scene.active_shot,
              messages, model, amount, rates["input"], rates["output"], project.spent_usd, len(project.prior_costs)]
-    confirmation = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    confirmation = stamp + "." + hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
     if "confirmation" not in payload:
         return {"confirmation": confirmation, "reservation": amount, "context": messages[1]["content"],
-                "priced_at": rates["priced_at"]}
+                "priced_at": rates["priced_at"], **balances}
     if payload["confirmation"] != confirmation:
         raise ValueError("The draft, context or budget changed. Review again.")
 

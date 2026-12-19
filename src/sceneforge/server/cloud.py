@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import psycopg
@@ -81,7 +81,8 @@ class Workspace:
         stat = path.stat()
         return None if path.is_dir() else (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
 
-    def save(self, db, obsolete, uploaded):
+    def save(self, db, stage_upload):
+        obsolete = []
         # SQLite uses WAL. Never publish its main file without committed frames.
         if self.app.state.auth_db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
             raise RuntimeError("Busy account database.")
@@ -108,9 +109,9 @@ class Workspace:
             if signature:
                 if path.suffix.lower() in MEDIA or (signature[2] > 1024**2 and name != "sceneforge_auth.db"):
                     blob = "media/" + uuid.uuid4().hex
+                    stage_upload(blob)
                     with path.open("rb") as stream:
                         put_blob(blob, stream, access="private", content_length=signature[2])
-                    uploaded.append(blob)
                 else:
                     data = path.read_bytes()
             db.execute(
@@ -124,16 +125,25 @@ class Workspace:
                 obsolete.append(blob)
             db.execute("DELETE FROM sf_files WHERE path=%s", (name,))
             del self.files[name]
+        if obsolete:
+            db.execute("INSERT INTO sf_blob_cleanup (blob) SELECT unnest(%s::text[]) ON CONFLICT DO NOTHING",
+                       (obsolete,))
         return changed or bool(previous)
 
-    def append_chunk(self, key, index, chunk, final, body):
+    def append_chunk(self, key, index, chunk, final, body, retry=False):
         db = self.db
-        db.execute("DELETE FROM sf_chunks WHERE created < now() - interval '1 hour'")
         count, size = db.execute(
             "SELECT count(*) FILTER (WHERE id=%s), coalesce(sum(length(data)),0) FROM sf_chunks",
             (key,),
         ).fetchone()
-        if count != index or not 0 <= index < 68 or len(chunk) > 3 * 1024**2:
+        if not 0 <= index < 68 or len(chunk) > 3 * 1024**2:
+            raise ValueError("Invalid upload part.")
+        # Only acknowledge a lost response for the last staged part of this session and path.
+        if retry and not final and count == index + 1 and db.execute(
+            "SELECT 1 FROM sf_chunks WHERE id=%s AND part=%s AND data=%s", (key, index, chunk)
+        ).fetchone():
+            return
+        if count != index:
             raise ValueError("Invalid upload part.")
         if size + len(chunk) > MAX_BYTES:
             raise CapacityError
@@ -166,7 +176,10 @@ class Workspace:
         chunk = await request.body()
         with tempfile.TemporaryFile() as body:
             try:
-                await run_in_threadpool(self.append_chunk, key, int(index), chunk, last == "1", body)
+                await run_in_threadpool(
+                    self.append_chunk, key, int(index), chunk, last == "1", body,
+                    request.headers.get("x-studio-retry") == "1",
+                )
             except ValueError:
                 return await JSONResponse({}, status_code=409)(scope, receive, send)
             if last != "1":
@@ -187,10 +200,8 @@ class Workspace:
 
     @contextmanager
     def transaction(self):
-        obsolete = []
-        uploaded = []
         try:
-            with psycopg.connect(self.dsn, connect_timeout=8) as db:
+            with psycopg.connect(self.dsn, connect_timeout=8) as db, ExitStack() as uploads:
                 # Includes CLI invitation changes. A failed commit invalidates the cache.
                 # Hold the unpooled session lock across durable job checkpoints.
                 # Disconnect releases it even if the process dies during polling.
@@ -206,11 +217,29 @@ class Workspace:
                                 provider_job text NOT NULL)""")
                     db.execute("CREATE TABLE IF NOT EXISTS sf_version (id boolean PRIMARY KEY, version bigint)")
                     db.execute("INSERT INTO sf_version VALUES (true,0) ON CONFLICT DO NOTHING")
+                    db.execute("""CREATE TABLE IF NOT EXISTS sf_blob_cleanup
+                                (blob text PRIMARY KEY, due timestamptz NOT NULL DEFAULT now())""")
+                    db.commit()
+                db.execute("DELETE FROM sf_chunks WHERE created < now() - interval '1 hour'")
                 version = db.execute("SELECT version FROM sf_version WHERE id").fetchone()[0]
                 if version != self.version:
                     self.restore(db)
                 self.db = db
                 failed = False
+
+                staging = None
+
+                def stage_upload(blob):
+                    # Record the unique path before uploading, even if this worker
+                    # dies before the file index commits. Cleanup takes the same
+                    # session lock as the writer before selecting unreferenced paths.
+                    nonlocal staging
+                    if staging is None:
+                        staging = uploads.enter_context(psycopg.connect(
+                            self.dsn, connect_timeout=8, autocommit=True))
+                    # A timed-out upload can still finish at the storage service.
+                    staging.execute("INSERT INTO sf_blob_cleanup VALUES (%s, now() + interval '1 hour')", (blob,))
+                    db.execute("DELETE FROM sf_blob_cleanup WHERE blob=%s", (blob,))
 
                 def checkpoint(root=None, accepted=None):
                     nonlocal version, failed
@@ -226,11 +255,9 @@ class Workspace:
                             raise ValueError("Invalid submission scope.")
                         db.execute("INSERT INTO sf_accepted_media VALUES (%s,%s,%s,%s)",
                                    (accepted["attempt"], profile, project, accepted["job_id"]))
-                    if self.save(db, obsolete, uploaded):
+                    if self.save(db, stage_upload):
                         db.execute("UPDATE sf_version SET version=version+1 WHERE id")
                         version += 1
-                    # A connection loss during COMMIT is ambiguous. Keep referenced objects.
-                    uploaded.clear()
                     db.commit()
                     failed = False
 
@@ -240,21 +267,31 @@ class Workspace:
                     checkpoint()
                 finally:
                     self.checkpoint = None
+                self.cleanup(db)
             self.version = version
             self.initialized = True
         except BaseException:
             self.close()
-            self.cleanup(uploaded)
             raise
-        self.cleanup(obsolete)
 
     @staticmethod
-    def cleanup(obsolete):
-        if obsolete:
-            try:
-                delete_blob(obsolete)
-            except Exception:  # noqa: BLE001 - cleanup must not mask a successful commit
-                log.warning("Superseded private media could not be removed.")
+    def cleanup(db):
+        try:
+            # New uploads never reuse a path. Release the workspace lock before
+            # waiting for storage, and leave failed batches for the next request.
+            if not db.execute("SELECT pg_try_advisory_lock(713251)").fetchone()[0]:
+                return
+            paths = [row[0] for row in db.execute(
+                """SELECT blob FROM sf_blob_cleanup c
+                   WHERE due <= now() AND NOT EXISTS (SELECT 1 FROM sf_files f WHERE f.blob=c.blob)
+                   ORDER BY due, blob LIMIT 1000""")]
+            if paths:
+                db.execute("SELECT pg_advisory_unlock(713249)")
+                db.commit()
+                delete_blob(paths)
+                db.execute("DELETE FROM sf_blob_cleanup WHERE blob=ANY(%s)", (paths,))
+        except Exception:  # noqa: BLE001 - cleanup must not mask a successful commit
+            log.warning("Private media cleanup deferred.")
 
 
 class CloudStudio:
