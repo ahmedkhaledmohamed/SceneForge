@@ -124,7 +124,9 @@ class Job:
         """Persist the attempt before submission so a restart can identify its clip."""
         check_generation()
         attempt = uuid4().hex
-        project.check_budget(config.media_quote(backend.model["key"], "video", clip.seconds)["unit_usd"])
+        end_frame = kwargs.get("end_image") is not None
+        project.check_budget(config.media_quote(backend.model["key"], "video", clip.seconds,
+                                                 end_frame=end_frame)["unit_usd"])
         project.retain_cost(clip)
         cost_at = now_iso()
         model = backend.model
@@ -135,7 +137,7 @@ class Job:
 
         def estimated_cost():
             if "price_per_s" in model and clip.seconds:
-                return round(model["price_per_s"] * clip.seconds + model.get("input_fee", 0), 8)
+                return config.video_charge(model, clip.seconds, end_frame=end_frame)
             return model.get("price", 0)
 
         def capture(provider, job_id, submitted_model):

@@ -365,6 +365,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         for clip in doc["clips"]:
             sources = clip["source_images"]
             source_scene = source_scenes.get(sources[0]) if sources else None
+            if not sources and clip["context"].get("scene_id"):
+                source_scene = next((s for s in project.scenes if s.id == clip["context"]["scene_id"]), None)
             if source_scene:
                 clip["direction_changes"] = direction_changes(source_scene, clip["context"])
         job = jobs.get(project.root)
@@ -3404,6 +3406,27 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     def motion_context(profile, project, source, choice):
         if not isinstance(choice, dict):
             raise _err(400, "invalid", "Choose the direction for this clip.")
+        if source is None:
+            scene = find_or_404(project.find_scene, choice.get("scene_id"))
+            shot = choice.get("shot_id")
+            if shot and not any(s.id == shot for s in scene.shots):
+                raise _err(409, "changed", "Choose a shot from this scene.")
+            snapshot = resolve(profile, project, replace(scene, active_shot=shot))
+            snapshot["scene_id"] = scene.id
+            basis = choice.get("basis")
+            if basis == "current":
+                if choice.get("layers") != snapshot["layers"]:
+                    raise _err(409, "changed", "Direction changed. Review it again.")
+            elif basis == "clip":
+                parent = find_or_404(project.find_clip, choice.get("parent_clip"))
+                if (parent.status != "completed" or parent.source_images or parent.context.get("scene_id") != scene.id
+                        or parent.context.get("shot_id") != shot or parent.context.get("layers") != choice.get("layers")):
+                    raise _err(409, "changed", "Choose a completed text clip from this shot.")
+                snapshot = {**parent.context, "parent_clip": parent.id}
+                snapshot.pop("controls", None)
+            else:
+                raise _err(400, "invalid", "Choose saved clip or current direction for text generation.")
+            return {**snapshot, "basis": basis}
         match = next(((sc, image) for sc in project.scenes for image in sc.images
                       if image.file == source), None)
         if not match:
@@ -3411,6 +3434,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         scene, image = match
         saved = image.meta.get("context") or {}
         snapshot = {key: saved[key] for key in ("shot_id", "shot_name") if key in saved}
+        if image.meta.get("continued_from"):
+            snapshot["continued_from"] = image.meta["continued_from"]
         basis = choice.get("basis")
         if basis == "frame":
             layers = saved.get("layers", {})
@@ -3438,12 +3463,64 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(409, "changed", "Direction changed. Review the latest inputs.")
         return {**snapshot, "layers": layers, "basis": basis}
 
+    def clip_controls(payload, sources):
+        controls = {}
+        for field in ("subject", "camera"):
+            value = payload.get(field, "")
+            if not isinstance(value, str) or len(value) > 1000:
+                raise _err(400, "invalid", "Use up to 1,000 characters per motion control.")
+            if value.strip():
+                controls[field] = value.strip()
+        if "generate_audio" in payload:
+            if type(payload["generate_audio"]) is not bool:
+                raise _err(400, "invalid", "Choose whether to generate audio.")
+            controls["generate_audio"] = payload["generate_audio"]
+        if payload.get("end_frame") is True:
+            if len(sources) != 2:
+                raise _err(400, "invalid", "Choose a starting frame and an ending frame.")
+            controls["end_frame"] = True
+        elif len(sources) > 1:
+            raise _err(400, "invalid", "Choose one source frame or enable an ending frame.")
+        return controls
+
+    def motion_prompt(clip):
+        controls = clip.context.get("controls", {})
+        lines = [f"{key.title()}: {controls[key]}" for key in ("subject", "camera") if controls.get(key)]
+        if clip.prompt:
+            lines.append(clip.prompt)
+        return with_direction(clip.context, "\n".join(lines) or "gentle motion")
+
+    def check_frame_pair(project, sources):
+        from PIL import Image
+
+        sizes = []
+        for source in sources:
+            if not any(img.file == source for scene in project.scenes for img in scene.images):
+                raise _err(409, "changed", "Select both frames from this project.")
+            try:
+                with Image.open(project.root / source, formats=["PNG", "JPEG", "WEBP"]) as image:
+                    sizes.append(image.size)
+                    if getattr(image, "is_animated", False):
+                        raise ValueError
+                    image.verify()
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+                raise _err(400, "invalid", "Use two readable still images in PNG, JPEG or WebP format.") from exc
+        if sizes[0] != sizes[1]:
+            raise _err(400, "invalid", "Choose two frames with matching dimensions.")
+        width, height = sizes[0]
+        settings = project.settings
+        if abs(width * settings.height / (height * settings.width) - 1) > 0.02:
+            raise _err(400, "invalid", "Choose frames matching the project aspect ratio.")
+
     @router.post("/profiles/{prof}/projects/{slug}/clips", status_code=201, dependencies=project_write)
     def create_clip(prof: str, slug: str, payload: dict):
         from ..project import Clip
         project = load_project(prof, slug)
         sources = payload.get("source_images", [])
-        if not isinstance(sources, list) or not sources or not all(isinstance(f, str) for f in sources):
+        text_video = payload.get("text_video") is True
+        if text_video and (sources or not isinstance(payload.get("motion_context"), dict)):
+            raise _err(400, "invalid", "Choose a scene and omit images for text-to-video.")
+        if not isinstance(sources, list) or (not sources and not text_video) or not all(isinstance(f, str) for f in sources):
             raise _err(400, "invalid", "At least one source image is required")
         clip = project.add_clip(
             source_images=sources,
@@ -3451,9 +3528,21 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             model=payload.get("model") or project.settings.video_model,
         )
         if "motion_context" in payload:
-            if len(sources) != 1:
-                raise _err(400, "invalid", "Choose one source frame.")
-            clip.context = motion_context(load_profile(prof), project, sources[0], payload["motion_context"])
+            controls = clip_controls(payload, sources)
+            context = payload["motion_context"]
+            if text_video:
+                scene = find_or_404(project.find_scene, context.get("scene_id"))
+                if context.get("shot_id") != scene.active_shot:
+                    raise _err(409, "changed", "Choose the active shot.")
+                try:
+                    route = config.resolve_model(clip.model, "video")
+                except (TypeError, ValueError) as exc:
+                    raise _err(400, "invalid", "Choose a video model.") from exc
+                if not route.get("supports_text_video"):
+                    raise _err(400, "invalid", "Choose a verified text-to-video route.")
+            clip.context = motion_context(load_profile(prof), project, sources[0] if sources else None, context)
+            if controls:
+                clip.context["controls"] = controls
             for existing in project.clips[:-1]:
                 if (existing.status == "pending" and not existing.meta and existing.context == clip.context
                         and existing.prompt == clip.prompt and existing.source_images == sources
@@ -3511,6 +3600,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     def video_settings(project, model, source):
         route = config.resolve_model(model, "video")
+        if route.get("aspect_ratios") and project.settings.aspect not in route["aspect_ratios"]:
+            raise _err(400, "invalid", "Choose a supported aspect ratio.")
         role = "none"
         if source:
             if route.get("supports_i2v") is False:
@@ -3529,6 +3620,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     def video_batch_plan(project, payload, pending, cid=None, upgrade=False):
         import hashlib
+        import time
+
+        from ..pricing import TTL
 
         # New clips exist only in this request's in-memory project until the worker starts.
         revision = hashlib.sha256(json.dumps(project_state(project), sort_keys=True, default=str).encode()).hexdigest()
@@ -3564,7 +3658,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         for clip, target in zip(clips, targets):
             model = video_route(project, clip.model or project.settings.video_model, clip.shot_type, cost)
             try:
-                quote = config.media_quote(model, "video", clip.seconds)
+                quote = config.media_quote(model, "video", clip.seconds,
+                                           end_frame=clip.context.get("controls", {}).get("end_frame") is True)
             except (ValueError, KeyError, TypeError) as exc:
                 raise _err(400, "invalid", "Check the clip duration and video model.") from exc
             cost = round(cost + quote["unit_usd"], 8)
@@ -3575,16 +3670,42 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 review_video_source(project, source, clip.id, digests)
                 if clip.context.get("basis") == "current" and not upgrade:
                     motion_context(profile, project, source, clip.context)
+            if not source and clip.context.get("scene_id"):
+                route = config.resolve_model(model, "video")
+                if (not route.get("supports_text_video") or quote["models"] != [model]
+                        or route["backend"] != "fake" and not 0 <= time.time() - route.get("priced_at", 0) < TTL):
+                    raise _err(409, "changed", "Choose an available text-to-video model.")
+                if clip.context.get("basis") == "current":
+                    motion_context(profile, project, None, clip.context)
             settings = video_settings(project, quote["models"][0], source)
+            controls = clip.context.get("controls", {})
+            if "end_frame" in controls and controls["end_frame"] is not True:
+                raise _err(400, "invalid", "Review the ending frame choice.")
+            if controls.get("end_frame") or "generate_audio" in controls:
+                route = config.resolve_model(model, "video")
+                if (route["backend"] != "openrouter" or quote["models"] != [model]
+                        or not 0 <= time.time() - route.get("priced_at", 0) < TTL):
+                    raise _err(409, "changed", "Refresh the video catalog to verify these controls and their price.")
+                if "generate_audio" in controls:
+                    if not route.get("supports_audio") or type(controls["generate_audio"]) is not bool:
+                        raise _err(400, "invalid", "This route cannot set audio. Use the model default.")
+                    settings["generate_audio"] = controls["generate_audio"]
+                if controls.get("end_frame"):
+                    if not route.get("supports_last_frame") or len(clip.source_images) != 2 or settings["frame_role"] != "start":
+                        raise _err(400, "invalid", "Choose a model with verified ending frame pricing or remove the end frame.")
+                    end = clip.source_images[1]
+                    review_video_source(project, end, clip.id + " ending frame", digests)
+                    check_frame_pair(project, clip.source_images)
+                    settings["end_frame"] = end
             rows.append({
                 "clip_id": clip.id, "scene_id": target.get("scene_id"),
                 "shot_id": target.get("shot_id") or clip.context.get("shot_id"),
                 "shot": clip.context.get("shot_name"), "source": source,
-                "extra_sources": len(clip.source_images) > 1, "settings": settings,
+                "extra_sources": len(clip.source_images) > 1 and "end_frame" not in settings, "settings": settings,
                 "basis": clip.context.get("basis"), "layers": clip.context.get("layers", {}),
                 "previous_attempt": bool(clip.meta.get("previous_attempt")),
                 "original": clip.upgraded_from or clip.meta.get("refined_from"),
-                "prompt": with_direction(clip.context, clip.prompt or "gentle motion"),
+                "prompt": motion_prompt(clip),
                 "seconds": clip.seconds, **quote,
             })
         if rows:
@@ -3625,7 +3746,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             out.parent.mkdir(parents=True, exist_ok=True)
             log(f"{clip.id}: generating ({clip.model})...")
             try:
-                quote = config.media_quote(clip.model, "video", clip.seconds)
+                quote = config.media_quote(clip.model, "video", clip.seconds,
+                                           end_frame=bool(row["settings"].get("end_frame")))
                 if any(quote[key] != row[key] for key in ("unit_usd", "models")):
                     raise ValueError("Video price or route changed. Review the batch again.")
                 backend = get_video_backend(clip.model, log)
@@ -3637,11 +3759,26 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                         shutil.copyfile(project.root / source, image)
                         if ops.reference_digest(image) != digests[source]:
                             raise ValueError("Starting image changed. Review the clip again.")
+                    extra = {}
+                    end = row["settings"].get("end_frame")
+                    if end:
+                        if not backend.model.get("supports_last_frame"):
+                            raise ValueError("Ending frame support changed. Review this clip again.")
+                        copied = Path(tmp) / "end" / Path(end).name
+                        copied.parent.mkdir()
+                        shutil.copyfile(project.root / end, copied)
+                        if ops.reference_digest(copied) != digests[end]:
+                            raise ValueError("Ending image changed. Review the clip again.")
+                        extra["end_image"] = copied
+                    if "generate_audio" in row["settings"]:
+                        extra["generate_audio"] = row["settings"]["generate_audio"]
                     recorded = {**row["settings"], "prompt": row["prompt"], "seconds": clip.seconds,
                                 "model": clip.model, "frame": source, "digest": digests.get(source)}
+                    if end:
+                        recorded["end_digest"] = digests[end]
                     clip.meta["video_input"] = recorded
                     result = bg_job.generate_clip(
-                        project, clip, backend, row["prompt"], out, image=image,
+                        project, clip, backend, row["prompt"], out, image=image, **extra,
                         seconds=clip.seconds, width=project.settings.width, height=project.settings.height,
                         timeout_s=backend.model.get("timeout_s", config.VIDEO_TIMEOUT_S),
                     )
@@ -3782,6 +3919,52 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         draft = clip_draft(project, clip)
         project.save()
         return asdict(draft)
+
+    @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/last-frame", dependencies=project_write)
+    def last_frame(prof: str, slug: str, cid: str, payload: dict):
+        import subprocess
+        from uuid import uuid4
+
+        from ..project import ImageArtifact
+
+        project = load_project(prof, slug)
+        clip = find_or_404(project.find_clip, cid)
+        scene = find_or_404(project.find_scene, payload.get("scene"))
+        if (clip.status != "completed" or clip.file != payload.get("file") or clip.created_at != payload.get("created_at")
+                or scene.active_shot != payload.get("shot")
+                or (clip.source_images and not any(scene.images[i].file == clip.source_images[0] for i in scene.active_indices()))
+                or (not clip.source_images and (clip.context.get("scene_id") != scene.id
+                                                or clip.context.get("shot_id") != scene.active_shot))):
+            raise _err(409, "changed", "Reopen the completed clip in its original shot.")
+        source = project.root / clip.file
+        if (source.resolve() != source or not source.is_relative_to(project.root)
+                or source.suffix.lower() != ".mp4" or not source.is_file()):
+            raise _err(409, "changed", "The clip is unavailable.")
+        parent = {"id": cid, "file": clip.file, "created_at": clip.created_at, "digest": ops.reference_digest(source)}
+        for image in scene.images:
+            if image.meta.get("continued_from") == parent and (project.root / image.file).is_file():
+                return {"file": image.file}
+        folder = project.images_dir(scene)
+        if folder.resolve() != folder:
+            raise _err(400, "invalid", "Invalid frame folder.")
+        folder.mkdir(parents=True, exist_ok=True)
+        dest = folder / f"last-{uuid4().hex}.png"
+        try:
+            # Replacing the same output through EOF keeps the last decoded frame, even at variable frame rates.
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-sseof", "-2", "-i", str(source),
+                            "-map", "0:V:0", "-an", "-fps_mode", "passthrough", "-update", "1", str(dest)],
+                           timeout=30, capture_output=True, check=True)
+            if not dest.is_file():
+                raise ValueError
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            dest.unlink(missing_ok=True)
+            raise _err(400, "invalid", "Could not extract the last frame. Choose a playable clip.") from exc
+        context = {key: clip.context[key] for key in ("layers", "shot_id", "shot_name") if key in clip.context}
+        path = str(dest.relative_to(project.root))
+        scene.images.append(ImageArtifact(file=path, prompt="", model="last-frame",
+                                          meta={"context": context, "continued_from": parent}))
+        project.save()
+        return {"file": path}
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/keep", dependencies=project_write)
     def keep_clip_v2(prof: str, slug: str, cid: str, payload: dict):

@@ -44,6 +44,8 @@ type Props = {
   reviewVideo: (id: string) => void;
   openDirection: (id: string) => void;
 };
+type MotionControls = { subject?: string; camera?: string; end?: string; audio?: boolean };
+const cameraMoves = ["Locked camera", "Slow push in", "Pull back", "Pan left", "Pan right", "Orbit subject"];
 type MotionDraft = { basis: "frame" | "current" | "custom" | "clip"; custom?: string };
 type Draft = { text: string; base: string };
 
@@ -115,9 +117,12 @@ export default function ShotWorkspace(props: Props) {
   const model = choices[mode];
   const info = models.data?.[model];
   const seconds = video ? length ?? info?.default_seconds ?? 5 : 5;
-  const price = info?.estimates[seconds];
+  const basePrice = info?.estimates[seconds];
   const [assistant, openAssistant] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [textModes, setTextModes] = useState<Record<string, boolean>>({});
+  const [controls, setControls] = useState<Record<string, MotionControls>>({});
+  const player = useRef<HTMLDivElement>(null);
   const [motion, setMotion] = useState<Record<string, MotionDraft>>({});
   const [missingFrame, setMissingFrame] = useState("");
   const [picked, pick] = useState("");
@@ -146,7 +151,9 @@ export default function ShotWorkspace(props: Props) {
   const clips = [
     ...p.clips.filter(
       (c) =>
-        c.status === "completed" && !c.meta.take_source && stills.some((i) => c.source_images.includes(i.file)),
+        c.status === "completed" && !c.meta.take_source && (c.source_images.length
+          ? stills.some((i) => c.source_images[0] === i.file)
+          : c.context?.scene_id === sc?.id && (c.context?.shot_id ?? null) === shotId),
     ),
     ...(sc?.clips ?? []).flatMap((take, index) =>
       take.status === "completed" &&
@@ -169,7 +176,7 @@ export default function ShotWorkspace(props: Props) {
   const view = takes.find((t) => t.file === picked) ?? selected ?? stills.at(-1) ?? clips.at(-1);
   const playing = view && "source_images" in view ? view : undefined;
   const frame = playing
-    ? stills.find((i) => playing.source_images.includes(i.file))
+    ? stills.find((i) => playing.source_images[0] === i.file)
     : view && "index" in view
       ? view
       : undefined;
@@ -199,14 +206,34 @@ export default function ShotWorkspace(props: Props) {
   const draftKey = (kind: string) => JSON.stringify([sc?.id, shotId, kind, kind === "video" && frame?.file,
     kind === "video" && priorClip?.id]);
   const key = draftKey(mode);
+  const savedControls = priorClip?.context?.controls;
+  const originalMotion: MotionControls = { subject: savedControls?.subject, camera: savedControls?.camera,
+    end: savedControls?.end_frame ? priorClip?.source_images[1] : undefined, audio: savedControls?.generate_audio };
+  const movement = controls[key] ?? originalMotion;
+  function adjust(patch: MotionControls) {
+    setControls(all => ({...all, [key]: {...movement, ...patch}}));
+  }
+  const endFee = video && movement.end ? info?.input_fee ?? 0 : 0;
+  const price = basePrice == null ? undefined : basePrice + endFee;
+  const endChoices = scenes.flatMap((scene, i) => scene.images.map((image, j) => ({
+    file: image.file, name: "Scene " + (i+1) + " · Image " + (j+1),
+  })));
+  const missingEnd = movement.end && !endChoices.some(item => item.file === movement.end);
+  const incompatibleAspect = !!info?.aspect_ratios?.length && !info.aspect_ratios.includes(settings.aspect);
+  const unsupportedMotion = incompatibleAspect || (movement.end && (!info?.supports_last_frame || missingEnd)) ||
+    (movement.audio != null && !info?.supports_audio);
+  const textOnly = video && (textModes[key] ?? !frame);
   const frameLayers = frame?.meta.context?.layers;
   const clipLayers = priorClip?.context?.layers;
-  const choice = motion[key] ?? { basis: clipLayers ? "clip" : "frame" };
+  const useSavedText = !!priorClip && !priorClip.source_images.length && !!clipLayers;
+  const choice: MotionDraft = textOnly ? { basis: useSavedText && motion[key]?.basis !== "current" ? "clip" : "current" } :
+    motion[key] ?? { basis: clipLayers ? "clip" : "frame" };
   const changeMotion = (patch: MotionDraft) => setMotion(all => ({ ...all, [key]: patch }));
   const inherited = choice.basis === "current" ? sc?.applied_direction :
     choice.basis === "custom" ? (choice.custom ? { custom: choice.custom } : {}) :
     choice.basis === "clip" ? clipLayers : frameLayers;
   const context = { basis: choice.basis, layers: inherited ?? {},
+    ...(textOnly ? { scene_id: sc?.id, shot_id: shotId } : {}),
     parent_clip: choice.basis === "clip" ? priorClip?.id : undefined };
   const activeLayers = Object.values(context.layers).filter(Boolean).length;
   const frameName = typeof frame?.meta.character_name === "string" ? frame.meta.character_name : characters.find(c => c.id === frame?.meta.character_id)?.name;
@@ -217,6 +244,8 @@ export default function ShotWorkspace(props: Props) {
   const saved = video ? priorClip?.prompt ?? "" : shot?.direction.text ?? sc?.description ?? "";
   const draft = drafts[key];
   const text = draft?.text ?? saved;
+  const motionText = [movement.subject?.trim() && "Subject: " + movement.subject.trim(),
+    movement.camera?.trim() && "Camera: " + movement.camera.trim(), text].filter(Boolean).join("\n") || "gentle motion";
   const dirty = !video && text !== saved;
   const collections = [...new Set(assets.data?.flatMap(a => a.tags))].sort();
   const members = assets.data?.filter(a => a.tags.includes(collection)) ?? [];
@@ -325,9 +354,11 @@ export default function ShotWorkspace(props: Props) {
     if (!video) {
       await save();
       props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true, options: variations, queue: variations > 1 });
-    } else if (frame) {
+    } else if (frame || textOnly) {
       const clip = await api.createClip(prof, slug, {
-        source_images: [frame.file], prompt: text, model, seconds, motion_context: context,
+        text_video: textOnly, source_images: textOnly || !frame ? [] : movement.end ? [frame.file, movement.end] : [frame.file],
+        end_frame: !!movement.end, generate_audio: movement.audio, subject: movement.subject, camera: movement.camera,
+        prompt: text, model, seconds, motion_context: context,
       });
       await refresh();
       props.reviewVideo(clip.id);
@@ -342,6 +373,8 @@ export default function ShotWorkspace(props: Props) {
     if (!playing && typeof view.meta.draft !== "string" &&
         !window.confirm("This older take only has the full prompt. Check for repeated context before generating.")) return;
     setMode(kind);
+    if (playing) setTextModes(all => ({...all, [id]: !playing.source_images.length}));
+    if (playing) setControls(all => ({ ...all, [id]: originalMotion }));
     if (playing) setMotion(all => ({ ...all, [id]: { basis: clipLayers ? "clip" : "frame" } }));
     setDrafts(current => ({ ...current, [id]: { text: original, base: playing ? "" : shot?.direction.text ?? sc.description } }));
     const prior = models.data?.[view.model];
@@ -358,7 +391,7 @@ export default function ShotWorkspace(props: Props) {
     return (
       t &&
       ("source_images" in t ? (
-        <video key={t.file} src={file(t.file)} controls playsInline />
+        <video key={t.file} src={file(t.file)} controls playsInline preload="auto" />
       ) : (
         <img src={file(t.file)} alt={t.prompt || "Selected image"} />
       ))
@@ -375,7 +408,9 @@ export default function ShotWorkspace(props: Props) {
   const unsupported = p.private_beta && info && info.backend !== "fake" &&
     (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && (info.variable === false || info.planned_price != null)));
   const blocked = unsupported || (budgetPending && info?.backend !== "fake") || (!video && !!direction) ||
-    locked || denied || noPrice || over || (video ? !frame || missingFrame === frame.file || (choice.basis === "current" && !sc?.applied_direction) : !shot && !text.trim());
+    locked || denied || noPrice || over || (video ? !!unsupportedMotion ||
+      (textOnly ? !info?.supports_text_video || !!movement.end || ![text, movement.subject, movement.camera].some(v => v?.trim())
+        : !frame || missingFrame === frame.file) || (choice.basis === "current" && !sc?.applied_direction) : !shot && !text.trim());
   return (
     <div
       className="studio"
@@ -528,7 +563,7 @@ export default function ShotWorkspace(props: Props) {
                     Context
                   </button>
                 </div>
-                <div className={"viewer" + (expanded ? " expanded" : "") + (compare && other ? " comparing" : "")}>
+                <div ref={player} className={"viewer" + (expanded ? " expanded" : "") + (compare && other ? " comparing" : "")}>
                   {view ? (
                     <>
                       {compare && other && renderTake(other)}
@@ -581,8 +616,21 @@ export default function ShotWorkspace(props: Props) {
                         : typeof view.meta.aspect === "string" ? " · " + view.meta.aspect : "")}
                   </span>
                   {(view?.prompt || clipInput) && <button onClick={remix}
-                    disabled={pending || (playing ? !frame : shot?.direction.mode === "exclude")}
+                    disabled={pending || (playing ? !frame && !priorClip?.context?.scene_id : shot?.direction.mode === "exclude")}
                     title="Reuse the prompt and available model settings">Remix</button>}
+                  {priorClip && <>
+                    <button disabled={locked} aria-pressed={priorClip.kept}
+                      onClick={() => run(() => api.keepClip(prof, slug, priorClip.id, !priorClip.kept))}>
+                      {priorClip.kept ? "Kept" : "Keep clip"}</button>
+                    <button disabled={locked || (!frame && !priorClip.context?.scene_id)}
+                      title="Extract the last frame to start a separate clip"
+                      onClick={() => run(async () => {
+                        const result = await api.lastFrame(prof, slug, priorClip.id,
+                          {scene:sc.id, shot:shotId, file:priorClip.file, created_at:priorClip.created_at});
+                        pin(""); pick(result.file); setMode("video");
+                        toastOk("Last frame ready. Review a new clip when you’re ready.");
+                      })}>Continue from last frame</button>
+                  </>}
                   {playing ? (
                     <button
                       disabled={locked}
@@ -649,6 +697,22 @@ export default function ShotWorkspace(props: Props) {
                     )
                   )}
                 </div>
+                {compare && other && playing && "source_images" in other && <div className="motion-compare">
+                  <button onClick={() => {
+                    const videos = Array.from(player.current?.querySelectorAll("video") ?? []);
+                    for (const v of videos) { v.pause(); v.currentTime = 0; }
+                    Promise.all(videos.map(v => v.play())).catch(() => {
+                      videos.forEach(v => v.pause());
+                      toastError("Could not play both clips. Check the video files.");
+                    });
+                  }}>Restart both</button>
+                  {[other, playing].map(clip => <div key={clip.file}>
+                    {clip.source_images[0] && <img alt="Parent frame" src={file(clip.source_images[0])} />}
+                    <b>{label(clip.model)} · {clip.duration_s?.toFixed(1)}s</b>
+                    <p>{"id" in clip ? clip.meta.video_input?.prompt || clip.prompt : clip.prompt}</p>
+                    <a download href={file(clip.file)}>Download</a>
+                  </div>)}
+                </div>}
                 <div className="section-line take-controls">
                   <strong>
                     Takes <small>{takes.length}</small>
@@ -725,7 +789,7 @@ export default function ShotWorkspace(props: Props) {
                     >
                       {"source_images" in t ? (
                         <>
-                          <video muted preload="metadata" src={file(t.file)} />
+                          <video muted playsInline preload="metadata" src={file(t.file) + "#t=0.001"} />
                           <Icon name="play" />
                         </>
                       ) : (
@@ -793,8 +857,16 @@ export default function ShotWorkspace(props: Props) {
                     Video
                   </button>
                 </div>
-                {video && frame && <section className="motion-context" aria-label="Video direction">
-                  <div className="motion-source">
+                {video && <section className="motion-context" aria-label="Video direction">
+                  {frame && (info?.supports_text_video || textOnly) && <label className="text-mode">
+                    <input type="checkbox" checked={textOnly} disabled={locked}
+                      onChange={e => setTextModes(all => ({...all, [key]:e.target.checked}))} /> Text to video · omit frame
+                  </label>}
+                  {incompatibleAspect && <span role="alert">Choose a supported project format · {info?.aspect_ratios?.join(" or ")}</span>}
+                  {textOnly && <small>{!info?.supports_text_video ? "Choose a text-to-video model or select an image." :
+                    movement.end ? "Remove the ending frame to use text only." :
+                    "No images will be sent. Describe your scene in the motion prompt."}</small>}
+                  {frame && !textOnly && <div className="motion-source">
                     <img key={frame.file} src={file(frame.file)} alt="Source frame"
                       onLoad={() => setMissingFrame("")} onError={() => setMissingFrame(frame.file)} />
                     <div>
@@ -805,19 +877,40 @@ export default function ShotWorkspace(props: Props) {
                       {info?.supports_i2v === false && <small>This model uses no image input.</small>}
                       {missingFrame === frame.file && <small role="alert">Missing {frame.file}. Select another frame or import a replacement.</small>}
                     </div>
-                  </div>
+                  </div>}
+                  {!textOnly && frame?.meta.continued_from != null && <small>New continuation clip from an extracted last frame.</small>}
+                  {priorClip?.context?.continued_from && <small>Continued from {priorClip.context.continued_from.id}</small>}
+                  {((!textOnly && info?.supports_last_frame) || movement.end) && <label>Ending frame
+                    <select aria-label="Ending frame" disabled={locked} value={movement.end ?? ""}
+                      onChange={e => adjust({end:e.target.value})}>
+                      <option value="">No ending frame</option>
+                      {missingEnd && <option value={movement.end}>Unavailable</option>}
+                      {endChoices.map(item => <option key={item.file} value={item.file}>{item.name}</option>)}
+                    </select>
+                    {!!endFee && <small>Ending frame adds {money(endFee)} to this clip.</small>}
+                    {movement.end && !missingEnd && <img className="end-preview" src={file(movement.end)} alt="Ending frame preview" />}
+                    {movement.end && (!info?.supports_last_frame || missingEnd) &&
+                      <span role="alert">Remove the ending frame or choose an available frame and compatible model.</span>}
+                  </label>}
+                  {(info?.supports_audio || movement.audio != null) && <label>Generated audio
+                    <select aria-label="Generated audio" disabled={locked} value={movement.audio == null ? "" : String(movement.audio)}
+                      onChange={e => adjust({audio:e.target.value === "" ? undefined : e.target.value === "true"})}>
+                      <option value="">Model default</option><option value="true">On</option><option value="false">Off</option>
+                    </select>
+                    {!info?.supports_audio && <span role="alert">Restore the model default or switch back to a compatible model.</span>}
+                  </label>}
                   <label>Visual direction
                     <select aria-label="Visual direction" value={choice.basis} disabled={locked}
                       onChange={e => changeMotion({ basis: e.target.value as MotionDraft["basis"],
                         custom: choice.custom ?? Object.values(context.layers).join("\n") })}>
-                      {clipLayers && <option value="clip">Saved with this clip</option>}
-                      <option value="frame">{frame.meta.imported ? "Saved at import" : frameLayers ? "Saved with the frame" : "Motion only"}</option>
+                      {clipLayers && (!textOnly || useSavedText) && <option value="clip">Saved with this clip</option>}
+                      {frame && !textOnly && <option value="frame">{frame.meta.imported ? "Saved at import" : frameLayers ? "Saved with the frame" : "Motion only"}</option>}
                       <option value="current">Current project and shot</option>
-                      <option value="custom">Override for this clip</option>
+                      {!textOnly && <option value="custom">Override for this clip</option>}
                     </select>
                   </label>
-                  {!!frame.meta.imported && <small>Original image instructions are unknown. Import settings reflect this project.</small>}
-                  {!frameLayers && !frame.meta.imported && <small>This frame has no saved direction.</small>}
+                  {!textOnly && !!frame?.meta.imported && <small>Original image instructions are unknown. Import settings reflect this project.</small>}
+                  {frame && !textOnly && !frameLayers && !frame.meta.imported && <small>This frame has no saved direction.</small>}
                   {choice.basis === "current" && shot?.locked_layers != null && <small>This shot keeps its locked layers.</small>}
                   {choice.basis === "custom" && <textarea aria-label="One-time visual direction" maxLength={16000}
                     placeholder="Leave empty for motion only" value={choice.custom ?? ""} disabled={locked}
@@ -828,13 +921,21 @@ export default function ShotWorkspace(props: Props) {
                       <p><b>Before</b> · {Object.values(originalLayers).join("\n") || "Motion only"}</p>}
                     {Object.entries(context.layers).map(([scope, value]) => value &&
                       <p key={scope}><b>{label(scope)}</b> · {value}</p>)}
-                    <p><b>Proposed prompt</b> · {[...Object.values(context.layers), text || "gentle motion"].filter(Boolean).join("\n")}</p>
-                    {!!references.length && <p>Used to create the image · {references.join(", ")}. These files are not sent separately.</p>}
-                    {!!skipped.length && <p>Skipped when creating the image · {skipped.join(", ")}</p>}
+                    <p><b>Proposed prompt</b> · {[...Object.values(context.layers), motionText].filter(Boolean).join("\n")}</p>
+                    {!textOnly && !!references.length && <p>Used to create the image · {references.join(", ")}. These files are not sent separately.</p>}
+                    {!textOnly && !!skipped.length && <p>Skipped when creating the image · {skipped.join(", ")}</p>}
                     {clipInput && <p><b>Previous clip</b> · {clipInput.model} · {clipInput.seconds}s · {clipInput.aspect} · {clipInput.resolution}
                       {"\n"}{clipInput.prompt}</p>}
                   </details>
                 </section>}
+                {video && <div className="motion-fields">
+                  <label>Subject action<input maxLength={1000} disabled={locked} placeholder="The boat turns toward shore"
+                    value={movement.subject ?? ""} onChange={e => adjust({subject:e.target.value})} /></label>
+                  <label>Camera movement<input maxLength={1000} disabled={locked} placeholder="Describe a camera move"
+                    value={movement.camera ?? ""} onChange={e => adjust({camera:e.target.value})} /></label>
+                  <div>{cameraMoves.map(move => <button key={move} disabled={locked} aria-pressed={movement.camera === move}
+                    onClick={() => adjust({camera: movement.camera === move ? "" : move})}>{move}</button>)}</div>
+                </div>}
                 {assistant === key && sc && <CreativeAssistant key={key} prof={prof} slug={slug}
                   scene={sc.id} shot={shotId} mode={mode} draft={text} close={() => openAssistant("")}
                   apply={suggestion => {
@@ -1013,7 +1114,7 @@ export default function ShotWorkspace(props: Props) {
                     {sc.prompt_preview && <details><summary>Saved image prompt</summary><p>{sc.prompt_preview}</p></details>}
                   </details>
                 )}
-                <div className="inputs" hidden={video && !!frame}>
+                <div className="inputs" hidden={video && (!!frame || textOnly)}>
                   <label>{video ? "Start frame" : "References" + (refCount ? ` · ${refCount}` : "")}</label>
                   <div className="ref-strip">
                     {video ? (
@@ -1167,7 +1268,7 @@ export default function ShotWorkspace(props: Props) {
                   )}
                 </div>
                 <div className="submit-area cost-review">
-                  {video && frame && <small>A clip draft is saved when you open review.</small>}
+                  {video && <small>A clip draft is saved when you open review.</small>}
                   {!!p.unresolved_usd && (
                     <Link to={path + "?tab=scenes"}>{money(p.unresolved_usd)} pending verification</Link>
                   )}
@@ -1179,7 +1280,7 @@ export default function ShotWorkspace(props: Props) {
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
                   {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
                   {info?.planned_price != null && price != null &&
-                    <small>Estimated {money(quantity * plannedPrice(info, seconds, refCount))} · {money(quantity * price)} reserved at submission.
+                    <small>Estimated {money(quantity * (plannedPrice(info, seconds, refCount) + endFee))} · {money(quantity * price)} reserved at submission.
                       Token charges can vary. Unconfirmed amounts stay reserved.</small>}
                   {over && <p role="alert">This request exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
@@ -1207,7 +1308,7 @@ export default function ShotWorkspace(props: Props) {
                   <button className="action" disabled={blocked} onClick={() => run(generate)}>
                     <Icon name="spark" size={19} />
                     {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : quantity === 1 ? "Generate image" : "Generate " + quantity + " images"}
-                    {!noPrice && <b>{price === 0 ? "Free" : "~" + money(quantity * plannedPrice(info, seconds, refCount))}</b>}
+                    {!noPrice && <b>{price === 0 ? "Free" : "~" + money(quantity * (plannedPrice(info, seconds, refCount) + endFee))}</b>}
                   </button>
                   <small>
                     {!video && settings.auto_enhance

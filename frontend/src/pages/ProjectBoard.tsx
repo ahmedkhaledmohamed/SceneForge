@@ -1038,6 +1038,21 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
   });
   const estimate = quote.data;
+  const [previews, setPreviews] = useState<Record<string, "ready" | "error">>({});
+  const frameKey = (path: string) => estimate?.confirmation + ":" + path;
+  const required = estimate?.rows.flatMap(row => row.source && row.settings.frame_role !== "skipped"
+    ? [row.source, ...(row.settings.end_frame ? [row.settings.end_frame] : [])] : []) ?? [];
+  const waiting = required.some(path => previews[frameKey(path)] !== "ready");
+  const missing = required.some(path => previews[frameKey(path)] === "error");
+  function preview(path: string, label: string) {
+    return <div key={frameKey(path) + label}>
+      <small>{label}</small>
+      <img alt={label} src={media(profile, slug, path)}
+        onLoad={() => setPreviews(all => ({...all, [frameKey(path)]: "ready"}))}
+        onError={() => setPreviews(all => ({...all, [frameKey(path)]: "error"}))}
+        style={{display:"block", width:76, height:92, objectFit:"contain", background:"#08090c", borderRadius:6}} />
+    </div>;
+  }
   const start = useMutation({
     mutationFn: () => api.startVideoBatch(profile, slug, batch, { ...batch, confirmation: estimate?.confirmation }),
     onSuccess: data => { toastOk(data.note ?? "Video generation started"); refresh(); onClose(); },
@@ -1056,16 +1071,21 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
         {estimate.rows.some(row => row.models.includes("local-camera")) && <LocalCameraNote />}
         {estimate.rows.map(row => (
           <div key={row.clip_id} style={{ display: "flex", gap: 12, marginBottom: 16, overflowWrap: "anywhere" }}>
-            {row.source && <img alt={`Starting image for ${row.clip_id}`}
-              src={media(profile, slug, row.source)}
-              style={{ width: 76, height: 92, objectFit: "contain", background: "#08090c", borderRadius: 6 }} />}
+            {row.source && <div style={{width:76, flexShrink:0}}>
+              {preview(row.source, row.settings.frame_role === "reference" ? "Reference" :
+                row.settings.frame_role === "skipped" ? "Omitted" : "Start frame")}
+              {row.settings.end_frame && preview(row.settings.end_frame, "Ending frame")}
+            </div>}
             <div style={{ minWidth: 0 }}>
               <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
               <div>{row.seconds}s · {row.models.join(" or ")} · ${row.unit_usd.toFixed(4)}</div>
               <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
-              {row.source && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
+              {!row.source && <p>Text to video · no frame will be sent.</p>}
+              {row.source && !row.settings.end_frame && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
                 row.settings.frame_role === "reference" ? "Sent as a visual reference. The first frame may differ." :
                 "Sent as the starting frame."} No separate image references will be sent.</p>}
+              {row.settings.end_frame && <p>The model receives both frames in this order.</p>}
+              {row.settings.generate_audio != null && <p>Generated audio · {row.settings.generate_audio ? "On" : "Off"}</p>}
               {row.extra_sources && <p>The end image won’t be sent.</p>}
               {row.original && <p>This creates a separate version. {row.original} stays in place.</p>}
               {row.previous_attempt && <p role="alert">The previous request may still finish or incur a charge.
@@ -1079,9 +1099,11 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
         <b>{project.beta_media ? "Budget reservation" : "Estimated video cost"} ${estimate.cost_usd.toFixed(4)}</b>
         {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
+      {missing ? <p role="alert">A frame could not load. Cancel and choose an available image.</p> :
+        waiting && <p role="status">Loading frame previews…</p>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
-        <button disabled={!estimate?.rows.length || !!quote.error || quote.isFetching || start.isPending}
+        <button disabled={waiting || !estimate?.rows.length || !!quote.error || quote.isFetching || start.isPending}
           onClick={() => start.mutate()}>{start.isPending ? "Starting…" : single ? "Generate clip" : "Generate clips"}</button>
         <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
       </div>
