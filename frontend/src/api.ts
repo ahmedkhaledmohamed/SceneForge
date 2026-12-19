@@ -5,6 +5,12 @@ type ProjectTemplate = {
   aspect: string | null; concept: string;
 };
 
+export interface LibraryItem {
+  id: string; project: string; project_name: string; title: string; file: string; source: string; shot: string;
+  kind: "image" | "clip" | "reference"; model: string; scene: string; character: string; style: string;
+  favorite: boolean; created: string; prompt: string; status: string; available: boolean;
+}
+
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
 let _authToken: string | null = localStorage.getItem("sf_token");
@@ -440,6 +446,9 @@ export const api = {
     request<{ dir: string; files: string[] }>(`${p(prof, slug)}/export`, {
       method: "POST",
     }),
+  library: (prof: string) => request<LibraryItem[]>(`/profiles/${prof}/library`),
+  originals: (prof: string, ids: string[]) =>
+    downloadFile(`/profiles/${prof}/library/originals.zip`, "POST", "originals.zip", { ids }),
   history: (prof: string, slug: string, params = "") =>
     request<HistoryRow[]>(`${p(prof, slug)}/history${params}`),
 };
@@ -450,10 +459,11 @@ class DurationLimit extends Error {
   }
 }
 
-async function downloadFile(path: string, method: string, filename?: string): Promise<void> {
+async function downloadFile(path: string, method: string, filename?: string, payload?: object): Promise<void> {
   const headers: Record<string, string> = {};
   if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
-  const response = await fetch(`${API_BASE}${path}`, { method, headers });
+  if (payload) headers["Content-Type"] = "application/json";
+  const response = await fetch(`${API_BASE}${path}`, { method, headers, body: JSON.stringify(payload) });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = body?.error ?? body?.detail;
