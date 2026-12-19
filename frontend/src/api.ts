@@ -97,6 +97,7 @@ function p(prof: string, slug: string) {
 }
 
 export interface AssistantReply {
+  shot_revision?: string; scene_revision?: string;
   reservation: number; confirmation?: string; context?: string; cost?: number | null; suggestions?: string[];
 }
 
@@ -153,7 +154,7 @@ export const api = {
   patchSettings: (prof: string, revision: string, keys: Record<string, string>, text?: { text_provider: string; text_model: string }, budget_usd?: number) =>
     request(`/profiles/${prof}/settings`, patch({ revision, keys, ...text, budget_usd })),
   addProfileCharacter: (prof: string, form: FormData) =>
-    request(`/profiles/${prof}/characters`, { method: "POST", body: form }),
+    request<{id:string}>(`/profiles/${prof}/characters`, { method: "POST", body: form }),
   addProfileCharacterRef: (prof: string, cid: string, form: FormData) =>
     request(`/profiles/${prof}/characters/${cid}/refs`, { method: "POST", body: form }),
   deleteProfileCharacter: (prof: string, cid: string) =>
@@ -258,8 +259,13 @@ export const api = {
     request<{ descriptions: string[] }>(`${p(prof, slug)}/brainstorm`, json(body)),
   generateShotList: (prof: string, slug: string, body: unknown) =>
     request<{ shots: ShotListItem[]; revision: string }>(`${p(prof, slug)}/generate-shot-list`, json(body)),
+  continuity: (prof: string, slug: string, scene: string) =>
+    request<{changes: Record<string, string>; shot_revision:string; scene_revision:string}>(
+      `${p(prof, slug)}/continuity?scene_id=${encodeURIComponent(scene)}`),
+  castScenes: (prof: string, slug: string, previous: Record<string,string|null>, character_id: string | null) =>
+    request(`${p(prof, slug)}/cast`, json({ previous, character_id })),
   applyShotList: (prof: string, slug: string, body: unknown) =>
-    request(`${p(prof, slug)}/apply-shot-list`, json(body)),
+    request<Scene[]>(`${p(prof, slug)}/apply-shot-list`, json(body)),
   addScenesBulk: (prof: string, slug: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/bulk`, json(body)),
   addScene: (prof: string, slug: string, body: unknown) =>

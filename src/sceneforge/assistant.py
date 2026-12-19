@@ -14,7 +14,7 @@ MODELS = ("deepseek/deepseek-v4.1-flash", "google/gemini-4-neon", "openai/gpt-6.
 TASKS = {
     "prompt": "Rewrite the draft as one precise, production-ready prompt.",
     "ideas": "Suggest three distinct visual approaches to this idea, one per line.",
-    "shots": "Storyboard three consecutive shots with continuity, one standalone shot prompt per line.",
+    "shots": "Storyboard three consecutive shots with continuity. Give one standalone shot prompt per line, including framing and camera direction.",
 }
 
 
@@ -43,6 +43,7 @@ def _messages(profile, project, scene, payload):
             raise ValueError("Review the scene’s missing character.") from exc
         context["character"] = [character.name[:120], character.description[:800]]
     if task == "shots":
+        context["project_brief"] = project.concept[:2000]
         context["scene_order"] = [other.description[:240] for other in project.scenes[:16]]
     system = (
         "You are a visual director. " + TASKS[task] +
