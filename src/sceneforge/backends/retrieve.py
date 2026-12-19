@@ -10,7 +10,7 @@ import httpx
 from PIL import Image
 
 from .. import config
-from .status import inspect_submission
+from .status import inspect_submission, video_read_key
 from .together_video import _extract_video_url
 
 MAX_BYTES = 256 * 1024 * 1024
@@ -55,7 +55,8 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
             if provider == "OpenRouter" and metadata is not None:
                 from .openrouter_image import usage_metadata
                 metadata.update(usage_metadata(result))
-            download_media(provider, submission["job_id"], result, profile, target)
+            key = video_read_key(profile, submission) if provider == "OpenRouter" else None
+            download_media(provider, submission["job_id"], result, profile, target, video_key=key)
 
     if provider == "RunPod" and not output.get("video_b64"):
         with Image.open(path, formats=["PNG", "JPEG", "WEBP"]) as image:

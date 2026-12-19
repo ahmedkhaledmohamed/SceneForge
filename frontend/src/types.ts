@@ -359,6 +359,7 @@ export interface ProjectAnalytics {
 }
 
 export interface QuickImage {
+  aspect?: string;
   scene_id: string;
   index: number;
   file: string;

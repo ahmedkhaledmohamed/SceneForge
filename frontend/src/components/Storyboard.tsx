@@ -106,6 +106,7 @@ export default function Storyboard({
   const [skipped, skip] = useState<string[]>([]);
   const [reviewing, showReview] = useState(false);
   const stop = useRef(false);
+  const cancelRemaining = useRef(false);
   const [position, progress] = useState(0);
   useEffect(() => () => { stop.current = true; }, []);
   const frames = p.scenes.flatMap((s, i) => shotsFor(s).map(shot => {
@@ -133,11 +134,17 @@ export default function Storyboard({
   async function regenerateShots() {
     if (!estimateRows || !included.length || quote.isFetching || quote.error) return;
     stop.current = false;
+    cancelRemaining.current = false;
     let confirmation = estimateRows.confirmation;
     try {
       for (let i = 0; i < included.length && !stop.current; i++) {
         progress(i + 1);
         const result = await api.generateAllScenes(profile, slug, { ...batch, regenerate: regenerate.slice(i), confirmation });
+        if (cancelRemaining.current && result.queue_id) {
+          await api.cancelImageQueue(profile, slug, result.queue_id);
+          toastOk("Unsent shots canceled. Completed images are saved.");
+          break;
+        }
         if (!result.next_confirmation) {
           toastOk(result.note ?? "Generation started. Previous selections are kept.");
           break;
@@ -352,6 +359,7 @@ export default function Storyboard({
             {quote.isFetching && <p role="status">Checking prices…</p>}
             {quote.error && <p role="alert">{String(quote.error)}</p>}
             {!!position ? <button disabled={position >= included.length} onClick={e => {
+              cancelRemaining.current = true;
               stop.current = true; e.currentTarget.disabled = true;
             }}>Stop after shot {position} of {included.length}</button> :
               !!included.length && estimateRows && !quote.isFetching && !quote.error && <>
