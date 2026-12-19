@@ -911,7 +911,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   );
 }
 
-type ImageBatch = { scene_id: string; active_shot: string | null; model: string; additional: boolean; queue?: boolean; options?: number } | {
+type ImageBatch = { refine?: { file: string; instruction: string }; scene_id: string; active_shot: string | null; model: string; additional: boolean; queue?: boolean; options?: number } | {
   model: string; options: number; named_shots: boolean; targets: ImageTarget[]; unit_price: number;
 };
 
@@ -973,6 +973,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       ) : estimate && <>
         <p>{estimate.images} {estimate.images === 1 ? "image" : "images"} with {estimate.models.join(" or ")}.
           Existing images and selections stay in place.</p>
+        {"refine" in batch && batch.refine && <p>Full image refinement uses the selected frame as its only reference. The original stays in place.</p>}
         {!estimate.images && <p>There are no missing images. Check the board for outstanding requests.</p>}
         {estimate.rows.some(row => row.unresolved > 0) && <p role="alert">
           Earlier image requests may still finish or incur charges. Check job history before paying for more.

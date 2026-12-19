@@ -118,9 +118,9 @@ export const api = {
     request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
   quickResults: (prof: string) =>
     request<{ images: QuickImage[]; clips: QuickClip[]; job?: Job | null }>(`/profiles/${prof}/quick-generate/results`),
-  saveQuickToProject: (prof: string, file: string, targetSlug: string) =>
-    request(`/profiles/${prof}/quick-generate/save-to-project`,
-      json({ file, target_slug: targetSlug })),
+  saveQuickToProject: (prof: string, file: string, targetSlug: string, scene?: string, shot?: string) =>
+    request<{scene: string; saved: string}>(`/profiles/${prof}/quick-generate/save-to-project`,
+      json({ file, target_slug: targetSlug, scene_id: scene || null, shot_id: shot || null })),
 
   createStandalone: (body: { name: string; concept: string; aspect: string; first_scene?: boolean; shared_direction?: string; details?: {goal: string; delivery: string} } | { name: string; template: string }) =>
     request<Project>("/projects", json(body)),
@@ -290,6 +290,8 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}`, { method: "DELETE" }),
   patchScene: (prof: string, slug: string, sid: string, body: unknown) =>
     request<Scene>(`${p(prof, slug)}/scenes/${sid}`, patch(body)),
+  favoriteImage: (prof: string, slug: string, sid: string, file: string, created_at: string, favorite: boolean) =>
+    request(`${p(prof, slug)}/scenes/${sid}/favorite-image`, json({ file, created_at, favorite })),
   selectAll: (prof: string, slug: string) =>
     request<{ selected: number }>(`${p(prof, slug)}/select-all`, { method: "POST" }),
   select: (prof: string, slug: string, sid: string, imageIndex: number | null, shotId: string | null, previous: number | null) =>

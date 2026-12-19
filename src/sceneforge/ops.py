@@ -158,6 +158,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                upgrade_from: ImageArtifact | None = None,
                reviewed_hashes: list[str] | None = None,
                generated_hashes: dict[str, str] | None = None,
+               refinement: dict | None = None,
                on_image: Callable[[int], None] | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     if project.budget_usd and not unit_usd:
@@ -166,7 +167,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
     count = 0
     for sc, needed in todo:
         enhanced = upgrade_from.enhanced_prompt if upgrade_from else ""
-        if not upgrade_from and project.settings.auto_enhance:
+        if not upgrade_from and not refinement and project.settings.auto_enhance:
             try:
                 enhanced = enhance_prompt(project, sc, profile=profile)
                 log(f"{sc.id}: prompt enhanced")
@@ -174,10 +175,14 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 raise
             except Exception as exc:
                 log(f"{sc.id}: enhance failed ({exc}), using original")
-        refs = scene_reference_images(project, sc, profile=profile)
+        refs = ([project.root / refinement["file"]] if refinement else
+                scene_reference_images(project, sc, profile=profile))
         cap = backend.max_reference_images
         expected_hashes = reviewed_hashes
-        if upgrade_from:
+        if refinement:
+            context = refinement["context"]
+            prompt = with_direction(context, refinement["instruction"])
+        elif upgrade_from:
             # Replay the reviewed input, independent of the current scene and active shot.
             prompt = upgrade_from.prompt
             context = upgrade_from.meta.get("context") or {"layers": {}}
@@ -217,7 +222,9 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 "meta": {"context": context, "draft": draft, "aspect": project.settings.aspect, "references": names,
                          "reference_images": names, "reference_limit": cap},
             })
-            if not upgrade_from:
+            if refinement:
+                attempt.snapshot["meta"].update(refined_from=refinement["file"], draft=refinement["instruction"])
+            elif not upgrade_from:
                 attempt.snapshot["meta"]["character_id"] = sc.character_id
             elif "character_id" in upgrade_from.meta:
                 attempt.snapshot["meta"]["character_id"] = upgrade_from.meta["character_id"]

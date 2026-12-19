@@ -5,6 +5,7 @@ import { useParams } from "react-router-dom";
 import { api, media } from "../api";
 import { CostBadge, ModelPills } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
+import SaveResult from "../components/SaveResult";
 import { useModels } from "../hooks";
 
 export default function QuickGenerate() {
@@ -72,7 +73,7 @@ export default function QuickGenerate() {
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: 24 }}>
         <h1>Quick Generate</h1>
         <p className="muted" style={{ marginBottom: 20 }}>
-          Generate images or videos without creating a project. Results can be saved to any project later.
+          Generate images or videos without creating a project. Results appear here for 24 hours. Save a take to a project to keep it.
         </p>
 
         {/* Image results */}
@@ -81,7 +82,7 @@ export default function QuickGenerate() {
             <h2>Images</h2>
             <div className="gallery">
               {results.images.map((img, i) => (
-                <div key={`${img.scene_id}-${i}`} className="thumb">
+                <div key={`${prof}-${img.scene_id}-${i}`} className="thumb">
                   <img
                     src={media(prof, "_quick", img.file)}
                     alt={img.prompt}
@@ -90,6 +91,7 @@ export default function QuickGenerate() {
                   <div className="cap">
                     {img.model} · ${(img.cost_usd ?? 0).toFixed(3)}
                   </div>
+                  <SaveResult prof={prof} file={img.file} />
                 </div>
               ))}
             </div>
@@ -102,7 +104,7 @@ export default function QuickGenerate() {
             <h2>Videos</h2>
             <div className="takes">
               {results.clips.map((clip) => (
-                <div key={clip.id} className="take">
+                <div key={prof + clip.id} className="take">
                   <video
                     controls
                     preload="metadata"
@@ -112,6 +114,7 @@ export default function QuickGenerate() {
                   <div className="cap" style={{ fontSize: "0.68rem", color: "var(--taupe)", padding: 4 }}>
                     {clip.model}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · ${(clip.cost_usd ?? 0).toFixed(2)}
                   </div>
+                  <SaveResult prof={prof} file={clip.file} />
                 </div>
               ))}
             </div>
