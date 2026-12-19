@@ -243,6 +243,7 @@ def _snapshot_render(project: Project, revision: str | None, dest: Path):
 
 
 def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool = False) -> APIRouter:
+    from ..beta_budget import limit as beta_limit
     jobs = JobManager(foreground=foreground_jobs)
 
     # ---------------------------------------------------------- helpers
@@ -377,6 +378,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         doc["unresolved_usd"] = round(sum(cost.usd for cost in project.prior_costs
                                           if cost.attempt and not cost.confirmed), 4)
         from ..pricing import profile_total
+        if invite_only and beta_limit():
+            doc["beta_media"] = True
         doc["spent_usd"] = round(project.spent_usd, 8)
         doc["confirmed_usd"] = round(sum(c.usd for c in project.generation_costs() if c.confirmed), 8)
         if profile and profile.budget_usd:
@@ -466,6 +469,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     project_write = [Depends(reserve_project)]
 
     # ----------------------------------------------------------- models
+
+    @router.get("/beta-budget")
+    def beta_budget():
+        from ..beta_budget import balance
+        return balance() if invite_only else None
 
     @router.get("/models")
     def models(refresh: bool = False):
@@ -891,7 +899,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             "shared_spent_usd": profile_total(profile),
             "ollama_model": config.ollama_model(),
             "has_together": bool(profile.keys.together),
-            "has_openrouter": bool(profile.keys.openrouter),
+            "has_openrouter": bool(profile.keys.openrouter or beta_limit()),
             "has_runpod": bool(profile.keys.runpod_api),
         }
 

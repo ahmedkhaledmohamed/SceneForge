@@ -1,0 +1,106 @@
+"""Operator-controlled, lifetime OpenRouter media allowance for the private beta."""
+
+import math
+import os
+from uuid import uuid4
+
+import httpx
+
+from .config import MissingCredential
+
+
+def limit():
+    if (os.getenv("SCENEFORGE_PRIVATE_BETA") != "1" or os.getenv("SCENEFORGE_CLOUD") != "1"
+            or not os.getenv("SCENEFORGE_BETA_OPENROUTER_KEY")):
+        return 0
+    try:
+        amount = float(os.getenv("SCENEFORGE_BETA_USD", "0"))
+    except ValueError:
+        return 0
+    return amount if math.isfinite(amount) and amount > 0 else 0
+
+
+def _provider_remaining(key, cap):
+    response = httpx.get("https://openrouter.ai/api/v1/key",
+                         headers={"Authorization": f"Bearer {key}"}, timeout=5)
+    data = response.raise_for_status().json()["data"]
+    maximum, remaining = data["limit"], data["limit_remaining"]
+    if (data["limit_reset"] is not None or data["is_provisioning_key"] is not False
+            or type(maximum) not in (int, float) or type(remaining) not in (int, float)
+            or not 0 <= remaining <= maximum <= cap):
+        raise ValueError("A dedicated, lifetime-capped media key is required.")
+    return remaining
+
+
+def _ledger(cap, *, reservation=None, amount=0, settle=False):
+    # Commit independently of the workspace. A killed container must never
+    # restore credit for a request that may already have reached the provider.
+    import psycopg
+
+    with psycopg.connect(os.environ["DATABASE_URL_UNPOOLED"], connect_timeout=5) as db:
+        db.execute("SET LOCAL lock_timeout = '5s'")
+        db.execute("SELECT pg_advisory_xact_lock(713250)")
+        db.execute("""CREATE TABLE IF NOT EXISTS sf_media_budget
+                   (id uuid PRIMARY KEY, usd numeric NOT NULL CHECK (usd >= 0),
+                    pending boolean NOT NULL, created timestamptz DEFAULT now())""")
+        if settle:
+            db.execute("UPDATE sf_media_budget SET usd=%s,pending=false WHERE id=%s AND pending",
+                       (amount, reservation))
+            return
+        total, pending = db.execute(
+            "SELECT coalesce(sum(usd),0), coalesce(sum(usd) FILTER (WHERE pending),0) FROM sf_media_budget"
+        ).fetchone()
+        remaining = max(0, round(cap - float(total), 8))
+        if reservation:
+            if amount > remaining:
+                raise ValueError("This request exceeds the remaining beta budget.")
+            db.execute("INSERT INTO sf_media_budget (id,usd,pending) VALUES (%s,%s,true)",
+                       (reservation, amount))
+        return {"limit": cap, "remaining": remaining, "pending": float(pending)}
+
+
+def balance():
+    cap = limit()
+    if not cap:
+        return None
+    try:
+        status = _ledger(cap)
+        available = _provider_remaining(os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"], cap)
+        status["remaining"] = min(status["remaining"], available)
+        return status
+    except Exception:  # noqa: BLE001 - never expose database or provider details
+        return {"limit": cap, "remaining": 0, "unavailable": True}
+
+
+def reserve(model, seconds=None):
+    from .pricing import media_rate
+
+    cap = limit()
+    if not cap:
+        raise MissingCredential("Paid generation is disabled for this beta.")
+    rate = media_rate(model["key"])
+    if not rate.get("priced_at") or rate.get("variable") is not False:
+        raise ValueError("The beta requires a current fixed provider rate.")
+    amount = rate["price"]
+    if model["kind"] == "video":
+        if type(seconds) is not int or seconds not in model.get("durations", []):
+            raise ValueError("Select a supported video duration.")
+        amount = round(rate["price_per_s"] * seconds + rate.get("input_fee", 0), 8)
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("No safe media estimate.")
+    reservation = uuid4()
+    try:
+        key = os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"]
+        if amount > _provider_remaining(key, cap):
+            raise ValueError
+        _ledger(cap, reservation=reservation, amount=amount)
+    except Exception:  # noqa: BLE001 - fail closed on a missing cap, key or storage failure
+        raise MissingCredential("Check the beta budget and provider credit before generating.") from None
+
+    def settle(actual):
+        try:
+            _ledger(cap, reservation=reservation, amount=0 if actual is None else actual, settle=True)
+        except Exception:  # noqa: BLE001 - leave the original reservation in place
+            raise RuntimeError("The beta charge needs verification.") from None
+
+    return key, settle

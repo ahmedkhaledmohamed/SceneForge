@@ -181,6 +181,8 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     # -------------------------------------------------------- auth routes
 
     google_client_id = os.environ.get("GOOGLE_CLIENT_ID", "")
+    from ..beta_budget import limit as beta_limit
+    beta_google = os.environ.get("SCENEFORGE_GOOGLE_CLIENT_ID", "").strip() if invite_only else ""
     google_client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "")
     github_client_id = os.environ.get("GITHUB_CLIENT_ID", "")
     github_client_secret = os.environ.get("GITHUB_CLIENT_SECRET", "")
@@ -278,12 +280,56 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     def auth_providers():
         if invite_only:
             return {"google": False, "github": False, "email": True, "invite_only": True,
-                    "chunk_uploads": foreground_jobs}
+                    "chunk_uploads": foreground_jobs, "paid_media": bool(beta_limit()), "google_client_id": beta_google}
         return {
             "google": bool(google_client_id),
             "github": bool(github_client_id),
             "email": True,
         }
+
+    if beta_google:
+        from google.auth.exceptions import GoogleAuthError
+        from google.auth.transport.requests import Request as GoogleRequest
+        from google.oauth2.id_token import verify_oauth2_token
+
+        def check_origin(request):
+            if request.headers.get("origin") != base_url:
+                raise HTTPException(403, "Sign in from this Studio.")
+
+        @app.post("/api/auth/invited-google/challenge")
+        def google_challenge(request: Request, response: Response):
+            check_origin(request)
+            nonce = auth_db.save_oauth_state("invited-google")
+            response.set_cookie("__Host-sf_google", nonce, secure=True, httponly=True,
+                                samesite="strict", max_age=600, path="/")
+            return {"nonce": nonce}
+
+        @app.post("/api/auth/invited-google")
+        def invited_google(request: Request, response: Response, payload: dict):
+            check_origin(request)
+            nonce = request.cookies.get("__Host-sf_google", "")
+            credential = payload.get("credential")
+            denied = HTTPException(403, "Use the Google account with your active invitation.")
+            if not nonce or not isinstance(credential, str) or not 0 < len(credential) <= 8192:
+                raise denied
+            state = auth_db.consume_oauth_state(nonce)
+            if not state or state["provider"] != "invited-google":
+                raise denied
+            try:
+                claims = verify_oauth2_token(credential, GoogleRequest(), audience=beta_google)
+            except (ValueError, GoogleAuthError):
+                raise denied from None
+            email = str(claims.get("email", "")).strip().lower()
+            subject = claims.get("sub")
+            if (claims.get("nonce") != nonce or claims.get("email_verified") is not True
+                    or not isinstance(subject, str) or not subject
+                    or not (email.endswith("@gmail.com") or claims.get("hd"))):
+                raise denied
+            user = auth_db.invited_google_user(email, subject, claims.get("name") or email.split("@")[0])
+            if not user:
+                raise denied
+            response.delete_cookie("__Host-sf_google", secure=True, path="/")
+            return start_session(user)
 
     # --- Google OAuth ---
     @app.get("/api/auth/google")

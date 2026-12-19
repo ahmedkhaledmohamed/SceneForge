@@ -1,9 +1,75 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { setAuthToken } from "../api";
 import { useAuth } from "../AuthProvider";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
+
+type GoogleIdentity = {
+  initialize(options: {
+    client_id: string;
+    nonce: string;
+    callback: (response: { credential: string }) => void;
+  }): void;
+  renderButton(target: HTMLElement, options: { theme: string; size: string }): void;
+};
+
+function InvitedGoogle({ clientId }: { clientId: string }) {
+  const button = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const target = button.current;
+    if (!target) return;
+    let active = true;
+    const script = document.createElement("script");
+    script.src = "https://accounts.google.com/gsi/client";
+    script.async = true;
+    script.onerror = () => { if (active) setFailed(true); };
+    script.onload = async () => {
+      if (!active) return;
+      try {
+        const result = await fetch(`${API_BASE}/auth/invited-google/challenge`, { method: "POST" });
+        if (!result.ok) throw new Error();
+        const { nonce } = await result.json();
+        if (!active) return;
+        const google = (window as Window & { google?: { accounts: { id: GoogleIdentity } } }).google;
+        if (!google) throw new Error();
+        google.accounts.id.initialize({
+          client_id: clientId, nonce,
+          callback: async ({ credential }) => {
+            if (!active) return;
+            try {
+              const response = await fetch(`${API_BASE}/auth/invited-google`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ credential }),
+              });
+              if (!response.ok) throw new Error();
+              const { token } = await response.json();
+              if (active && token) {
+                setAuthToken(token);
+                window.location.replace("/app");
+              }
+            } catch {
+              if (active) setFailed(true);
+            }
+          },
+        });
+        google.accounts.id.renderButton(target, { theme: "outline", size: "large" });
+      } catch {
+        if (active) setFailed(true);
+      }
+    };
+    document.head.appendChild(script);
+    return () => { active = false; target.replaceChildren(); script.remove(); };
+  }, [clientId, retry]);
+  return <>
+    <div hidden={failed} ref={button} />
+    {failed && <p role="alert">Google sign-in failed. Use your invited Google account.{" "}
+      <button className="ghost" onClick={() => { setFailed(false); setRetry(n => n + 1); }}>Try again</button>
+    </p>}
+  </>;
+}
 
 export default function Login() {
   const { user, loading } = useAuth();
@@ -15,7 +81,7 @@ export default function Login() {
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<{ google: boolean; github: boolean; invite_only?: boolean }>({
+  const [providers, setProviders] = useState<{ google: boolean; github: boolean; invite_only?: boolean; google_client_id?: string; paid_media?: boolean }>({
     google: false,
     github: false,
   });
@@ -114,10 +180,11 @@ export default function Login() {
         </div>
       )}
 
+      {providers.google_client_id && <InvitedGoogle clientId={providers.google_client_id} />}
       {providers.invite_only && (
         <p className="muted">
-          {invite ? "Use your invited email to create a private workspace." : "Use your invitation link to create an account."}
-          {" "}This preview uses free test patterns. Paid generation is disabled.
+          {providers.google_client_id ? "Use your invited Google account or sign in with email." : invite ? "Use your invited email to create a private workspace." : "Use your invitation link to create an account."}
+          {" "}{providers.paid_media ? "Paid media uses the shared beta budget." : "This preview uses free test patterns. Paid generation is disabled."}
         </p>
       )}
       <div className="row" style={{ gap: 0, marginBottom: 16 }}>

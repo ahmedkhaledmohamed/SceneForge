@@ -97,6 +97,7 @@ function p(prof: string, slug: string) {
 }
 
 export const api = {
+  betaBudget: () => request<{ limit: number; remaining: number; pending: number; unavailable?: boolean }>("/beta-budget"),
   models: () => request<Record<string, ModelInfo>>("/models?refresh=true"),
   shotTypes: () => request<Record<string, ShotTypeInfo>>("/shot-types"),
   platforms: () => request<Record<string, PlatformSpec>>("/platforms"),

@@ -197,6 +197,7 @@ export interface Project {
   unresolved_usd?: number;
   pending_text?: { model: string; attempt: string; usd: number; created_at: string }[];
   confirmed_usd?: number;
+  beta_media?: boolean;
   profile_budget_usd?: number;
   profile_spent_usd?: number;
   notes: string;
