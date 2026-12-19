@@ -79,7 +79,7 @@ def suggest(profile, project, scene, payload, beta):
     shared = None
     if beta:
         try:
-            key, shared = beta_budget.reserve_amount(amount)
+            key, shared = beta_budget.reserve_amount(amount, attempt=settle.attempt)
         except Exception:
             settle(None, rejected=True)
             raise

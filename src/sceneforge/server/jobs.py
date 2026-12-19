@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from .. import config
-from ..backends.base import GenerationStopped, check_generation, on_submission, stop_requested
+from ..backends.base import GenerationStopped, check_generation, commit_checkpoint, on_submission, stop_requested
 from ..ops import image_attempt, take_attempt
 from ..project import now_iso
 
@@ -42,9 +42,13 @@ class Job:
         if receipt["job_id"] is not None:
             for existing in reversed(self.submissions):
                 if (existing.get("attempt") == receipt["attempt"]
-                        and existing["provider"] == receipt["provider"] and existing["job_id"] is None):
+                        and existing["provider"] == receipt["provider"]):
+                    if existing["job_id"] == receipt["job_id"]:
+                        return
+                    if existing["job_id"] is not None:
+                        raise ValueError("Conflicting job IDs for one submission.")
                     existing["job_id"] = receipt["job_id"]
-                    self.save()
+                    self.save(accepted=existing)
                     return
         project.record_submission(receipt)
         self.submissions.append(receipt)
@@ -55,6 +59,8 @@ class Job:
     def _settlement(self, project, receipt):
         def settle(amount):
             cost = project.submission_cost(receipt["attempt"])
+            if cost is None or cost.confirmed:
+                return
             if amount is None:
                 project.prior_costs.remove(cost)
                 project.save()
@@ -64,6 +70,8 @@ class Job:
                 cost.usd = amount
                 cost.confirmed = True
                 project.save()
+                self.save()
+        settle.attempt = receipt["attempt"]
         return settle
 
     def submitted(self, provider: str, job_id: str | None, model: dict | None = None):
@@ -220,7 +228,7 @@ class Job:
                 "stop_requested": self.stoppable and self.status == "running" and self.stop_file.exists(),
                 "has_history": any(self.root.glob(".job.history.*.json"))}
 
-    def save(self, destination: Path | None = None):
+    def save(self, destination: Path | None = None, *, accepted=None):
         # Logs and provider errors may contain URLs, credentials or prompt text.
         state = self.as_dict()
         state.pop("log")
@@ -237,6 +245,9 @@ class Job:
                 os.replace(tmp, destination or self.root / ".job.json")
             finally:
                 tmp.unlink(missing_ok=True)
+        commit = commit_checkpoint.get()
+        if commit and destination is None:
+            commit(self.root, accepted)
 
 
 def claim_project(root: Path):

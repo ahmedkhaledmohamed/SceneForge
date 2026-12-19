@@ -2677,17 +2677,27 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(404, "not_found", "No such submission.")
         if not billing and job.submissions[index].get("job_id") is None:
             raise _err(409, "inline", "No provider job ID was recorded for this request.")
-        return job.submissions[index]
+        return {**job.submissions[index], "project": slug}
 
-    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}", dependencies=provider_access)
+    @router.get("/profiles/{prof}/projects/{slug}/job/{job_id}/submissions/{index}",
+                dependencies=provider_access + project_write)
     def submission_status(prof: str, slug: str, job_id: str, index: int, request: Request):
-        from ..backends.status import check_submission
+        from ..backends.openrouter_image import usage_metadata
+        from ..backends.status import inspect_submission
 
         submission = saved_submission(prof, slug, job_id, index, request)
         try:
-            status = check_submission(load_profile(prof), submission)
+            status, result = inspect_submission(load_profile(prof), submission)
         except Exception:
             raise _err(502, "provider", "Could not verify status. Check provider activity.") from None
+        if submission["provider"] == "OpenRouter" and status in ("completed", "failed"):
+            amount = usage_metadata(result).get("cost_usd")
+            project = load_project(prof, slug)
+            cost = project.submission_cost(submission.get("attempt"))
+            if cost and not cost.confirmed and amount is not None:
+                cost.usd = amount
+                cost.confirmed = True
+                project.save()
         return {"status": status}
 
     @router.post("/profiles/{prof}/projects/{slug}/text-charges/{attempt}", dependencies=project_write)

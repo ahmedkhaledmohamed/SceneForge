@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
@@ -18,9 +18,12 @@ function CheckSubmission({ jobId, index, receipt }: {
   const { prof = "", slug = "_quick" } = useParams();
   const { restorable, kind, recorded_usd, confirmed } = receipt;
   const [charge, setCharge] = useState("");
-  const check = useMutation({
-    mutationFn: () => api.submissionStatus(prof, slug, jobId, index),
-    retry: false,
+  const check = useQuery({
+    queryKey: ["submission-status", prof, slug, jobId, index],
+    queryFn: () => api.submissionStatus(prof, slug, jobId, index),
+    enabled: !!receipt.job_id && !!restorable && receipt.provider === "OpenRouter",
+    refetchInterval: query => query.state.data?.status === "pending" && !query.state.error ? 30000 : false,
+    refetchOnWindowFocus: false, staleTime: 15000, retry: false,
   });
 
   const download = useMutation({
@@ -33,7 +36,11 @@ function CheckSubmission({ jobId, index, receipt }: {
       queryKey: slug === "_quick" ? ["quick-results", prof] : ["project", prof, slug],
     }),
     client.invalidateQueries({ queryKey: ["job-history", prof, slug] }),
+    client.invalidateQueries({ queryKey: ["beta-budget"] }),
   ]);
+  useEffect(() => {
+    if (check.data?.status === "failed" || check.data?.status === "completed") void refresh();
+  }, [check.dataUpdatedAt]);
   const restore = useMutation({
     mutationFn: () => api.restoreSubmission(prof, slug, jobId, index),
     retry: false,
@@ -44,15 +51,15 @@ function CheckSubmission({ jobId, index, receipt }: {
     retry: false,
     onSuccess: refresh,
   });
-  const busy = check.isPending || download.isPending || restore.isPending || record.isPending;
+  const busy = check.isFetching || download.isPending || restore.isPending || record.isPending;
 
   return (
     <div className="row">
       {receipt.job_id === null ? (
         <span>No provider job ID was recorded. Check your provider’s billing before retrying.</span>
       ) : <button className="ghost" disabled={busy}
-        onClick={() => { restore.reset(); download.reset(); check.mutate(); }}>
-        {check.isPending ? "Checking…" : "Check provider status"}
+        onClick={() => { restore.reset(); download.reset(); check.refetch(); }}>
+        {check.isFetching ? "Checking…" : "Check provider status"}
       </button>}
       {check.data?.status === "completed" && (
         <button disabled={busy} onClick={() => download.mutate()}>
@@ -193,8 +200,7 @@ function CurrentJob({ job }: { job: Job | null }) {
         {job.current && <div>Last step · {job.current}</div>}
         {!!job.results?.length && <div>{job.results.length} results recorded</div>}
         {receipts}
-        <p>SceneForge stopped before confirming the outcome. Check saved assets and provider
-          activity before generating again. The provider may have accepted the request.</p>
+        {!job.submissions?.length && <p>Check saved results and provider activity before generating again.</p>}
       </div>
     );
   }

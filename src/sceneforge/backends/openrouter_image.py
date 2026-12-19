@@ -36,7 +36,7 @@ def begin_media(model, seconds=None):
     if not settle_project:
         raise ValueError("A tracked project is required for paid beta media.")
     try:
-        key, settle_beta = reserve(model, seconds)
+        key, settle_beta = reserve(model, seconds, attempt=settle_project.attempt)
     except Exception:
         settle_project(None)
         raise

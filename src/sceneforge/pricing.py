@@ -235,6 +235,8 @@ def check_shared_budget(project, amount):
         return
     from .beta_budget import balance, limit
     if limit():
+        if any(cost.attempt and not cost.confirmed for cost in project.prior_costs):
+            raise BudgetExceeded("Resolve the previous provider charge in job history before generating again.")
         status = balance()
         if not status or status.get("unavailable") or amount > status["remaining"]:
             raise BudgetExceeded("Insufficient verified beta credit for this request.")
@@ -267,6 +269,7 @@ def text_allowance(provider, model, messages, options, key=None):
 def reserve_text(project, provider, model, messages, options, key, *, reviewed=None):
     from uuid import uuid4
 
+    from .backends.base import commit_checkpoint
     from .config import TextGenerationError
     from .project import BudgetExceeded, now_iso
 
@@ -283,8 +286,14 @@ def reserve_text(project, provider, model, messages, options, key, *, reviewed=N
     except BudgetExceeded as exc:
         raise TextGenerationError(str(exc)) from exc
 
+    commit = commit_checkpoint.get()
+    if commit:
+        commit()
+
     def settle(usage, rejected=False):
         cost = project.submission_cost(attempt)
+        if not cost or cost.confirmed:
+            return
         reported = getattr(usage, "cost", None)
         if rejected:
             project.prior_costs.remove(cost)
@@ -297,6 +306,10 @@ def reserve_text(project, provider, model, messages, options, key, *, reviewed=N
             cost.usd = round(usage.prompt_tokens * rates["input"] + usage.completion_tokens * rates["output"], 8)
             cost.attempt = None
         project.save()
+        if commit:
+            commit()
+
+    settle.attempt = attempt.removeprefix("text-")
     return settle
 
 
