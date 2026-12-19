@@ -94,6 +94,8 @@ def reserve(model, seconds=None, *, attempt=None):
     if not cap:
         raise MissingCredential("Paid generation is disabled for this beta.")
     rate = media_rate(model["key"])
+    if rate.get("preview_reason") or rate.get("route_revision") != model.get("route_revision"):
+        raise ValueError("Review the current beta model version before generating.")
     if not rate.get("priced_at") or rate.get("variable") is not False:
         raise ValueError("The beta requires current rates and a verified reservation.")
     amount = rate["price"]
@@ -101,7 +103,8 @@ def reserve(model, seconds=None, *, attempt=None):
         if type(seconds) is not int or seconds not in model.get("durations", []):
             raise ValueError("Select a supported video duration.")
         from .config import video_charge
-        amount = video_charge(rate, seconds, end_frame=model.get("end_frame") is True)
+        amount = video_charge(rate, seconds, end_frame=model.get("end_frame") is True,
+                              generate_audio=model.get("generate_audio"))
     return reserve_amount(amount, attempt=attempt)
 
 
@@ -127,6 +130,19 @@ def reserve_amount(amount, *, attempt=None):
             raise RuntimeError("The beta charge needs verification.") from None
 
     return key, settle
+
+
+def settled_text_charge(attempt):
+    """Recover a committed shared charge after the project save was interrupted."""
+    import psycopg
+
+    try:
+        with psycopg.connect(os.environ["DATABASE_URL_UNPOOLED"], connect_timeout=5) as db:
+            row = db.execute("SELECT usd FROM sf_media_budget WHERE id=%s AND NOT pending",
+                             (UUID(attempt.removeprefix("text-")),)).fetchone()
+        return float(row[0]) if row else None
+    except (psycopg.Error, KeyError, ValueError) as exc:
+        raise RuntimeError("Could not check the shared charge.") from exc
 
 
 def recovery_key(profile, submission):

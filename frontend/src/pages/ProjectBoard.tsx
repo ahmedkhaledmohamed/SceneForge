@@ -1,4 +1,5 @@
-import { useGenerationReview } from "../components/GenerationReview";
+import { BetaMediaNotice, useBatchBalance, useGenerationReview } from "../components/GenerationReview";
+import { RegionMask } from "../components/MaskEditor";
 import CostHistory from "../components/CostHistory";
 import { Timeline, type SequenceItem } from "../components/Timeline";
 import ShotWorkspace from "./ShotWorkspace";
@@ -906,7 +907,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
   );
 }
 
-type ImageBatch = { refine?: { file: string; instruction: string }; scene_id: string; active_shot: string | null; model: string; additional: boolean; queue?: boolean; options?: number } | {
+type ImageBatch = { refine?: { file: string; instruction: string; mask?: string }; scene_id: string; active_shot: string | null; model: string; additional: boolean; queue?: boolean; options?: number } | {
   model: string; options: number; named_shots: boolean; targets: ImageTarget[]; unit_price: number;
 } | SavedImageBatch;
 
@@ -921,6 +922,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
   });
   const estimate = quote.data;
+  const balance = useBatchBalance(project, estimate);
   const cancel = useRef(false);
   const explicitStop = useRef(false);
   const [position, setPosition] = useState(0);
@@ -975,7 +977,11 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       ) : estimate && <>
         <p>{estimate.images} {estimate.images === 1 ? "image" : "images"} with {estimate.models.join(" or ")}.
           Existing images and selections stay in place.</p>
-        {"refine" in batch && batch.refine && <p>Full image refinement uses the selected frame as its only reference. The original stays in place.</p>}
+        {"refine" in batch && batch.refine && (batch.refine.mask ? <>
+          <RegionMask source={media(profile, slug, batch.refine.file)} mask={batch.refine.mask} />
+          <p>Region edit · Inverted colors show the area sent for editing. The original stays in place.</p>
+          <p>{batch.refine.instruction}</p>
+        </> : <p>Full image refinement uses the selected frame as its only reference. The original stays in place.</p>)}
         {!estimate.images && <p>There are no missing images. Check the board for outstanding requests.</p>}
         {estimate.rows.some(row => row.unresolved > 0) && <p role="alert">
           Earlier image requests may still finish or incur charges. Check job history before paying for more.
@@ -998,12 +1004,14 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         {estimate.planned_usd != null && <p>Estimated total with included references ${estimate.planned_usd.toFixed(6)}</p>}
         <b>{estimate.serial ? "Total of per-image reservations" : project.beta_media || estimate.planned_usd != null ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for prompt enhancement.</p>}
-        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        {estimate.budget_usd > 0 && <p>Project remaining ${Math.max(0, estimate.budget_usd - estimate.spent_usd).toFixed(4)}</p>}
+        {balance.details}
+        {project.beta_media && estimate.cost_usd > 0 && <BetaMediaNotice models={estimate.models} />}
       </>}
       {start.error && <p role="alert">{start.error.message}
         {estimate?.serial && " Check saved takes and history before starting another batch. Earlier requests may have been billed."}</p>}
       <div className="row" style={{ marginTop: 16 }}>
-        <button disabled={!estimate?.images || !!quote.error || quote.isFetching || start.isPending}
+        <button disabled={!estimate?.images || balance.blocked || !!quote.error || quote.isFetching || start.isPending}
           onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Generate images"}</button>
         <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
       </div>
@@ -1011,7 +1019,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
   );
 }
 
-type VideoBatch = { cid: string; action: "generate" | "upgrade"; model?: string } | { pending: true } | {
+type VideoBatch = { cid: string; action: "generate" | "upgrade"; model?: string } | { pending: true; queue_id?: string } | {
   pending: false; model: string; seconds: number; named_shots: boolean; targets: ClipTarget[]; unit_price: number;
 };
 
@@ -1038,6 +1046,17 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
   });
   const estimate = quote.data;
+  const shared = useQuery({
+    queryKey: ["beta-budget", project.spent_usd, project.job?.status],
+    queryFn: api.betaBudget, enabled: !!project.beta_media, retry: false, refetchInterval: 30000,
+  });
+  const planned = estimate?.rows.reduce((sum, row) => sum + (row.planned_usd ?? row.unit_usd), 0);
+  const blocked = !!project.beta_media && !!estimate?.cost_usd && (shared.isError || !shared.data ||
+    shared.data.unavailable || shared.data.remaining < estimate.cost_usd);
+  const pause = useRef(false);
+  const [position, setPosition] = useState(0);
+  const [pausing, setPausing] = useState(false);
+  useEffect(() => () => { pause.current = true; }, []);
   const [previews, setPreviews] = useState<Record<string, "ready" | "error">>({});
   const frameKey = (path: string) => estimate?.confirmation + ":" + path;
   const required = estimate?.rows.flatMap(row => row.source && row.settings.frame_role !== "skipped"
@@ -1054,7 +1073,23 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
     </div>;
   }
   const start = useMutation({
-    mutationFn: () => api.startVideoBatch(profile, slug, batch, { ...batch, confirmation: estimate?.confirmation }),
+    retry: false,
+    mutationFn: async () => {
+      pause.current = false;
+      setPausing(false);
+      if (!estimate) throw new Error("Review the current price before generating.");
+      let route = batch;
+      let confirmation = estimate.confirmation;
+      for (let i = 1; i <= estimate.rows.length; i++) {
+        setPosition(i);
+        const result = await api.startVideoBatch(profile, slug, route, { ...route, confirmation });
+        if (!result.next_confirmation || !result.queue_id) return result;
+        if (pause.current) break;
+        route = { pending: true, queue_id: result.queue_id };
+        confirmation = result.next_confirmation;
+      }
+      return { note: "Clip queue paused. Review remaining clips when ready." };
+    },
     onSuccess: data => { toastOk(data.note ?? "Video generation started"); refresh(); onClose(); },
     onError: () => { refresh(); quote.refetch(); },
   });
@@ -1078,7 +1113,8 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             </div>}
             <div style={{ minWidth: 0 }}>
               <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
-              <div>{row.seconds}s · {row.models.join(" or ")} · ${row.unit_usd.toFixed(4)}</div>
+              <div>{row.seconds}s · {row.models.join(" or ")} · {row.planned_usd != null &&
+                <>Est. ${row.planned_usd.toFixed(4)} · Max </>}${row.unit_usd.toFixed(4)}</div>
               <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
               {!row.source && <p>Text to video · no frame will be sent.</p>}
               {row.source && !row.settings.end_frame && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
@@ -1096,16 +1132,33 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             </div>
           </div>
         ))}
-        <b>{project.beta_media ? "Budget reservation" : "Estimated video cost"} ${estimate.cost_usd.toFixed(4)}</b>
-        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        <b>{estimate.rows.length} {estimate.rows.length === 1 ? "clip" : "clips"} · Estimated ${planned?.toFixed(4)}</b>
+        {!!project.beta_media && <div>Maximum reservation ${estimate.cost_usd.toFixed(4)}</div>}
+        {estimate.priced_at != null && <div>Prices checked {new Date(estimate.priced_at * 1000).toLocaleString()}</div>}
+        {estimate.budget_usd > 0 && <div>Project remaining ${Math.max(0, estimate.budget_usd - estimate.spent_usd).toFixed(4)}</div>}
+        {estimate.profile_remaining != null && <div>Profile remaining ${estimate.profile_remaining.toFixed(4)}</div>}
+        {project.beta_media && shared.data && !shared.isError && !shared.data.unavailable &&
+          <div>Shared beta remaining ${shared.data.remaining.toFixed(4)}</div>}
+        {blocked && <p role="alert">{shared.isFetching ? "Checking the shared budget…" :
+          "Insufficient verified beta credit. Check the balance before generating."}</p>}
       </>}
+      {project.beta_media && estimate && estimate.cost_usd > 0 && <BetaMediaNotice models={estimate.rows.flatMap(row => row.models)} />}
       {missing ? <p role="alert">A frame could not load. Cancel and choose an available image.</p> :
         waiting && <p role="status">Loading frame previews…</p>}
+      {estimate?.serial && <p>Clips run one at a time. Closing this tab pauses the queue after the current request.</p>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
-        <button disabled={waiting || !estimate?.rows.length || !!quote.error || quote.isFetching || start.isPending}
-          onClick={() => start.mutate()}>{start.isPending ? "Starting…" : single ? "Generate clip" : "Generate clips"}</button>
-        <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
+        {estimate?.serial && start.isPending ? <>
+          <span role="status">Generating clip {position} of {estimate.rows.length}</span>
+          <button className="ghost" style={{ minHeight: 44 }} disabled={pausing} onClick={() => {
+            pause.current = true;
+            setPausing(true);
+          }}>{pausing ? "Pausing…" : "Pause after this clip"}</button>
+        </> : <>
+          <button disabled={blocked || waiting || !estimate?.rows.length || !!quote.error || quote.isFetching || start.isPending}
+            onClick={() => start.mutate()}>{start.isPending ? "Starting…" : single ? "Generate clip" : "Generate clips"}</button>
+          <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
+        </>}
       </div>
     </dialog>
   );
@@ -1122,6 +1175,7 @@ function ProductionDialog({ project, onClose, refresh }: {
     retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0,
   });
   const plan = quote.data;
+  const balance = useBatchBalance(project, plan);
   const start = useMutation({
     mutationFn: () => api.produce(profile, slug, { confirmation: plan?.confirmation }),
     onSuccess: data => { toastOk(data.note ?? "Production started"); refresh(); onClose(); },
@@ -1172,13 +1226,15 @@ function ProductionDialog({ project, onClose, refresh }: {
             </div>
           </div>;
         })}
-        <b>Estimated total ${plan.cost_usd.toFixed(4)}</b>
+        <b>{project.beta_media ? "Maximum reservation" : "Estimated total"} ${plan.cost_usd.toFixed(4)}</b>
         {!!plan.image.text_usd && <p>Includes ${plan.image.text_usd.toFixed(4)} for prompt enhancement.</p>}
-        {plan.image.budget_usd > 0 && <p>Used or reserved ${plan.image.spent_usd.toFixed(4)} of ${plan.image.budget_usd.toFixed(2)}</p>}
+        {plan.image.budget_usd > 0 && <p>Project remaining ${Math.max(0, plan.image.budget_usd - plan.image.spent_usd).toFixed(4)}</p>}
+        {balance.details}
+        {project.beta_media && plan.cost_usd > 0 && <BetaMediaNotice models={[...(plan.images ? plan.image.models : []), ...(plan.clips ? plan.video.models : [])]} />}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row" style={{ marginTop: 16 }}>
-        <button disabled={!changes || !!quote.error || quote.isFetching || start.isPending}
+        <button disabled={!changes || balance.blocked || !!quote.error || quote.isFetching || start.isPending}
           onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Start production"}</button>
         <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
       </div>
@@ -1204,6 +1260,7 @@ function DirectorDialog({ project, character, onClose, refresh }: {
     retry: false,
   });
   const estimate = quote.data;
+  const balance = useBatchBalance(project, estimate);
   const start = useMutation({
     mutationFn: () => api.direct(profile, slug, { ...plan, confirmation: estimate?.confirmation }),
     onSuccess: () => { toastOk("Director started"); refresh(); onClose(); },
@@ -1242,7 +1299,9 @@ function DirectorDialog({ project, character, onClose, refresh }: {
         {estimate.video.models.includes("local-camera") && <LocalCameraNote />}
         <b>{project.beta_media ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for text generation.</p>}
-        {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
+        {estimate.budget_usd > 0 && <p>Project remaining ${Math.max(0, estimate.budget_usd - estimate.spent_usd).toFixed(4)}</p>}
+        {balance.details}
+        {project.beta_media && estimate.cost_usd > 0 && <BetaMediaNotice models={[...(estimate.images ? estimate.image.models : []), ...(estimate.clips ? estimate.video.models : [])]} />}
         <p className="muted">Includes the higher price when a fallback is available.
           {estimate.text_provider === "ollama" ? (
             <> Planning runs on the Studio server with Ollama ({estimate.planner}). Media providers may still receive prompts and charge for generation.</>
@@ -1252,7 +1311,7 @@ function DirectorDialog({ project, character, onClose, refresh }: {
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
       <div className="row">
-        <button disabled={!estimate || !!quote.error || quote.isFetching || start.isPending}
+        <button disabled={!estimate || balance.blocked || !!quote.error || quote.isFetching || start.isPending}
           onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Plan and generate"}</button>
         <button className="ghost" disabled={start.isPending} onClick={onClose}>Cancel</button>
       </div>
@@ -1363,6 +1422,12 @@ export default function ProjectBoard() {
   const { data: models } = useModels();
   const { data: shotTypes } = useQuery({ queryKey: ["shot-types"], queryFn: api.shotTypes, staleTime: Infinity });
 
+  const cancelClips = useMutation({
+    mutationFn: (id: string) => api.cancelClipQueue(prof, slug, id),
+    retry: false,
+    onSuccess: () => { toastOk("Queue canceled. Unsent clips are saved as drafts."); refresh(); },
+    onError: error => { toastError(error.message); refresh(); },
+  });
   const [videoBatch, setVideoBatch] = useState<VideoBatch | null>(null);
   const [imageBatch, setImageBatch] = useState<ImageBatch | null>(null);
   const queue = useQuery({
@@ -1512,7 +1577,7 @@ export default function ProjectBoard() {
     const label = named ? "Generate selected shots" : hasShots ? "Generate active selections" : "Generate scene clips";
     const model = proj.settings.video_model;
     return (
-      <button disabled={busy || !models?.[model]}
+      <button disabled={busy || !!queueId || !models?.[model]}
         onClick={() => setVideoBatch({
           pending: false, model, seconds: vidSeconds, named_shots: named, targets, unit_price: vidPrice,
         })}>
@@ -1524,6 +1589,24 @@ export default function ProjectBoard() {
   const clipRates = clipInfo?.estimates;
   const clipSeconds = clipRates?.[requestedSeconds] === undefined ? clipInfo?.default_seconds ?? 5 : requestedSeconds;
   const pending = proj.clips.filter(c => c.status === "pending" && !c.meta.attempt);
+  const queued = pending.filter(c => typeof c.meta.video_queue === "string");
+  const queueId = queued[0]?.meta.video_queue;
+  const savedClips = queueId ? proj.clips.filter(c => c.meta.video_queue === queueId && c.status === "completed").length : 0;
+  const checkClips = queueId && proj.clips.some(c => c.meta.video_queue === queueId &&
+    (c.status === "failed" || (c.status === "pending" && c.meta.attempt)));
+  const clipQueue = !videoBatch && typeof queueId === "string" && (
+    <div className="generation-queue" style={{ flexWrap: "wrap", gap: 8 }}>
+      <span>{savedClips} {savedClips === 1 ? "clip" : "clips"} saved · {queued.length} unsent
+        {checkClips ? " · Check job history for earlier requests." : ""}
+      </span>
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
+        <button style={{ minHeight: 44 }} disabled={busy || cancelClips.isPending}
+          onClick={() => setVideoBatch({ pending: true, queue_id: queueId })}>Review remaining clips</button>
+        <button className="ghost" style={{ minHeight: 44 }} disabled={busy || cancelClips.isPending}
+          onClick={() => cancelClips.mutate(queueId)}>Cancel queue</button>
+      </div>
+    </div>
+  );
   const ratesFor = (model: string) => {
     const info = models?.[model || proj.settings.video_model];
     return info?.kind === "video" ? info.estimates : undefined;
@@ -1537,6 +1620,7 @@ export default function ProjectBoard() {
   if (!tab || tab === "sequence") {
     return <>
       {imageBatch && <ImageBatchDialog project={proj} batch={imageBatch} onClose={() => setImageBatch(null)} refresh={refresh} />}
+      {clipQueue}
       {!imageBatch && queue.data && remainingBatch && <div className="generation-queue saved-queue">
         <span>{queue.data.items.filter(i => i.state === "completed").length} of {queue.data.items.length} images saved
           {" · "}{remainingBatch.model}
@@ -2120,6 +2204,7 @@ export default function ProjectBoard() {
       </>}
 
       {activeTab === "clips" && <>
+      {clipQueue}
       {editingDraft && <DraftModelDialog project={proj} clip={editingDraft}
         onClose={() => setEditingDraft(null)} refresh={refresh} />}
       <div className="row" style={{ marginBottom: 10 }}>
@@ -2127,7 +2212,7 @@ export default function ProjectBoard() {
         {videoBatch && <VideoBatchDialog project={proj} batch={videoBatch}
           onClose={() => setVideoBatch(null)} refresh={refresh} />}
         <button className="ghost" onClick={() => setVideoBatch({ pending: true })}
-          disabled={busy || pending.length === 0 || !models || pending.some(needsModel)}>
+          disabled={busy || !!queueId || pending.length === 0 || !models || pending.some(needsModel)}>
           Generate {pending.length} pending{pending.length > 0 && pendingTotal !== undefined && ` (~$${pendingTotal.toFixed(3)})`}
         </button>
         {videoBatchButton(false, proj.clip_targets)}
@@ -2389,13 +2474,17 @@ export default function ProjectBoard() {
         {proj.pending_text?.map(row => (
           <div key={row.attempt}>
             {row.model} · {new Date(row.created_at).toLocaleString()} · ${row.usd.toFixed(6)} reserved
-            {profileDoc?.owned && <button className="ghost" disabled={!!busy} onClick={() => {
-              const value = window.prompt("Check provider activity and enter the actual charge in USD. Enter 0 only if no charge was made.");
-              if (!value?.trim()) return;
-              const amount = Number(value);
-              if (!Number.isFinite(amount) || amount < 0) return toastError("Enter a nonnegative amount.");
-              api.confirmTextCharge(prof, slug, row.attempt, amount).then(refresh).catch(e => toastError(String(e)));
-            }}>Record charge</button>}
+            {profileDoc?.owned && (proj.private_beta ?
+              <button className="ghost" disabled={!!busy} onClick={() =>
+                api.confirmTextCharge(prof, slug, row.attempt).then(refresh).catch(e => toastError(String(e)))
+              }>Check shared charge</button> :
+              <button className="ghost" disabled={!!busy} onClick={() => {
+                const value = window.prompt("Check provider activity and enter the actual charge in USD. Enter 0 only if no charge was made.");
+                if (!value?.trim()) return;
+                const amount = Number(value);
+                if (!Number.isFinite(amount) || amount < 0) return toastError("Enter a nonnegative amount.");
+                api.confirmTextCharge(prof, slug, row.attempt, amount).then(refresh).catch(e => toastError(String(e)));
+              }}>Record charge</button>)}
           </div>
         ))}
         {!!proj.prior_cost_usd && (

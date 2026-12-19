@@ -17,7 +17,12 @@ export function useModels() {
     queryKey: ["models"],
     queryFn: () => api.models(),
     staleTime: 60_000,
-    refetchInterval: 300_000,
+    refetchInterval: query => {
+      const now = Date.now();
+      const expiries = Object.values(query.state.data ?? {})
+        .map(m => (m.expires_at ?? 0) * 1000 - now).filter(ms => ms > 0);
+      return Math.min(300_000, ...expiries);
+    },
   });
 }
 

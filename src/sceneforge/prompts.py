@@ -7,12 +7,12 @@ project suffix always applies.
 
 Scenes tied to a character/outfit additionally get identity and
 garment-fidelity clauses that refer to the reference images in the
-order ops.py sends them: character refs first, then item photos.
+order ops.py sends them: character views, pinned memory, scene and project references, then style.
 """
 
 from .config import generate_structured_text, generate_text
 from .context import resolve, with_direction
-from .project import Project, Scene
+from .project import Character, Project, Scene
 
 ENHANCE_SYSTEM = (
     "You are a prompt engineer for AI image generation models (FLUX, Stable Diffusion). "
@@ -93,12 +93,7 @@ def build_anchor(mood: str, palette: str, lighting: str, extra: str = "") -> str
     return ", ".join(p.strip() for p in parts if p.strip())
 
 
-def _character_clause(project: Project, scene: Scene, profile=None) -> str | None:
-    if not scene.character_id:
-        return None
-    from .profile import resolve_character
-    character, _ = resolve_character(project, profile, scene.character_id)
-    n = len(character.reference_images)
+def _character_clause(character: Character, n: int) -> str | None:
     if n == 0:
         return None
     which = "first reference image" if n == 1 else f"first {n} reference images"
@@ -110,16 +105,18 @@ def _character_clause(project: Project, scene: Scene, profile=None) -> str | Non
     )
 
 
-def _garment_clause(project: Project, scene: Scene) -> str | None:
-    garments = [r for r in scene.refs if r.role == "garment" and r.file]
-    if not garments:
+def _garment_clause(scene: Scene, offset: int, limit: int | None) -> str | None:
+    photos = (ref for ref in scene.refs if ref.file)
+    items = [(i, ref.label) for i, ref in enumerate(photos, offset + 1)
+             if (limit is None or i <= limit) and ref.role == "garment" and ref.label]
+    if not items:
         return None
-    listing = ", ".join(f"({i}) {r.label}" for i, r in enumerate(garments, 1) if r.label)
-    if not listing:
-        return None
+    photos_label = "reference image" if len(items) == 1 else "reference images"
+    positions = ", ".join(str(i) for i, _ in items)
+    listing = ", ".join(f"({i}) {label}" for i, (_, label) in enumerate(items, 1))
     return (
-        "The subject is wearing exactly the clothing items shown in the remaining "
-        f"reference images, in order: {listing}. Reproduce every garment "
+        f"The subject is wearing exactly the clothing items shown in {photos_label} "
+        f"{positions}, in order: {listing}. Reproduce every garment "
         "faithfully — fabric texture, exact colors, patterns, prints, logos, "
         "buttons, and silhouette must match the reference photos. Do not "
         "restyle, recolor, or simplify any item"
@@ -127,20 +124,28 @@ def _garment_clause(project: Project, scene: Scene) -> str | None:
 
 
 def compose_prompt(project: Project, scene: Scene, profile=None,
-                   enhanced_description: str | None = None) -> str:
+                   enhanced_description: str | None = None, *, reference_limit: int | None = None) -> str:
     anchor = scene.style_override or project.style.anchor
     description = enhanced_description or scene.description
     if scene.pose:
         description = f"{description.rstrip('.')}. Pose: {scene.pose}"
     suffix = project.style.suffix
-    has_garments = any(r.role == "garment" for r in scene.refs)
-    if has_garments and suffix == DEFAULT_SUFFIX:
+    character_clause = None
+    offset = sum(len(pin["files"]) for pin in scene.active_memory())
+    if scene.character_id:
+        from .profile import resolve_character
+        character, _ = resolve_character(project, profile, scene.character_id)
+        count = len(character.reference_images)
+        offset += count
+        character_clause = _character_clause(character, count if reference_limit is None else min(count, reference_limit))
+    garment_clause = _garment_clause(scene, offset, reference_limit)
+    if garment_clause and suffix == DEFAULT_SUFFIX:
         suffix = OUTFIT_SUFFIX
     parts = [
         anchor,
         description,
-        _character_clause(project, scene, profile=profile),
-        _garment_clause(project, scene),
+        character_clause,
+        garment_clause,
         suffix,
     ]
     cleaned = [p.strip().rstrip(".") for p in parts if p and p.strip()]

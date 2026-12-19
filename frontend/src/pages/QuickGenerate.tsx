@@ -1,3 +1,4 @@
+import { BetaMediaNotice } from "../components/GenerationReview";
 import JobBanner from "../components/JobBanner";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -126,6 +127,7 @@ function QuickComposer({ prof }: { prof: string }) {
           <strong>{quote.cost_usd ? `Budget reservation $${quote.cost_usd.toFixed(6)}` : "Free"}</strong>
           {quote.budget_usd > 0 && <p>Project remaining ${(quote.budget_usd - quote.spent_usd).toFixed(4)}</p>}
           {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
+          {quote.beta && quote.cost_usd > 0 && <BetaMediaNotice models={quote.models ?? row.models ?? []} />}
           {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining $${quote.beta.remaining.toFixed(4)}`}</p>}
           {models?.[model]?.priced_at && <p className="muted">Price checked {new Date(models[model].priced_at! * 1000).toLocaleString()}</p>}
           <div className="row" style={{ marginTop: 16 }}>

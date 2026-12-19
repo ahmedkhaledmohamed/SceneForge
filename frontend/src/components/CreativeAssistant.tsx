@@ -75,6 +75,10 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
         <pre>{reply.context}</pre></details>
       <p>Reserve <b>{usd(reply.reservation)}</b> for one text request. The final cost depends on usage.
         Reference labels are included. Images and videos stay in Studio.</p>
+      {reply.priced_at != null && <small>Price checked {new Date(reply.priced_at * 1000).toLocaleString()}</small>}
+      <div>{[
+        ["Project", reply.project_remaining], ["Profile", reply.profile_remaining], ["Shared beta", reply.beta_remaining],
+      ].map(([label, value]) => typeof value === "number" && <div key={label}>{label} remaining {usd(value)}</div>)}</div>
     </>}
     {reply?.suggestions && <>
       <small>{reply.cost == null ? usd(reply.reservation) + " held pending verification" : usd(reply.cost) + " charged"}</small>

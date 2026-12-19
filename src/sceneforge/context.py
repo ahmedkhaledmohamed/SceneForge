@@ -78,6 +78,9 @@ def resolve(profile, project, scene=None, *, shared_only=False):
     if scene and not shared_only and scene.active_memory():
         pins = scene.active_memory()
         snapshot["memory"] = [{k: pin[k] for k in ("id", "version", "name")} for pin in pins]
+        for record, pin in zip(snapshot["memory"], pins):
+            if "all_views" in pin:
+                record["selected_views"] = [i + 1 for i, file in enumerate(pin["all_views"]) if file in pin["files"]]
         notes = [pin["instructions"] for pin in pins if pin["instructions"]]
         if notes:
             applied["memory"] = "\n".join(notes)

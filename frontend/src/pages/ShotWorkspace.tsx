@@ -1,3 +1,4 @@
+import { RegionMask } from "../components/MaskEditor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -7,7 +8,7 @@ import MemoryPicker from "../components/MemoryPicker";
 import GenerationLibrary from "../components/GenerationLibrary";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
-import { ModelCatalog, plannedPrice } from "../components/ModelPills";
+import { ModelCatalog, plannedPrice, withAudioPrice } from "../components/ModelPills";
 import { useModels } from "../hooks";
 import type { Direction, Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
@@ -38,7 +39,7 @@ type Props = {
     model: string;
     additional: boolean;
     queue: boolean;
-    refine?: { file: string; instruction: string };
+    refine?: { file: string; instruction: string; mask?: string };
     options: number;
   }) => void;
   reviewVideo: (id: string) => void;
@@ -108,7 +109,7 @@ export default function ShotWorkspace(props: Props) {
     queryFn: () => api.getSettings(prof),
     enabled: !!profile?.owned,
   });
-  const { data: budget } = useQuery({
+  const { data: budget, isError: budgetError } = useQuery({
     queryKey: ["beta-budget", p.spent_usd, p.job?.status],
     queryFn: api.betaBudget,
     enabled: !!p.beta_media,
@@ -117,7 +118,6 @@ export default function ShotWorkspace(props: Props) {
   const model = choices[mode];
   const info = models.data?.[model];
   const seconds = video ? length ?? info?.default_seconds ?? 5 : 5;
-  const basePrice = info?.estimates[seconds];
   const [assistant, openAssistant] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [textModes, setTextModes] = useState<Record<string, boolean>>({});
@@ -180,6 +180,9 @@ export default function ShotWorkspace(props: Props) {
     : view && "index" in view
       ? view
       : undefined;
+  const [draftRegion, setRegion] = useState<{file: string; model: string; mask: string} | null>(null);
+  const region = draftRegion && draftRegion.file === frame?.file ? draftRegion : null;
+  const incompatibleRegion = region && (model !== region.model || !info?.supports_mask);
   const anchor = takes.find(t => t.file === pinned && t !== view);
   const other = anchor ?? (selected && selected !== view ? selected : takes.find((t) => t !== view));
   const compare = !!anchor;
@@ -209,16 +212,21 @@ export default function ShotWorkspace(props: Props) {
   const savedControls = priorClip?.context?.controls;
   const originalMotion: MotionControls = { subject: savedControls?.subject, camera: savedControls?.camera,
     end: savedControls?.end_frame ? priorClip?.source_images[1] : undefined, audio: savedControls?.generate_audio };
-  const movement = controls[key] ?? originalMotion;
+  const videoDraft = draftKey("video");
+  const movement = controls[videoDraft] ?? originalMotion;
   function adjust(patch: MotionControls) {
     setControls(all => ({...all, [key]: {...movement, ...patch}}));
   }
   const endFee = video && movement.end ? info?.input_fee ?? 0 : 0;
+  const priced = info && withAudioPrice(info, movement.audio);
+  const basePrice = priced?.estimates[seconds];
   const price = basePrice == null ? undefined : basePrice + endFee;
   const endChoices = scenes.flatMap((scene, i) => scene.images.map((image, j) => ({
     file: image.file, name: "Scene " + (i+1) + " · Image " + (j+1),
   })));
-  const missingEnd = movement.end && !endChoices.some(item => item.file === movement.end);
+  const [unreadableEnd, setUnreadableEnd] = useState("");
+  const absentEnd = movement.end && !endChoices.some(item => item.file === movement.end);
+  const missingEnd = absentEnd || (!!movement.end && unreadableEnd === movement.end);
   const incompatibleAspect = !!info?.aspect_ratios?.length && !info.aspect_ratios.includes(settings.aspect);
   const unsupportedMotion = incompatibleAspect || (movement.end && (!info?.supports_last_frame || missingEnd)) ||
     (movement.audio != null && !info?.supports_audio);
@@ -253,21 +261,24 @@ export default function ShotWorkspace(props: Props) {
     [asset.label, asset.role, ...asset.tags, asset.role === "background" ? "location" : "",
       asset.role === "prop" ? "object product" : ""].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   const characterRefs = character?.reference_images ?? [];
-  const memoryViews = sc?.memory_pins?.filter(pin => pin.shot_id === shotId).flatMap(pin => pin.files).length ?? 0;
-  const refCount = memoryViews + (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
+  const memoryViews = sc?.memory_pins?.filter(pin => pin.shot_id === shotId).flatMap(pin =>
+    pin.files.map(path => ({ path, label: pin.name + " · v" + pin.version + " · view " +
+      ((pin.all_views ?? pin.files).indexOf(path) + 1) }))) ?? [];
   const referenceNames = [
     ...characterRefs.map((_, i) => character!.name + " " + (i + 1)),
-    ...(sc?.refs ?? []).map(r => r.label || r.file),
+    ...memoryViews.map(view => view.label),
+    ...(sc?.refs ?? []).filter(r => r.file).map(r => r.label || r.file),
     ...p.refs.map(r => r.label || r.file),
     ...(p.style.reference_image ? ["Project style"] : []),
   ];
+  const refCount = referenceNames.length;
   const projectText = direction?.text ?? p.direction?.text ?? "";
   const remaining = Math.min(
     p.beta_media ? budget?.remaining ?? 0 : Infinity,
     p.budget_usd ? p.budget_usd - p.spent_usd : Infinity,
     p.profile_budget_usd ? p.profile_budget_usd - (p.profile_spent_usd ?? 0) : Infinity,
   );
-  const budgetPending = p.beta_media && (!budget || budget.unavailable);
+  const budgetPending = p.beta_media && (budgetError || !budget || budget.unavailable);
   const over = !budgetPending && price != null && price > 0 && quantity * price > remaining + 1e-9;
   const source = sc?.shots ?? [];
   const previous = sc && {
@@ -398,7 +409,8 @@ export default function ShotWorkspace(props: Props) {
     );
   }
   const sequenceUrl = path + "?tab=sequence" + (sc ? "&scene=" + encodeURIComponent(sc.id) : "");
-  const noPrice = models.isError || info?.kind !== mode || info.price_unavailable || price == null;
+  const noPrice = models.isError || info?.kind !== mode || info.price_unavailable || price == null ||
+    (info.expires_at != null && info.expires_at * 1000 <= Date.now());
   const needsProvider =
     providers &&
     ((info?.backend === "runpod" && !providers.has_runpod) ||
@@ -737,18 +749,33 @@ export default function ShotWorkspace(props: Props) {
                   <form key={frame.file} onSubmit={event => {
                     event.preventDefault();
                     const instruction = String(new FormData(event.currentTarget).get("instruction") ?? "").trim();
-                    if (!instruction) return;
+                    if (!instruction || incompatibleRegion || (region && !region.mask)) return;
                     refineDialog.current?.close();
                     props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true,
-                      options: variations, queue: variations > 1, refine: { file: frame.file, instruction } });
+                      options: region ? 1 : variations, queue: !region && variations > 1,
+                      refine: { file: frame.file, instruction, mask: region?.mask } });
                   }}>
                     <div className="section-line"><b>Refine image · {label(model)}</b>
                       <button type="button" onClick={() => refineDialog.current?.close()}>Close</button></div>
-                    <img src={file(frame.file)} alt="Image to refine" style={{width:"100%",height:"24vh",objectFit:"contain"}} />
-                    <p>This frame is the only reference. Its saved direction stays with it. The model can redraw the entire image, including areas you don’t mention.</p>
+                    {region ? <>
+                      <RegionMask source={file(frame.file)} mask={region.mask}
+                        change={mask => setRegion({ ...region, mask })} />
+                      <button type="button" onClick={() => setRegion(null)}>Discard mask</button>
+                      {incompatibleRegion ? <p role="alert">Switch back to {label(region.model)} or discard the mask to refine the full image.</p>
+                        : <p>Paint the area to change. Inverted colors show the selection. Review one edit at a time.</p>}
+                    </> : <>
+                      <img src={file(frame.file)} alt="Image to refine" style={{width:"100%",height:"24vh",objectFit:"contain"}} />
+                      <p>This frame is the only reference. The model can redraw the entire image.</p>
+                      {info?.supports_mask ? <button type="button"
+                        onClick={() => setRegion({ file: frame.file, model, mask: "" })}>Edit region</button>
+                        : <p>Region editing is unavailable with this model.</p>}
+                    </>}
                     <label>What should change?<textarea name="instruction" maxLength={4000} required /></label>
                     {!info?.max_refs ? <p>Choose an image model that accepts a reference first.</p> :
-                      <button disabled={locked || denied || noPrice || over || !!unsupported}>Review {variations} {variations === 1 ? "image" : "images"}</button>}
+                      <button disabled={locked || denied || noPrice || !!unsupported || !!incompatibleRegion ||
+                        (region ? !region.mask || (price != null && price > 0 && price > remaining + 1e-9) : over)}>
+                        {region ? "Review region edit" : `Review ${variations} ${variations === 1 ? "image" : "images"}`}
+                      </button>}
                   </form>
                 </dialog>}
                 <dialog ref={historyDialog} className="take-history" aria-label="Take history">
@@ -884,13 +911,16 @@ export default function ShotWorkspace(props: Props) {
                     <select aria-label="Ending frame" disabled={locked} value={movement.end ?? ""}
                       onChange={e => adjust({end:e.target.value})}>
                       <option value="">No ending frame</option>
-                      {missingEnd && <option value={movement.end}>Unavailable</option>}
+                      {absentEnd && <option value={movement.end}>Unavailable</option>}
                       {endChoices.map(item => <option key={item.file} value={item.file}>{item.name}</option>)}
                     </select>
                     {!!endFee && <small>Ending frame adds {money(endFee)} to this clip.</small>}
-                    {movement.end && !missingEnd && <img className="end-preview" src={file(movement.end)} alt="Ending frame preview" />}
+                    {movement.end && !absentEnd && <img key={movement.end} className="end-preview" hidden={!!missingEnd}
+                      src={file(movement.end)} alt="Ending frame preview"
+                      onLoad={() => setUnreadableEnd("")} onError={() => setUnreadableEnd(movement.end!)} />}
                     {movement.end && (!info?.supports_last_frame || missingEnd) &&
-                      <span role="alert">Remove the ending frame or choose an available frame and compatible model.</span>}
+                      <span role="alert">{missingEnd ? "Ending frame unavailable. Choose another image or select No ending frame."
+                          : "Remove the ending frame or choose a compatible model."}</span>}
                   </label>}
                   {(info?.supports_audio || movement.audio != null) && <label>Generated audio
                     <select aria-label="Generated audio" disabled={locked} value={movement.audio == null ? "" : String(movement.audio)}
@@ -988,7 +1018,9 @@ export default function ShotWorkspace(props: Props) {
                   )}
                 </div>
                 <div className="model-field">
-                  <ModelCatalog project={p} refs={refCount} kind={mode} value={model} duration={video ? seconds : length} remaining={budgetPending ? undefined : remaining}
+                  <ModelCatalog project={p} refs={refCount} quantity={variations}
+                    textOnly={textModes[videoDraft] ?? !frame} endFrame={!!movement.end} audio={movement.audio}
+                    kind={mode} value={model} duration={video ? seconds : length} remaining={budgetPending ? undefined : remaining}
                     onChange={(id, kind) => {
                       setMode(kind);
                       choose({ ...choices, [kind]: id });
@@ -1130,7 +1162,10 @@ export default function ShotWorkspace(props: Props) {
                           <img key={ref} src={character?.id.startsWith("pchar-") ? profileMedia(prof, ref) : file(ref)}
                             alt={character?.name} title={"Character · " + character?.name} />
                         ))}
-                        {sc.refs.map((r, i) => (
+                        {memoryViews.map(({ path, label }, i) => (
+                          <img key={path + i} src={file(path)} alt={label} title={label} />
+                        ))}
+                        {sc.refs.map((r, i) => r.file && (
                           <button
                             key={r.file}
                             disabled={locked}
@@ -1308,7 +1343,7 @@ export default function ShotWorkspace(props: Props) {
                   <button className="action" disabled={blocked} onClick={() => run(generate)}>
                     <Icon name="spark" size={19} />
                     {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : quantity === 1 ? "Generate image" : "Generate " + quantity + " images"}
-                    {!noPrice && <b>{price === 0 ? "Free" : "~" + money(quantity * (plannedPrice(info, seconds, refCount) + endFee))}</b>}
+                    {!noPrice && <b>{price === 0 ? "Free" : "~" + money(quantity * (plannedPrice(priced!, seconds, refCount) + endFee))}</b>}
                   </button>
                   <small>
                     {!video && settings.auto_enhance

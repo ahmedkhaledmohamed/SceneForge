@@ -177,3 +177,109 @@ export default function MaskEditor({ imageUrl, onApply, onCancel, busy }: MaskEd
     </div>
   );
 }
+
+const overlay: React.CSSProperties = {
+  position: "absolute", inset: 0, width: "100%", height: "100%", mixBlendMode: "difference",
+};
+
+export function RegionMask({ source, mask, change }: {
+  source: string; mask: string; change?: (mask: string) => void;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [brush, setBrush] = useState(28);
+  const [erase, setErase] = useState(false);
+  const [ready, setReady] = useState(false);
+  const initial = useRef(mask);
+  const [cursor, setCursor] = useState({ x: .5, y: .5 });
+  const [showCursor, setShowCursor] = useState(false);
+  function keyboardPaint(event: React.KeyboardEvent<HTMLCanvasElement>) {
+    if (!ready || !change || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(event.key)) return;
+    event.preventDefault();
+    setShowCursor(true);
+    const el = event.currentTarget;
+    const rect = el.getBoundingClientRect();
+    const { x, y } = cursor;
+    const step = event.shiftKey ? 1 : brush / 2;
+    const dx = Number(event.key === "ArrowRight") - Number(event.key === "ArrowLeft");
+    const dy = Number(event.key === "ArrowDown") - Number(event.key === "ArrowUp");
+    setCursor({
+      x: Math.min(1, Math.max(0, x + dx * step / rect.width)),
+      y: Math.min(1, Math.max(0, y + dy * step / rect.height)),
+    });
+    if (event.key !== " " || event.repeat) return;
+    const ctx = el.getContext("2d")!;
+    ctx.save();
+    ctx.fillStyle = erase ? "black" : "white";
+    ctx.beginPath();
+    ctx.arc(x * el.width, y * el.height, brush * el.width / rect.width / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    change(el.toDataURL().split(",")[1]);
+  }
+  function load(image: HTMLImageElement) {
+    const el = canvas.current;
+    if (!el || image.naturalWidth * image.naturalHeight > 16_777_216) return;
+    el.width = image.naturalWidth;
+    el.height = image.naturalHeight;
+    const ctx = el.getContext("2d")!;
+    ctx.fillRect(0, 0, el.width, el.height);
+    if (!initial.current) return setReady(true);
+    const saved = new Image();
+    saved.onload = () => {
+      ctx.drawImage(saved, 0, 0);
+      setReady(true);
+    };
+    saved.src = "data:image/png;base64," + initial.current;
+  }
+  function paint(event: React.PointerEvent<HTMLCanvasElement>) {
+    const el = event.currentTarget;
+    if (!ready || !event.isPrimary) return;
+    const rect = el.getBoundingClientRect();
+    const ctx = el.getContext("2d")!;
+    const x = (event.clientX - rect.left) * el.width / rect.width;
+    const y = (event.clientY - rect.top) * el.height / rect.height;
+    if (event.type === "pointerdown") {
+      el.setPointerCapture(event.pointerId);
+      ctx.lineWidth = brush * el.width / rect.width;
+      ctx.lineCap = ctx.lineJoin = "round";
+      ctx.strokeStyle = erase ? "black" : "white";
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+    }
+    if (!el.hasPointerCapture(event.pointerId)) return;
+    ctx.lineTo(x, y);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+  }
+  return <>
+    <div style={{ position: "relative", width: "fit-content", maxWidth: "100%", isolation: "isolate", margin: "auto" }}>
+      <img src={source} alt="Image to refine" onLoad={e => load(e.currentTarget)}
+        style={{ display: "block", maxWidth: "100%", maxHeight: change ? "36vh" : "24vh" }} />
+      {change ? <canvas ref={canvas} aria-label="Paint the region to edit. Move with arrows, hold Shift for smaller steps and press Space to apply."
+        tabIndex={0} onKeyDown={keyboardPaint}
+        onFocus={e => { if (e.currentTarget.matches(":focus-visible")) setShowCursor(true); }}
+        onBlur={() => setShowCursor(false)}
+        style={{ ...overlay, touchAction: "none", cursor: "crosshair" }}
+        onPointerDown={e => { setShowCursor(false); paint(e); }} onPointerMove={paint}
+        onLostPointerCapture={e => change(e.currentTarget.toDataURL().split(",")[1])} />
+        : <img src={"data:image/png;base64," + mask} alt="Selected region" style={overlay} />}
+      {showCursor && <span aria-hidden style={{
+        position: "absolute", pointerEvents: "none", left: cursor.x * 100 + "%", top: cursor.y * 100 + "%",
+        transform: "translate(-50%, -50%)", width: brush, height: brush, borderRadius: "50%",
+        border: "2px solid white", outline: "1px solid black",
+      }} />}
+    </div>
+    {change && <>
+      <small>Use arrow keys to move the brush. Hold Shift for fine steps. Press Space to apply.</small>
+      <label>Brush size<input type="range" min="4" max="96" value={brush}
+        onChange={e => setBrush(Number(e.target.value))} /></label>
+      <button type="button" aria-pressed={erase} onClick={() => setErase(!erase)}>{erase ? "Switch to brush" : "Erase"}</button>
+      <button type="button" onClick={() => {
+        const el = canvas.current!;
+        el.getContext("2d")!.fillRect(0, 0, el.width, el.height);
+        change("");
+      }}>Clear</button>
+    </>}
+  </>;
+}

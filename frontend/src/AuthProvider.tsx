@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { getAuthToken, setAuthToken } from "./api";
+import { useQueryClient } from "@tanstack/react-query";
+import { endSession, getAuthToken, setAuthToken } from "./api";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
@@ -38,6 +39,32 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   const [preferences, setPreferences] = useState<UserPreferences>({});
   const [loading, setLoading] = useState(true);
   const [sessionError, setSessionError] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const cache = useQueryClient();
+
+  useEffect(() => {
+    function closeWorkspace() {
+      setClosed(true);
+      cache.clear();
+      window.location.replace("/landing/");
+    }
+    function checkAccount() {
+      const token = getAuthToken();
+      if (token === localStorage.getItem("sf_token")) return;
+      if (token) endSession(token);
+      else closeWorkspace();
+    }
+    window.addEventListener("sf-session-ended", closeWorkspace);
+    window.addEventListener("storage", checkAccount);
+    window.addEventListener("pageshow", checkAccount);
+    document.addEventListener("visibilitychange", checkAccount);
+    return () => {
+      window.removeEventListener("sf-session-ended", closeWorkspace);
+      window.removeEventListener("storage", checkAccount);
+      window.removeEventListener("pageshow", checkAccount);
+      document.removeEventListener("visibilitychange", checkAccount);
+    };
+  }, [cache]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -66,9 +93,9 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
         return response.json();
       })
       .then(data => {
-        if (!active) return;
+        if (!active || token !== getAuthToken()) return;
         if (data?.user === null) {
-          setAuthToken(null);
+          endSession(token);
         } else if (typeof data?.user?.id === "string" && data.user.id) {
           setUser(data.user);
           setPreferences(data.preferences ?? {});
@@ -91,18 +118,16 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     };
   }, []);
 
-  const logout = async () => {
+  const logout = () => {
     const token = getAuthToken();
     if (token) {
-      await fetch(`${API_BASE}/auth/logout`, {
+      void fetch(`${API_BASE}/auth/logout`, {
+        keepalive: true,
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});
+      endSession(token);
     }
-    setAuthToken(null);
-    setUser(null);
-    setPreferences({});
-    window.location.href = "/landing/";
   };
 
   const updatePreferences = async (prefs: Partial<UserPreferences>) => {
@@ -124,6 +149,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     } catch { /* silent */ }
   };
 
+  if (closed) return null;
   if (sessionError) {
     return (
       <main className="shell">

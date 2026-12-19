@@ -78,8 +78,13 @@ export function plannedPrice(model: ModelInfo, seconds: number, refs: number) {
     model.planned_price ?? model.estimates[seconds];
 }
 
-export function ModelCatalog({ kind, value, duration, remaining, onChange, project, refs }: {
-  project: Project; refs: number;
+export function withAudioPrice(model: ModelInfo, audio?: boolean) {
+  const estimates = audio == null ? undefined : model.audio_estimates?.[audio ? "on" : "off"];
+  return estimates ? { ...model, estimates } : model;
+}
+
+export function ModelCatalog({ kind, value, duration, remaining, onChange, project, refs, quantity, textOnly, endFrame, audio }: {
+  project: Project; refs: number; quantity: number; textOnly: boolean; endFrame: boolean; audio?: boolean;
   kind: MediaKind; value: string; duration?: number; remaining?: number;
   onChange: (id: string, kind: MediaKind) => void;
 }) {
@@ -110,49 +115,66 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     ...project.scenes.flatMap(scene => [...scene.images, ...scene.clips.filter(c => c.status === "completed")]),
     ...project.clips.filter(c => c.status === "completed"),
   ].sort((a,b) => b.created_at.localeCompare(a.created_at)) : [];
-  function row([key, model]: [string, ModelInfo & {
-    supports_last_frame?: boolean; reference_only?: boolean; supports_text_video?: boolean;
-  }]) {
+  function row([key, model]: [string, ModelInfo]) {
+    model = withAudioPrice(model, audio);
     const vendor = model.id?.split("/")[0] ?? "";
     const maker = model.backend === "fake" ? "Demo" : model.backend === "runpod" ? "RunPod" :
       makers[vendor] ?? vendor.replace(/^./, c => c.toUpperCase());
     const seconds = model.kind === "video" && duration && model.estimates[duration] != null
       ? duration : model.default_seconds ?? 5;
-    const cost = model.estimates[seconds];
+    const video = model.kind === "video";
+    const count = video ? 1 : quantity;
+    const extra = video && endFrame && model.supports_last_frame ? model.input_fee ?? 0 : 0;
+    const cost = (model.estimates[seconds] + extra) * count;
+    const estimate = (plannedPrice(model, seconds, refs) + extra) * count;
+    const expired = model.expires_at != null && model.expires_at * 1000 <= Date.now();
+    const noPrice = model.price_unavailable || !Number.isFinite(cost) || expired ||
+      (model.backend === "openrouter" && (!model.priced_at || models.isError));
     const backend = model.backend ?? "";
     const info = directory.data;
     const catalog = info?.catalog[model.kind];
     const listing = catalog?.[model.id ?? ""];
     const configured = info?.configured[backend];
+    const changed = listing && model.route_revision && (listing.revision !== model.route_revision[0] ||
+      (listing.created ?? null) !== model.route_revision[1]);
     const preview = model.preview_reason ||
-      (model.price_unavailable || cost == null || (backend === "openrouter" && !model.priced_at) ? "No current price" :
+      (expired ? "Price expired. Refresh models." : noPrice ? "No current price" :
+       changed ? "Model revision changed. Refresh prices." :
+       backend === "openrouter" && directory.isError ? "Unable to verify provider availability" :
        info && !info.allowed ? "This profile hasn’t granted generation access" :
        configured === false ? "Provider is not configured for this profile" :
+       backend === "openrouter" && info && !catalog ? "Provider listing unavailable" :
        backend === "openrouter" && catalog && !listing ? "No longer in the provider catalog" :
        !info && backend !== "fake" ? directory.isError ? "Unable to check configuration" : "Checking configuration…" : "");
     const route = [backend, model.id, backend === "openrouter" && listing?.revision !== model.id && listing?.revision].filter(Boolean).join(" · ");
     const rate = model.priced_at ? "Price checked " + new Date(model.priced_at * 1000).toLocaleString() : "";
     const roles = model.reference_only ? "Reference image" : model.supports_last_frame ? "Start + end frames" :
       model.supports_i2v === true ? "Start frame" : "Text only";
-    const price = model.backend === "fake" ? "Free" : cost == null || model.price_unavailable ||
-      (model.backend === "openrouter" && !model.priced_at) ? "No price" :
-      "~" + usd.format(plannedPrice(model, seconds, refs)) + (model.kind === "video" ? " / " + seconds + "s" : "");
-    const reason = preview || (cost > 0 && remaining == null ? "Waiting for a verified budget" :
-      cost > (remaining ?? Infinity) ? "Exceeds available budget" : "");
+    const price = model.backend === "fake" ? "Free" : noPrice || changed ? "No price" :
+      "~" + usd.format(estimate) + (video ? " / " + seconds + "s" : count > 1 ? " / " + count + " images" : "");
+    const capacity = model.max_refs ?? 0;
+    const mismatch = model.aspect_ratios?.length && !model.aspect_ratios.includes(project.settings.aspect)
+      ? "Doesn’t support " + project.settings.aspect :
+      !video ? (capacity < refs ? "Only " + capacity + " of " + refs + " references fit" : "") :
+      endFrame && !model.supports_last_frame ? "Doesn’t support an ending frame" :
+      audio != null && !model.supports_audio ? "Can’t apply the selected audio setting" :
+      textOnly && !model.supports_text_video ? "Requires a starting frame" :
+      !textOnly && model.supports_i2v === false ? "Skips the starting frame" :
+      duration && model.estimates[duration] == null ? "Changes duration to " + seconds + "s" : "";
+    const fits = !mismatch;
+    const reason = preview || mismatch || (cost > 0 && remaining == null ? "Waiting for a verified budget" :
+      cost > 0 && cost > (remaining ?? Infinity) + 1e-9 ? "Exceeds available budget" : "");
     const samples = examples.filter(t => t.model === key && t.file);
     const sample = samples[0];
     const liked = samples.some(t => t.meta.favorite === true || ("kept" in t && t.kept));
     const time = sample?.meta.elapsed_seconds;
     const resolution = model.kind === "video" ? model.resolutions?.[0] : model.image_options?.resolution;
-    const capacity = model.kind === "image" ? model.max_refs ?? 0 : 0;
-    const fits = model.kind === "image" ? capacity >= refs : !duration || model.estimates[duration] != null;
-    const detail = model.kind === "image" ? (fits ? capacity + " refs" : "Only " + capacity + " of " + refs + " refs")
-      : (fits ? roles : "Changes duration to " + seconds + "s");
+    const detail = video ? roles + (extra ? " · Ending frame included" : "") : capacity + " refs";
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
-    return { key, model, maker, price, preview, route, rate, liked,
+    return { key, model, maker, price, preview, route, rate, liked, showHold: !noPrice && !changed && model.planned_price != null,
       evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : "No project result yet",
       name: displayName(key), reason, fits, cost, specs,
-      estimate: plannedPrice(model, seconds, refs), seconds,
+      estimate, seconds,
       time: typeof time === "number" ? time : undefined,
       src: sample ? media(project.profile, project.slug, sample.file) : undefined };
   }
@@ -259,7 +281,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           <strong>{r.name}</strong><small>{r.specs}</small>
           <small>{r.route}</small><small>{r.evidence}</small><small>{r.rate}</small>
           <b>{r.price}</b>
-          {r.model.planned_price != null && <small>{usd.format(r.cost)} reserved · token billing</small>}
+          {r.showHold && <small>{usd.format(r.cost)} reserved · token billing</small>}
           <small>{r.time == null ? "No timing yet" : r.time + "s for last take"}</small>
           {r.reason && <small className="reason">{r.reason}</small>}
           <button className="action" onClick={() => choose(r)}>Use model</button>
@@ -274,17 +296,17 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
               <small>{r.evidence}{r.rate && " · " + r.rate}</small>
               {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
               {r.time != null && <small>Last take · {r.time}s</small>}</span>
-            <span>{r.price}{r.model.planned_price != null && <small>Hold {usd.format(r.cost)}</small>}</span>
+            <span>{r.price}{r.showHold && <small>Hold {usd.format(r.cost)}</small>}</span>
           </button>
           <div className="catalog-actions">
           <button type="button" className="catalog-star" aria-label={"Favorite " + r.name} aria-pressed={favorites.includes(r.key)}
             onClick={() => toggleFavorite(r.key)}>{favorites.includes(r.key) ? "★" : "☆"}</button>
-          <input type="checkbox" aria-label={"Compare " + r.name} checked={compare.includes(r.key)}
-            onChange={e => setCompare(e.target.checked ? [...compare,r.key] : compare.filter(k => k !== r.key))} />
+          <label className="catalog-compare"><input type="checkbox" aria-label={"Compare " + r.name} checked={compare.includes(r.key)}
+            onChange={e => setCompare(e.target.checked ? [...compare,r.key] : compare.filter(k => k !== r.key))} /></label>
           </div>
         </div>)}
       </div>}
-      <small>USD per take · Examples and timings come from this project.</small>
+      <small>USD for the selected quantity and duration · Examples and timings come from this project.</small>
     </dialog>
   </>;
 }

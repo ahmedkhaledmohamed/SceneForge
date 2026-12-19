@@ -23,7 +23,23 @@ export function setAuthToken(token: string | null) {
 
 export function getAuthToken() { return _authToken; }
 
+// A delayed response must never remove a newer sign-in in this browser.
+export function endSession(token: string) {
+  if (_authToken !== token) return;
+  _authToken = null;
+  if (localStorage.getItem("sf_token") === token) localStorage.removeItem("sf_token");
+  window.dispatchEvent(new Event("sf-session-ended"));
+}
+
+function checkSession(token: string | null) {
+  if (token !== _authToken || token !== localStorage.getItem("sf_token")) {
+    throw new Error("Session changed. Reopen Studio.");
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
+  checkSession(token);
   const headers = new Headers(init?.headers);
   if (_authToken && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${_authToken}`);
@@ -41,16 +57,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         const id = crypto.randomUUID();
         headers.set("Content-Type", encoded.headers.get("Content-Type")!);
         for (let offset = 0; offset < payload.size; offset += limit) {
+          checkSession(token);
           const last = offset + limit >= payload.size;
           headers.set("X-Studio-Part", `${id}/${offset / limit}/${last ? 1 : 0}`);
-          const response = await fetch(url, { ...init, headers, body: payload.slice(offset, offset + limit) });
+          const body = payload.slice(offset, offset + limit);
+          let response: Response;
+          try {
+            response = await fetch(url, { ...init, headers, body });
+          } catch (error) {
+            if (init.signal?.aborted) throw error;
+            // The last request can create media. Its outcome is unknown after a disconnect.
+            if (last) throw new Error("Upload confirmation was lost. Refresh and check for your file before uploading again.");
+            checkSession(token);
+            const retryHeaders = new Headers(headers);
+            retryHeaders.set("X-Studio-Retry", "1");
+            response = await fetch(url, { ...init, headers: retryHeaders, body });
+          }
           if (!response.ok || last) return response;
         }
       }
     }
+    checkSession(token);
     return fetch(url, { ...init, headers });
   };
   const response = await send();
+  checkSession(token);
   if (!response.ok) {
     let message = response.statusText;
     try {
@@ -59,9 +90,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* not json */
     }
-    if (response.status === 401) {
-      setAuthToken(null);
-    }
+    if (response.status === 401 && token) endSession(token);
     throw new Error(message);
   }
   const contentType = response.headers.get("content-type") ?? "";
@@ -87,10 +116,12 @@ export type SavedImageBatch = {
   regenerate: { scene: string; shot: string | null; file: string }[];
 } | {
   model: string; options: number; queue: true; scene_id: string; active_shot: string | null;
-  additional: true; refine?: { file: string; instruction: string };
+  additional: true; refine?: { file: string; instruction: string; mask?: string };
 };
 
-type ImageEstimate = {
+export type ReviewBalances = { profile_remaining?: number; media_priced_at?: number; cost_usd: number };
+
+type ImageEstimate = ReviewBalances & {
   serial?: boolean; planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
   rows: { predicted_usd?: number; max_usd?: number; scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
@@ -111,6 +142,7 @@ function p(prof: string, slug: string) {
 }
 
 export interface AssistantReply {
+  priced_at?: number; project_remaining?: number; profile_remaining?: number; beta_remaining?: number;
   shot_revision?: string; scene_revision?: string;
   reservation: number; confirmation?: string; context?: string; cost?: number | null; suggestions?: string[];
 }
@@ -185,7 +217,7 @@ export const api = {
       together: { status: string; dashboard?: string };
       runpod: { status: string; credit_balance?: number; spend_per_hr?: number };
     }>(`/profiles/${prof}/balance`),
-  confirmTextCharge: (prof: string, slug: string, attempt: string, usd: number) =>
+  confirmTextCharge: (prof: string, slug: string, attempt: string, usd?: number) =>
     request(`${p(prof, slug)}/text-charges/${attempt}`, json({ usd })),
   textRates: (prof: string, provider: string, model: string) =>
     request<{ input: number; output: number; low_input: number; low_output: number; priced_at: number }>(
@@ -349,6 +381,9 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}/select`, json({ image_index: imageIndex, shot_id: shotId, previous })),
 
   memory: (prof: string, slug: string) => request<VisualMemory[]>(`${p(prof, slug)}/memory`),
+  memoryPins: (prof: string, slug: string, item: VisualMemory) =>
+    request<{project: string; scene: string; shot: string | null; version: number}[]>(
+      `${p(prof, slug)}/memory/${encodeURIComponent(item.id)}/pins?scope=${item.scope}&expected=${item.versions.length}`),
   saveMemory: (prof: string, slug: string, body: FormData) =>
     request<VisualMemory>(`${p(prof, slug)}/memory`, { method: "POST", body }),
   archiveMemory: (prof: string, slug: string, body: object) =>
@@ -392,14 +427,17 @@ export const api = {
     request<ProjectClip>(`${p(prof, slug)}/clips`, json(body)),
   videoBatchEstimate: (prof: string, slug: string, route: VideoRoute, body: unknown) =>
     request<{
-      confirmation: string; cost_usd: number; budget_usd: number; spent_usd: number;
+      confirmation: string; serial?: boolean; priced_at?: number; profile_remaining?: number;
+      cost_usd: number; budget_usd: number; spent_usd: number;
       rows: { clip_id: string; scene_id: string | null; shot: string | null; source: string | null;
         settings: import("./types").VideoSettings; basis?: string; layers: Record<string, string>;
-        original: string | null; previous_attempt: boolean; extra_sources: boolean; seconds: number; models: string[]; unit_usd: number; prompt: string }[];
+        original: string | null; previous_attempt: boolean; extra_sources: boolean; seconds: number; models: string[]; unit_usd: number; planned_usd?: number; prompt: string }[];
     }>(`${p(prof, slug)}/${videoPath(route)}/estimate`, json(body)),
   startVideoBatch: (prof: string, slug: string, route: VideoRoute, body: unknown) =>
-    request<{ started: string | null; note?: string }>(
+    request<{ started: string | null; note?: string; next_confirmation?: string; queue_id?: string }>(
       `${p(prof, slug)}/${videoPath(route)}`, json(body)),
+  cancelClipQueue: (prof: string, slug: string, id: string) =>
+    request<{ canceled: number }>(`${p(prof, slug)}/clip-queue/cancel`, json({ id })),
   patchClip: (prof: string, slug: string, cid: string, body: unknown) =>
     request(`${p(prof, slug)}/clips/${cid}`, patch(body)),
   refineClip: (prof: string, slug: string, cid: string) =>
@@ -417,7 +455,7 @@ export const api = {
   removeClipAudio: (prof: string, slug: string, cid: string) =>
     request(`${p(prof, slug)}/clips/${cid}/audio`, { method: "DELETE" }),
   productionEstimate: (prof: string, slug: string) =>
-    request<{
+    request<ReviewBalances & {
       confirmation: string; images: number; clips: number; cost_usd: number; seconds: number;
       image: ImageEstimate; video: { models: string[]; unit_usd: number };
       rows: { scene_id: string; shot: string | null; source: string | null;
@@ -427,7 +465,7 @@ export const api = {
     request<{ started: string | null; note?: string; estimate?: { images: number; clips: number; cost_usd: number } }>(
       `${p(prof, slug)}/produce`, json(body)),
   directorEstimate: (prof: string, slug: string, body: unknown) =>
-    request<{
+    request<ReviewBalances & {
       references: string[]; omitted_references: string[];
       confirmation: string; images: number; clips: number; seconds: number;
       cost_usd: number; budget_usd: number; spent_usd: number;
@@ -515,11 +553,15 @@ class DurationLimit extends Error {
 }
 
 async function downloadFile(path: string, method: string, filename?: string, payload?: object): Promise<void> {
+  const token = getAuthToken();
+  checkSession(token);
   const headers: Record<string, string> = {};
   if (_authToken) headers["Authorization"] = `Bearer ${_authToken}`;
   if (payload) headers["Content-Type"] = "application/json";
   const response = await fetch(`${API_BASE}${path}`, { method, headers, body: JSON.stringify(payload) });
+  checkSession(token);
   if (!response.ok) {
+    if (response.status === 401 && token) endSession(token);
     const body = await response.json().catch(() => null);
     const detail = body?.error ?? body?.detail;
     if (response.status === 409 && detail?.code === "duration_limit") {
@@ -533,6 +575,7 @@ async function downloadFile(path: string, method: string, filename?: string, pay
     if (!filename) throw new Error("Missing result filename.");
   }
   const blob = await response.blob();
+  checkSession(token);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

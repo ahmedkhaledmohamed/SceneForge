@@ -22,7 +22,10 @@ from pathlib import Path
 
 from .context import Direction, Shot
 
-SCHEMA_VERSION = 6  # v6: created_at + updated_at timestamps
+SCHEMA_VERSION = 7  # Older saves discard visual memory and cannot read updated cost records.
+
+# Earlier readers only copy active files and would discard deselected views on backup.
+VIEW_SELECTION_VERSION = 8
 
 PROJECT_FILE = "project.json"
 SEQUENCE_HISTORY_LIMIT = 30
@@ -134,6 +137,18 @@ class Clip:
     audio_file: str = ""
     original_video: str = ""
     audio_type: str = ""  # ambient | music | voiceover | none
+
+    def detach_submission(self):
+        """Copied drafts must not resume an original project's provider work."""
+        self.job_id = None
+        self.meta.pop("video_queue", None)
+        self.meta.pop("video_target", None)
+        self.meta.pop("recovered", None)
+        if self.meta.pop("attempt", None) and self.status != "completed":
+            self.meta["previous_attempt"] = True
+            if self.status == "pending":
+                self.status = "failed"
+                self.error = "Check the original project's job history. This request may still be billed."
 
 
 def generation_key(clip: Clip | ClipArtifact) -> tuple:
@@ -324,12 +339,17 @@ class Project:
         spent = self.spent_usd
         if not all(math.isfinite(n) and n >= 0 for n in (self.budget_usd, spent, estimate)):
             raise BudgetExceeded("Check the project budget and recorded spending.")
+        balances = {}
         if estimate:
             from .pricing import check_shared_budget
-            check_shared_budget(self, estimate)
+            balances = check_shared_budget(self, estimate) or {}
         if self.budget_usd and round(spent + estimate, 8) > self.budget_usd:
             raise BudgetExceeded(f"Estimated generation cost ${estimate:.4f} plus ${spent:.4f} spent "
                              f"exceeds the ${self.budget_usd:.4f} project budget.")
+
+        if self.budget_usd:
+            balances["project_remaining"] = max(0, self.budget_usd - spent)
+        return balances
 
     # --- paths ---
 
@@ -518,7 +538,7 @@ class Project:
                 yield from version["files"]
         for scene in self.scenes:
             for pin in scene.memory_pins:
-                yield from pin["files"]
+                yield from pin.get("all_views", pin["files"])
         yield self.style.reference_image
         for character in self.characters:
             yield from character.reference_images
@@ -580,9 +600,7 @@ class Project:
                     take.error = "Unfinished generation in the original project."
                 draft._clear_cost(take)
         for clip in draft.clips:
-            clip.job_id = None
-            clip.meta.pop("attempt", None)
-            clip.meta.pop("recovered", None)
+            clip.detach_submission()
             draft._clear_cost(clip)
 
         # Keep the staging directory out of the project listing until complete.
@@ -608,7 +626,14 @@ class Project:
 
     # --- persistence ---
 
+    @staticmethod
+    def _required_schema(scenes: list[Scene]) -> int:
+        if any("all_views" in pin for scene in scenes for pin in scene.memory_pins):
+            return VIEW_SELECTION_VERSION
+        return SCHEMA_VERSION
+
     def save(self) -> None:
+        self.schema_version = self._required_schema(self.scenes)
         self.updated_at = now_iso()
         data = asdict(self)
         data.pop("root")
@@ -620,9 +645,9 @@ class Project:
     def load(cls, root: Path) -> "Project":
         data = json.loads((root / PROJECT_FILE).read_text())
         version = data.get("schema_version", 0)
-        if version > SCHEMA_VERSION:
+        if version > VIEW_SELECTION_VERSION:
             raise ValueError(
-                f"project.json schema v{version} is newer than this tool (v{SCHEMA_VERSION})"
+                f"project.json schema v{version} is newer than this tool (v{VIEW_SELECTION_VERSION})"
             )
 
         # --- v3 migration: outfits → scene refs ---
@@ -721,7 +746,7 @@ class Project:
             budget_usd=data.get("budget_usd", 0.0),
             created_at=data.get("created_at", now_iso()),
             updated_at=data.get("updated_at", now_iso()),
-            schema_version=SCHEMA_VERSION,
+            schema_version=cls._required_schema(scenes),
             root=root,
         )
 

@@ -359,7 +359,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             try:
                 scene_doc["applied_direction"] = resolve(profile, project, scene)["layers"]
                 scene_doc["prompt_preview"] = compose_prompt(
-                    project, scene, profile=profile)
+                    project, scene, profile=profile,
+                    reference_limit=config.resolve_model(project.settings.image_model, "image").get("max_refs", 0))
             except Exception:
                 scene_doc["prompt_preview"] = None
         for clip in doc["clips"]:
@@ -487,13 +488,13 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         return balance() if invite_only else None
 
     @router.post("/profiles/{prof}/projects/{slug}/assistant", dependencies=provider_access + project_write)
-    def assistant(prof: str, slug: str, payload: dict):
+    def assistant(prof: str, slug: str, payload: dict, request: Request):
         from .. import assistant as creative
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, payload.get("scene_id"))
         try:
-            result = creative.suggest(profile, project, scene, payload, invite_only)
+            result = creative.suggest(profile, project, scene, payload, invite_only, request.state.provider_actor)
             if payload.get("task") == "shots" and result.get("suggestions"):
                 result["shot_revision"] = shot_plan_context(profile, project, {"scene_id": scene.id})[-1]
                 result["scene_revision"] = shot_plan_context(profile, project, {"character_id": scene.character_id})[-1]
@@ -526,7 +527,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.get("/models")
     def models(refresh: bool = False):
-        from ..pricing import refresh_media, media_rate
+        from ..pricing import TTL, refresh_media, media_rate
         if refresh:
             refresh_media(config.MODELS)
         result = {}
@@ -541,8 +542,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     continue
             rate = media_rate(key)
             result[key] = {**model, **rate, "estimates": prices}
+            if model["backend"] == "openrouter" and rate.get("priced_at"):
+                result[key]["expires_at"] = rate["priced_at"] + TTL
+            if rate.get("audio_rates") and not model.get("fallback"):
+                result[key]["audio_estimates"] = {
+                    label: {s: config.video_charge(rate, s, generate_audio=label == "on") for s in prices}
+                    for label in ("on", "off")
+                }
+            if invite_only and model["backend"] != "fake":
+                result[key].pop("supports_mask", None)
             if rate.get("capability_changed"):
                 result[key]["preview_reason"] = "Provider inputs or output settings changed. This route needs review."
+            elif rate.get("unsupported_fees"):
+                result[key]["preview_reason"] = "The provider lists charges Studio can’t verify. Choose another model."
             elif rate.get("price_expired"):
                 result[key]["preview_reason"] = "The price expired. Refresh models before generating."
             elif invite_only and model["backend"] != "fake":
@@ -680,7 +692,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 # Keep the draft revision stable across estimate and submit.
                 clip.created_at = datetime.fromtimestamp(issued, UTC).isoformat(timespec="seconds")
                 clip.seconds = config.default_seconds(model)
-                estimate, clips, digests = video_batch_plan(project, {}, False, cid=clip.id)
+                estimate, clips, digests = video_batch_plan(project, {}, False, cid=clip.id,
+                                                           actor=request.state.provider_actor, issued=issued)
 
                 def job(log, _job):
                     run_video_batch(project, clips, estimate["rows"], digests, log, _job)
@@ -969,6 +982,13 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(403, "forbidden", "Only the profile owner can do this")
         return profile
 
+    def project_for_deletion(root: Path) -> Project:
+        project = Project.load(root)
+        if any(cost.attempt and not cost.confirmed for cost in project.prior_costs):
+            name = "Quick Generate" if root.name == "_quick" else project.name
+            raise _err(409, "pending", f"Resolve the pending provider charge for {name} in job history before deleting.")
+        return project
+
     @router.delete("/profiles/{prof}", dependencies=profile_write)
     def delete_profile(prof: str, request: Request):
         import shutil
@@ -980,6 +1000,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 if lock is None:
                     raise _err(409, "busy", "Wait for all projects to finish before deleting this profile.")
                 locks.enter_context(lock)
+                project_for_deletion(path.parent)
             shutil.rmtree(root)
         return {"deleted": prof}
 
@@ -1301,6 +1322,27 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 for scope, owner in (("project", project), ("profile", profile))
                 for item in owner.visual_memory if not item.get("archived")]
 
+    @router.get("/profiles/{prof}/projects/{slug}/memory/{key}/pins")
+    def memory_pins(prof: str, slug: str, key: str, scope: str, expected: int):
+        profile, project = load_profile(prof), load_project(prof, slug)
+        memory_item(memory_owner(profile, project, scope), key, expected)
+        # Only profile memory can be adopted in other projects. Pinned copies
+        # retain their own media and instructions after a library change.
+        projects = [project] if scope == "project" else (
+            load_project(prof, path.parent.name)
+            for path in sorted(profile.projects_dir.glob(f"*/{PROJECT_FILE}"))
+        )
+        pins = []
+        for source in projects:
+            for scene in source.scenes:
+                for pin in scene.memory_pins:
+                    if pin["id"] != key or pin["scope"] != scope:
+                        continue
+                    shot = next((s.name for s in scene.shots if s.id == pin["shot_id"]), pin["shot_id"])
+                    pins.append({"project": source.name, "scene": scene.id,
+                                 "shot": shot, "version": pin["version"]})
+        return pins
+
     @router.post("/profiles/{prof}/projects/{slug}/memory", status_code=201,
                  dependencies=profile_write + project_write)
     async def save_memory(prof: str, slug: str, scope: str = Form(...), name: str = Form(...),
@@ -1388,6 +1430,22 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         old = next((pin for pin in scene.active_memory() if pin["id"] == key), None)
         if payload.get("shot_id", "") != scene.active_shot or payload.get("previous") != (old and old["version"]):
             raise _err(409, "changed", "The selected shot or pinned memory changed. Review it again.")
+        if action == "views" and old:
+            views = old.get("all_views", old["files"])
+            if payload.get("previous_files") != old["files"] or payload.get("views") != views:
+                raise _err(409, "changed", "Pinned views changed. Reopen visual memory.")
+            selected = payload.get("selected")
+            if (not isinstance(selected, list) or len(selected) > len(views)
+                    or any(type(i) is not int or not 0 <= i < len(views) for i in selected)
+                    or selected != sorted(set(selected))):
+                raise _err(400, "invalid", "Choose saved views in their original order.")
+            # Keep the original copies for restoring a view after the library item is archived.
+            old["files"] = [views[i] for i in selected]
+            if old["files"] == views:
+                old.pop("all_views", None)
+            else:
+                old["all_views"] = views
+            return {"selected": selected}
         if action == "detach" and old:
             scene.memory_pins.remove(old)
             return {"removed": key}
@@ -1396,6 +1454,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         version = payload.get("version")
         if type(version) is not int or not 1 <= version <= len(item["versions"]):
             raise _err(400, "invalid", "Choose a saved version.")
+        if action == "pin" and old and old["version"] == version and old.get("all_views"):
+            # Reapplying shared memory must preserve per-shot view choices.
+            return {"frame": None}
         entry = item["versions"][version - 1]
         files = entry["files"]
         if action == "frame":
@@ -1815,7 +1876,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         import shutil
         root = project_root(prof, slug)
         profile = load_profile(prof)
-        profile.deleted_spend_usd += Project.load(root).spent_usd
+        profile.deleted_spend_usd += project_for_deletion(root).spent_usd
         profile.save()
         shutil.rmtree(root)
         return {"deleted": slug}
@@ -2677,8 +2738,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             hashes = []
             for root, ref in zip(roots, refs[:limit]):
                 if (root, ref) not in cache:
-                    if not ref.resolve().is_relative_to(root.resolve()) or not ref.is_file():
+                    if not ref.resolve().is_relative_to(root.resolve()):
                         raise ValueError
+                    if not ref.is_file():
+                        raise _err(400, "invalid", f"Reference {len(hashes) + 1} ({ref.name}) is missing. "
+                                   "Replace or remove it before reviewing.")
                     cache[root, ref] = ops.reference_digest(ref)
                 hashes.append(cache[root, ref])
         except (KeyError, OSError, ValueError, RuntimeError) as exc:
@@ -2747,6 +2811,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 raise _err(409, "changed", "Choose an available source image.")
             refinement = {"file": source.file, "instruction": instruction.strip(),
                           "context": source.meta.get("context") or {"layers": {}}}
+            if "mask" in edit:
+                route = config.resolve_model(model_key, "image")
+                if (quote["models"] != [model_key] or not route.get("supports_mask")
+                        or (invite_only and route["backend"] != "fake")):
+                    raise _err(400, "invalid", "Choose a model with region editing or explicitly discard the mask.")
+                if options != 1 or payload.get("queue"):
+                    raise _err(400, "invalid", "Review one region edit at a time.")
+                try:
+                    mask = ops.region_mask(path, edit["mask"], project.settings)
+                except ValueError as exc:
+                    raise _err(400, "invalid", str(exc)) from exc
+                refinement["mask_hash"] = hashlib.sha256(mask).hexdigest()
         price = quote["unit_usd"]
         targets = [[scene.id, scene.active_shot, n] for scene, n in todo]
         if "targets" in payload and (payload["targets"] != targets or payload.get("unit_price") != price):
@@ -2764,7 +2840,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             else:
                 refs, digests = review_references(project, profile, scene, model_key, cache)
                 try:
-                    prompt = compose_prompt(project, scene, profile)
+                    prompt = compose_prompt(project, scene, profile, reference_limit=len(digests))
                 except ValueError as exc:
                     raise _err(400, "invalid", str(exc)) from exc
             shot = next((shot.name for shot in scene.shots if shot.id == scene.active_shot), None)
@@ -2835,16 +2911,31 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         queue.cancel()
         return queue.summary()
 
+    def review_balances(profile, estimate):
+        # Keep changing balances and timestamps outside the confirmed input hash.
+        from ..pricing import media_rate, profile_total
+
+        if profile.budget_usd:
+            estimate["profile_remaining"] = max(0, profile.budget_usd - profile_total(profile))
+        keys = list(estimate.get("models", []))
+        for kind in ("image", "video"):
+            if estimate.get("images" if kind == "image" else "clips") and kind in estimate:
+                keys.extend(estimate[kind]["models"])
+        stamps = [media_rate(key).get("priced_at") for key in keys if config.MODELS[key]["backend"] != "fake"]
+        if stamps and all(stamps):
+            estimate["media_priced_at"] = min(stamps)
+        return estimate
+
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes/estimate")
     def estimate_image_batch(prof: str, slug: str, payload: dict, request: Request):
         project = load_project(prof, slug)
-        estimate = image_batch_plan(load_profile(prof), project, payload)[0]
-        if estimate.get("serial"):
-            queue = ImageQueue(project, get_user(request)["id"])
-            if queue.pending and queue.remaining_request() != queue.recipe(payload, estimate):
-                raise _err(409, "pending", "Review or cancel the unfinished image queue first.")
-            sign_image_review(estimate, queue)
-        return estimate
+        profile = load_profile(prof)
+        estimate = image_batch_plan(profile, project, payload)[0]
+        queue = ImageQueue(project, get_user(request)["id"])
+        if estimate.get("serial") and queue.pending and queue.remaining_request() != queue.recipe(payload, estimate):
+            raise _err(409, "pending", "Review or cancel the unfinished image queue first.")
+        sign_image_review(estimate, queue)
+        return review_balances(profile, estimate)
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes",
                  status_code=202, dependencies=provider_access)
@@ -2857,10 +2948,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         unit = "shots" if named else "scenes"
         if not todo:
             return {"started": None, "note": f"all {unit} already have images"}
-        if estimate.get("serial"):
-            queue = ImageQueue(project, get_user(request)["id"])
-            stamp = str(payload.get("confirmation", "")).partition(".")[0]
-            sign_image_review(estimate, queue, int(stamp) if re.fullmatch(r"[0-9]{1,12}", stamp) else 0)
+        queue = ImageQueue(project, get_user(request)["id"])
+        stamp = str(payload.get("confirmation", "")).partition(".")[0]
+        sign_image_review(estimate, queue, int(stamp) if re.fullmatch(r"[0-9]{1,12}", stamp) else 0)
         if payload.get("confirmation") != estimate["confirmation"]:
             raise _err(409, "changed", "Review the current image batch before generating.")
         model_key = estimate["models"][0]
@@ -2893,6 +2983,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                                            log=log, profile=profile, unit_usd=estimate["unit_usd"],
                                            reviewed_hashes=hashes[i], queue_item=item["id"] if serial else None,
                                            refinement=estimate["rows"][i].get("refinement"),
+                                           mask=payload.get("refine", {}).get("mask"),
                                            on_image=(lambda n, current=label: bg_job.progress(current, completed=n))
                                            if additional else None)
                     if count != needed:
@@ -3234,7 +3325,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         cost = project.submission_cost(attempt)
         if not attempt.startswith("text-") or not cost or cost.confirmed:
             raise _err(409, "changed", "This text charge has already been resolved.")
-        amount = payload.get("usd")
+        if invite_only:
+            from ..beta_budget import settled_text_charge
+
+            if "usd" in payload:
+                raise _err(409, "pending", "Shared charges require provider verification.")
+            try:
+                amount = settled_text_charge(attempt)
+            except RuntimeError:
+                raise _err(503, "unavailable", "Could not check the shared charge. Try again later.") from None
+            if amount is None:
+                raise _err(409, "pending", "No confirmed charge yet. The reservation is still held.")
+        else:
+            amount = payload.get("usd")
         if type(amount) not in (float, int) or not 0 <= amount < float("inf"):
             raise _err(400, "invalid", "Enter the provider charge in USD.")
         cost.usd = round(amount, 8)
@@ -3351,6 +3454,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     else:
                         result = {"clip_id": asset.id}
                 asset.meta["recovered"] = True
+                asset.meta["recovered_attempt"] = submission["attempt"]
                 asset.meta["cost_model"] = submission["model"]
                 asset.meta["cost_at"] = submission.get("cost_at", asset.created_at)
                 asset.meta["cost_usd"] = submission.get(
@@ -3408,6 +3512,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     raise
         return asdict(clip)
 
+    def saved_frames(parent):
+        recorded = parent.meta.get("video_input") or {}
+        return {path: recorded[field] for path, field in zip(parent.source_images, ("digest", "end_digest"))
+                if recorded.get(field)}
+
     def motion_context(profile, project, source, choice):
         if not isinstance(choice, dict):
             raise _err(400, "invalid", "Choose the direction for this clip.")
@@ -3462,6 +3571,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 raise _err(409, "changed", "Select a completed clip made from this frame.")
             layers = parent.context.get("layers", {})
             snapshot["parent_clip"] = parent.id
+            snapshot["saved_frames"] = saved_frames(parent)
         else:
             raise _err(400, "invalid", "Choose the direction for this clip.")
         if layers != choice.get("layers"):
@@ -3548,6 +3658,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             clip.context = motion_context(load_profile(prof), project, sources[0] if sources else None, context)
             if controls:
                 clip.context["controls"] = controls
+            check_saved_frames(project, clip, {})
             for existing in project.clips[:-1]:
                 if (existing.status == "pending" and not existing.meta and existing.context == clip.context
                         and existing.prompt == clip.prompt and existing.source_images == sources
@@ -3580,13 +3691,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         draft.context = clip.context.copy()
         if clip.status == "completed" and clip.context.get("basis"):
             draft.context.update(basis="clip", parent_clip=clip.id)
+        if fingerprints := saved_frames(clip):
+            draft.context["saved_frames"] = fingerprints
         draft.seconds = clip.seconds
         draft.shot_type = clip.shot_type
         if upgrade_model:
             draft.upgraded_from = clip.id
         else:
             draft.meta["refined_from"] = clip.id
-            if clip.meta.get("attempt"):
+            if clip.meta.get("attempt") or clip.meta.get("previous_attempt"):
                 draft.meta["previous_attempt"] = True
         return draft
 
@@ -3602,6 +3715,27 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 digests[source] = ops.reference_digest(path)
         except (TypeError, OSError, ValueError, RuntimeError) as exc:
             raise _err(400, "invalid", f"Frame unavailable for {label}. Select a replacement and choose Animate.") from exc
+
+    def check_saved_frames(project, clip, digests):
+        if not clip.source_images:
+            return
+        expected = clip.context.get("saved_frames")
+        if expected is None and clip.context.get("basis") == "clip":
+            # Drafts saved before fingerprint snapshots may still have their parent.
+            parent = next((c for c in project.clips if c.id == clip.context.get("parent_clip")), None)
+            expected = saved_frames(parent) if parent else {}
+        if not expected:
+            return
+        end = clip.context.get("controls", {}).get("end_frame")
+        for index, path in enumerate(clip.source_images[:2 if end else 1]):
+            if path not in expected:
+                continue
+            label = "Ending frame" if index else "Source frame"
+            if path not in digests:
+                review_video_source(project, path, clip.id + " " + label.lower(), digests)
+            if digests[path] != expected[path]:
+                action = "Choose another ending frame or remove it." if index else "Select a replacement and choose Animate."
+                raise _err(409, "changed", f"{label} for {clip.id} differs from the saved clip. {action}")
 
     def video_settings(project, model, source):
         route = config.resolve_model(model, "video")
@@ -3623,15 +3757,44 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             settings["resolution"] = f"{project.settings.width}×{project.settings.height}"
         return settings
 
-    def video_batch_plan(project, payload, pending, cid=None, upgrade=False):
+    def queued_clips(project):
+        return [c for c in project.clips if c.status == "pending" and not c.meta.get("attempt")
+                and c.meta.get("video_queue")]
+
+    @router.post("/profiles/{prof}/projects/{slug}/clip-queue/cancel",
+                 dependencies=provider_access + project_write)
+    def cancel_clip_queue(prof: str, slug: str, payload: dict):
+        project = load_project(prof, slug)
+        clips = queued_clips(project)
+        if not clips or any(c.meta["video_queue"] != payload.get("id") for c in clips):
+            raise _err(409, "changed", "The clip queue changed. Refresh the project.")
+        for clip in clips:
+            clip.meta.pop("video_queue")
+            clip.meta.pop("video_target", None)
+        project.save()
+        return {"canceled": len(clips)}
+
+    def video_batch_plan(project, payload, pending, cid=None, upgrade=False, *, actor, issued=None):
         import hashlib
         import time
 
         from ..pricing import TTL
 
+        if issued is None:
+            issued = int(time.time())
+        if not actor or not 0 <= time.time() - issued < TTL:
+            raise _err(409, "expired", "Review the current clip prices before continuing.")
+
         # New clips exist only in this request's in-memory project until the worker starts.
         revision = hashlib.sha256(json.dumps(project_state(project), sort_keys=True, default=str).encode()).hexdigest()
         named = payload.get("named_shots") is True
+        queue_id = payload.get("queue_id")
+        waiting = queued_clips(project)
+        if queue_id is not None:
+            if not pending or not waiting or any(c.meta["video_queue"] != queue_id for c in waiting):
+                raise _err(409, "changed", "The clip queue changed. Refresh the project.")
+        elif waiting and (cid is None or any(c.id == cid for c in waiting)):
+            raise _err(409, "changed", "Review or cancel the unfinished clip queue first.")
         if cid is not None:
             clip = find_or_404(project.find_clip, cid)
             if upgrade:
@@ -3642,8 +3805,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             targets = [{}]
         elif pending:
             # An interrupted worker can leave an accepted request marked pending.
-            clips = [clip for clip in project.clips if clip.status == "pending" and not clip.meta.get("attempt")]
-            targets = [{} for _ in clips]
+            clips = waiting or [clip for clip in project.clips
+                                  if clip.status == "pending" and not clip.meta.get("attempt")]
+            targets = [c.meta.get("video_target", {}) for c in clips]
         else:
             targets = project.clip_targets(named)
             model = video_route(project, payload.get("model", "auto"))
@@ -3660,13 +3824,26 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         profile = load_profile(project.root.parent.parent.name)
         rows, digests = [], {}
         cost = 0
+        stamps = []
         for clip, target in zip(clips, targets):
             model = video_route(project, clip.model or project.settings.video_model, clip.shot_type, cost)
             try:
                 quote = config.media_quote(model, "video", clip.seconds,
-                                           end_frame=clip.context.get("controls", {}).get("end_frame") is True)
+                                           end_frame=clip.context.get("controls", {}).get("end_frame") is True,
+                                           generate_audio=clip.context.get("controls", {}).get("generate_audio"))
             except (ValueError, KeyError, TypeError) as exc:
                 raise _err(400, "invalid", "Check the clip duration and video model.") from exc
+            rates = [config.resolve_model(key, "video") for key in quote["models"]]
+            for rate in rates:
+                stamp = rate.get("priced_at")
+                if rate["backend"] == "openrouter" and (not stamp or not 0 <= time.time() - stamp < TTL):
+                    raise _err(409, "expired", "Refresh video prices before generating.")
+                if stamp:
+                    stamps.append(stamp)
+            if len(rates) == 1 and "planned_per_s" in rates[0]:
+                # Keep any input frame fees included in the reviewed maximum.
+                margin = rates[0]["price_per_s"] - rates[0]["planned_per_s"]
+                quote["planned_usd"] = round(quote["unit_usd"] - margin * clip.seconds, 8)
             cost = round(cost + quote["unit_usd"], 8)
             source = clip.source_images[0] if clip.source_images else None
             if not source and model == "local-camera":
@@ -3702,6 +3879,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     review_video_source(project, end, clip.id + " ending frame", digests)
                     check_frame_pair(project, clip.source_images)
                     settings["end_frame"] = end
+            check_saved_frames(project, clip, digests)
             rows.append({
                 "clip_id": clip.id, "scene_id": target.get("scene_id"),
                 "shot_id": target.get("shot_id") or clip.context.get("shot_id"),
@@ -3717,20 +3895,33 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             check_budget(project, cost)
         estimate = {"rows": rows, "cost_usd": cost, "budget_usd": project.budget_usd,
                     "spent_usd": project.spent_usd}
+        serial = foreground_jobs and cid is None and (len(clips) > 1 or queue_id is not None)
+        if serial:
+            estimate["serial"] = True
+            for row in rows:
+                row["routes"] = [config.resolve_model(m, "video").get("route_revision") for m in row["models"]]
         checkpoint = project.root / ".job.json"
         previous = json.loads(checkpoint.read_text())["id"] if checkpoint.exists() else ""
         state = [profile.root.name, profile.provider_revision, project.root.name, revision, previous,
                  pending, named, cid, upgrade, estimate, digests]
-        estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        state.extend([actor, issued, queue_id])
+        digest = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+        estimate["confirmation"] = f"{issued}.{digest}"
+        if stamps:
+            estimate["priced_at"] = min(stamps)
+        if profile.budget_usd:
+            from ..pricing import profile_total
+
+            estimate["profile_remaining"] = max(0, profile.budget_usd - profile_total(profile))
         return estimate, clips, digests
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-clips-batch/estimate")
-    def estimate_selected_clips(prof: str, slug: str, payload: dict):
-        return video_batch_plan(load_project(prof, slug), payload, False)[0]
+    def estimate_selected_clips(prof: str, slug: str, payload: dict, request: Request):
+        return video_batch_plan(load_project(prof, slug), payload, False, actor=get_user(request)["id"])[0]
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/generate-all/estimate")
-    def estimate_pending_clips(prof: str, slug: str):
-        return video_batch_plan(load_project(prof, slug), {}, True)[0]
+    def estimate_pending_clips(prof: str, slug: str, request: Request, payload: dict | None = None):
+        return video_batch_plan(load_project(prof, slug), payload or {}, True, actor=get_user(request)["id"])[0]
 
     def run_video_batch(project, clips, rows, digests, log, bg_job, *, pipeline=False):
         import shutil
@@ -3752,7 +3943,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             log(f"{clip.id}: generating ({clip.model})...")
             try:
                 quote = config.media_quote(clip.model, "video", clip.seconds,
-                                           end_frame=bool(row["settings"].get("end_frame")))
+                                           end_frame=bool(row["settings"].get("end_frame")),
+                                           generate_audio=row["settings"].get("generate_audio"))
                 if any(quote[key] != row[key] for key in ("unit_usd", "models")):
                     raise ValueError("Video price or route changed. Review the batch again.")
                 backend = get_video_backend(clip.model, log)
@@ -3794,6 +3986,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 clip.job_id = result.job_id
                 if clip.meta.get("refined_from"):
                     result.meta["refined_from"] = clip.meta["refined_from"]
+                if "video_queue" in clip.meta:
+                    result.meta["video_queue"] = clip.meta["video_queue"]
                 clip.meta = {**result.meta, "video_input": recorded}
                 bg_job.record({**receipt, "status": "ok"})
                 log(f"{clip.id}: done ({result.duration_s:.1f}s)")
@@ -3811,46 +4005,78 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if failures:
             raise RuntimeError(f"{failures} of {len(clips)} clips failed")
 
-    def start_video_batch(project, payload, pending, start_job, cid=None, upgrade=False):
-        estimate, clips, digests = video_batch_plan(project, payload, pending, cid, upgrade)
+    def start_video_batch(project, payload, pending, start_job, cid=None, upgrade=False, *, actor):
+        from uuid import uuid4
+
+        stamp = str(payload.get("confirmation", "")).partition(".")[0]
+        issued = int(stamp) if re.fullmatch(r"[0-9]{1,12}", stamp) else 0
+        estimate, clips, digests = video_batch_plan(project, payload, pending, cid, upgrade,
+                                                     actor=actor, issued=issued)
         if not clips:
             return {"started": None, "note": "no pending clips" if pending else "no eligible scenes"}
         if payload.get("confirmation") != estimate["confirmation"]:
             raise _err(409, "changed", "Review the current clip batch before generating.")
 
+        rows = estimate["rows"]
+        serial = estimate.get("serial")
+        if serial:
+            # Persist the whole reviewed set when run_video_batch saves the project,
+            # then submit just one clip within this hosted request.
+            queue_id = payload.get("queue_id") or uuid4().hex
+            for clip, row in zip(clips, rows):
+                clip.meta["video_queue"] = queue_id
+                clip.meta["video_target"] = {k: row[k] for k in ("scene_id", "shot_id")}
+
         def job(log, bg_job):
-            run_video_batch(project, clips, estimate["rows"], digests, log, bg_job)
+            run_video_batch(project, clips[:1] if serial else clips, rows[:1] if serial else rows,
+                            digests, log, bg_job)
 
         name = f"generate {clips[0].id}" if cid else f"batch clips: {len(clips)}"
-        return start_job(name, job, stoppable=True)
+        result = start_job(name, job, stoppable=True)
+        if not serial:
+            return result
+        result["queue_id"] = queue_id
+        if clips[0].status != "completed":
+            return {**result, "note": "Clip queue paused. Check job history before continuing."}
+        if len(clips) == 1:
+            return {**result, "note": "Clips saved."}
+        paused = {**result, "note": "Clip saved. Review the remaining clips and current prices."}
+        try:
+            upcoming, _, sources = video_batch_plan(project, {"queue_id": queue_id}, True,
+                                                     actor=actor, issued=issued)
+        except (HTTPException, config.TextGenerationError):
+            return paused
+        if upcoming["rows"] != rows[1:] or any(digests.get(k) != v for k, v in sources.items()):
+            return paused
+        return {**result, "next_confirmation": upcoming["confirmation"]}
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/generate/estimate")
-    def estimate_clip(prof: str, slug: str, cid: str, payload: dict):
-        return video_batch_plan(load_project(prof, slug), payload, False, cid)[0]
+    def estimate_clip(prof: str, slug: str, cid: str, payload: dict, request: Request):
+        return video_batch_plan(load_project(prof, slug), payload, False, cid, actor=get_user(request)["id"])[0]
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/upgrade/estimate")
-    def estimate_upgrade(prof: str, slug: str, cid: str, payload: dict):
-        return video_batch_plan(load_project(prof, slug), payload, False, cid, True)[0]
+    def estimate_upgrade(prof: str, slug: str, cid: str, payload: dict, request: Request):
+        return video_batch_plan(load_project(prof, slug), payload, False, cid, True, actor=get_user(request)["id"])[0]
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/generate",
                  status_code=202, dependencies=provider_access)
-    def generate_clip(prof: str, slug: str, cid: str, payload: dict, start_job=Depends(reserve_project)):
-        return start_video_batch(load_project(prof, slug), payload, False, start_job, cid)
+    def generate_clip(prof: str, slug: str, cid: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, False, start_job, cid, actor=get_user(request)["id"])
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/{cid}/upgrade",
                  status_code=202, dependencies=provider_access)
-    def upgrade_clip(prof: str, slug: str, cid: str, payload: dict, start_job=Depends(reserve_project)):
-        return start_video_batch(load_project(prof, slug), payload, False, start_job, cid, True)
+    def upgrade_clip(prof: str, slug: str, cid: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, False, start_job, cid, True, actor=get_user(request)["id"])
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-clips-batch",
                  status_code=202, dependencies=provider_access)
-    def generate_all_clips_batch(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
-        return start_video_batch(load_project(prof, slug), payload, False, start_job)
+    def generate_all_clips_batch(prof: str, slug: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, False, start_job, actor=get_user(request)["id"])
 
     @router.post("/profiles/{prof}/projects/{slug}/clips/generate-all",
                  status_code=202, dependencies=provider_access)
-    def generate_all_clips(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
-        return start_video_batch(load_project(prof, slug), payload, True, start_job)
+    def generate_all_clips(prof: str, slug: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
+        return start_video_batch(load_project(prof, slug), payload, True, start_job, actor=get_user(request)["id"])
 
     @router.delete("/profiles/{prof}/projects/{slug}/clips/{cid}")
     def delete_clip(prof: str, slug: str, cid: str, uses: int = 0):
@@ -3922,6 +4148,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
         draft = clip_draft(project, clip)
+        check_saved_frames(project, draft, {})
         project.save()
         return asdict(draft)
 
@@ -4075,6 +4302,20 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     # --------------------------------------------------------- produce
 
+    def pipeline_review(request, estimate, token=""):
+        import hashlib
+        import time
+
+        from ..pricing import TTL
+
+        now = int(time.time())
+        stamp = str(token).partition(".")[0] if token else str(now)
+        if not re.fullmatch(r"[0-9]{1,12}", stamp) or not 0 <= now - int(stamp) < TTL:
+            raise _err(409, "expired", "Review the current generation price before continuing.")
+        state = [get_user(request)["id"], stamp, estimate["confirmation"]]
+        digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
+        return {**estimate, "confirmation": f"{stamp}.{digest}"}
+
     def production_plan(profile, project, payload):
         import hashlib
 
@@ -4127,15 +4368,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         return estimate, todo, hashes, digests
 
     @router.post("/profiles/{prof}/projects/{slug}/produce/estimate")
-    def estimate_production(prof: str, slug: str, payload: dict):
-        return production_plan(load_profile(prof), load_project(prof, slug), payload)[0]
+    def estimate_production(prof: str, slug: str, payload: dict, request: Request):
+        profile = load_profile(prof)
+        estimate = production_plan(profile, load_project(prof, slug), payload)[0]
+        return review_balances(profile, pipeline_review(request, estimate))
 
     @router.post("/profiles/{prof}/projects/{slug}/produce",
                  status_code=202, dependencies=provider_access)
-    def produce(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+    def produce(prof: str, slug: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         estimate, todo, hashes, digests = production_plan(profile, project, payload)
+        estimate = pipeline_review(request, estimate, payload.get("confirmation"))
         if payload.get("confirmation") != estimate["confirmation"]:
             raise _err(409, "changed", "Review the current production estimate before starting.")
         if (not todo and not estimate["clips"] and not any(row["auto_select"] for row in estimate["rows"])
@@ -4277,16 +4521,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         return estimate, fingerprint, hashes
 
     @router.post("/profiles/{prof}/projects/{slug}/direct/estimate")
-    def estimate_director(prof: str, slug: str, payload: dict):
-        return director_plan(load_profile(prof), load_project(prof, slug), payload)[0]
+    def estimate_director(prof: str, slug: str, payload: dict, request: Request):
+        profile = load_profile(prof)
+        estimate = director_plan(profile, load_project(prof, slug), payload)[0]
+        return review_balances(profile, pipeline_review(request, estimate))
 
     @router.post("/profiles/{prof}/projects/{slug}/direct", status_code=202, dependencies=provider_access)
-    def direct(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+    def direct(prof: str, slug: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
         from ..prompts import generate_shot_list
 
         profile = load_profile(prof)
         project = load_project(prof, slug)
         estimate, fingerprint, hashes = director_plan(profile, project, payload)
+        estimate = pipeline_review(request, estimate, payload.get("confirmation"))
         num_scenes = estimate["num_scenes"]
         image_model = estimate["image"]["models"][0]
         video_model = estimate["video"]["models"][0]
@@ -4297,6 +4544,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         def check_confirmation():
             # Called under the project lock before the previous checkpoint is replaced.
             current, _, _ = director_plan(load_profile(prof), load_project(prof, slug), payload)
+            current = pipeline_review(request, current, payload.get("confirmation"))
             if current != estimate or payload.get("confirmation") != current["confirmation"]:
                 raise _err(409, "changed", "Review a fresh Director estimate before starting.")
 
