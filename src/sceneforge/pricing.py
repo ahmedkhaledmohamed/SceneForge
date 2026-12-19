@@ -228,13 +228,8 @@ def media_rate(key):
     if "priced_at" in rate and not 0 <= time.time() - rate["priced_at"] < TTL:
         return {"price_unavailable": True, "price_expired": True}
     if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and rate.get("variable"):
-        # All project, profile, batch and provider guards use the same hold.
-        if not rate.get("reservation"):
-            return {"price_unavailable": True}
-        result = dict(rate, planned_price=rate["price"], price=rate["reservation"])
-        if "price_per_s" in rate:
-            result.update(planned_per_s=rate["price_per_s"], price_per_s=rate["reservation_per_s"])
-        return result
+        # Token allowances are estimates. The adapters cannot enforce them.
+        return dict(rate, preview_reason="Token usage varies. This beta can’t enforce a maximum charge.")
     return rate
 
 
@@ -388,6 +383,8 @@ def verify_media(model):
     from .config import MODELS
     refresh_media(MODELS)
     current = media_rate(model["key"])
+    if current.get("preview_reason"):
+        raise ValueError(current["preview_reason"])
     if not current.get("priced_at"):
         raise ValueError("No current provider price. Refresh pricing before generating.")
     if model.get("text_video") and not current.get("supports_text_video"):
