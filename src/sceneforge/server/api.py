@@ -534,7 +534,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             prices = {}
             for seconds in model.get("durations", [5]):
                 try:
-                    prices[seconds] = config.media_quote(key, model["kind"], seconds)["unit_usd"]
+                    prices[seconds] = config.media_quote(key, model["kind"], seconds, preview=True)["unit_usd"]
                 except ValueError:
                     continue
             rate = media_rate(key)
@@ -548,8 +548,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     reason = "This provider isn’t connected to the private beta."
                 elif not rate.get("priced_at") or not prices:
                     reason = "A current price couldn’t be verified."
-                elif rate.get("variable") is not False and not rate.get("reservation"):
-                    reason = "A usage reservation couldn’t be calculated."
+                elif rate.get("preview_reason"):
+                    reason = rate["preview_reason"]
+                elif rate.get("variable") is not False:
+                    reason = "A maximum charge couldn’t be verified."
                 elif not beta_limit():
                     reason = "Paid generation is off for this beta."
                 else:
