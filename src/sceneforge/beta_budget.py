@@ -1,4 +1,4 @@
-"""Operator-controlled, shared OpenRouter media allowance for the private beta."""
+"""Operator-controlled, shared OpenRouter allowance for the private beta."""
 
 import math
 import os
@@ -39,7 +39,7 @@ def _provider_remaining(key, cap):
     return remaining
 
 
-def _ledger(cap, *, reservation=None, amount=0, settle=False):
+def _ledger(cap, *, reservation=None, amount=0, settle=False, available=None):
     # Commit independently of the workspace. A killed container must never
     # restore credit for a request that may already have reached the provider.
     import psycopg
@@ -63,6 +63,9 @@ def _ledger(cap, *, reservation=None, amount=0, settle=False):
             (not _monthly(),),
         ).fetchone()
         remaining = max(0, round(cap - float(total), 8))
+        if available is not None:
+            # OpenRouter may not have posted any of the pending charges yet.
+            remaining = min(remaining, max(0, round(available - float(pending), 8)))
         if reservation:
             if amount > remaining:
                 raise ValueError("This request exceeds the remaining beta budget.")
@@ -76,10 +79,9 @@ def balance():
     if not cap:
         return None
     try:
-        status = _ledger(cap)
-        status["monthly"] = _monthly()
         available = _provider_remaining(os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"], cap)
-        status["remaining"] = min(status["remaining"], available)
+        status = _ledger(cap, available=available)
+        status["monthly"] = _monthly()
         return status
     except Exception:  # noqa: BLE001 - never expose database or provider details
         return {"limit": cap, "remaining": 0, "unavailable": True}
@@ -92,21 +94,26 @@ def reserve(model, seconds=None):
     if not cap:
         raise MissingCredential("Paid generation is disabled for this beta.")
     rate = media_rate(model["key"])
-    if not rate.get("priced_at") or rate.get("variable") is not False:
-        raise ValueError("The beta requires a current fixed provider rate.")
+    if not rate.get("priced_at") or (rate.get("variable") is not False and not rate.get("reservation")):
+        raise ValueError("The beta requires current rates and a verified reservation.")
     amount = rate["price"]
     if model["kind"] == "video":
         if type(seconds) is not int or seconds not in model.get("durations", []):
             raise ValueError("Select a supported video duration.")
         amount = round(rate["price_per_s"] * seconds + rate.get("input_fee", 0), 8)
+    return reserve_amount(amount)
+
+
+def reserve_amount(amount):
+    cap = limit()
+    if not cap:
+        raise MissingCredential("Paid requests are disabled for this beta.")
     if not math.isfinite(amount) or amount <= 0:
         raise ValueError("No safe media estimate.")
     reservation = uuid4()
     try:
         key = os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"]
-        if amount > _provider_remaining(key, cap):
-            raise ValueError
-        _ledger(cap, reservation=reservation, amount=amount)
+        _ledger(cap, reservation=reservation, amount=amount, available=_provider_remaining(key, cap))
     except Exception:  # noqa: BLE001 - fail closed on a missing cap, key or storage failure
         raise MissingCredential("Check the beta budget and provider credit before generating.") from None
 

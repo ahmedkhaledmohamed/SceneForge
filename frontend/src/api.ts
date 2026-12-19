@@ -96,7 +96,13 @@ function p(prof: string, slug: string) {
   return `/profiles/${prof}/projects/${slug}`;
 }
 
+export interface AssistantReply {
+  reservation: number; confirmation?: string; context?: string; cost?: number | null; suggestions?: string[];
+}
+
 export const api = {
+  assistant: (prof: string, slug: string, body: object) =>
+    request<AssistantReply>(p(prof, slug) + "/assistant", json(body)),
   betaBudget: () => request<{ limit: number; remaining: number; pending: number; monthly?: boolean; unavailable?: boolean }>("/beta-budget"),
   models: () => request<Record<string, ModelInfo>>("/models?refresh=true"),
   shotTypes: () => request<Record<string, ShotTypeInfo>>("/shot-types"),

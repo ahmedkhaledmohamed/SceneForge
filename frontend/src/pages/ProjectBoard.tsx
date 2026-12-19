@@ -960,7 +960,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
         {estimate.rows.some(row => row.omitted_references.length > 0) && <p>
           The model’s reference limit excludes some files. Expand each entry to review the included references.
         </p>}
-        <b>Estimated total ${estimate.cost_usd.toFixed(4)}</b>
+        <b>{project.beta_media ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for prompt enhancement.</p>}
         {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
@@ -1035,7 +1035,7 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             </div>
           </div>
         ))}
-        <b>Estimated video cost ${estimate.cost_usd.toFixed(4)}</b>
+        <b>{project.beta_media ? "Budget reservation" : "Estimated video cost"} ${estimate.cost_usd.toFixed(4)}</b>
         {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
       </>}
       {start.error && <p role="alert">{start.error.message}</p>}
@@ -1177,7 +1177,7 @@ function DirectorDialog({ project, character, onClose, refresh }: {
           Use the first image in each scene for up to {estimate.clips} clips of {estimate.seconds} seconds
           each with {estimate.video.models.join(" or ")}.</p>
         {estimate.video.models.includes("local-camera") && <LocalCameraNote />}
-        <b>Estimated total ${estimate.cost_usd.toFixed(4)}</b>
+        <b>{project.beta_media ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for text generation.</p>}
         {estimate.budget_usd > 0 && <p>Used or reserved ${estimate.spent_usd.toFixed(4)} of ${estimate.budget_usd.toFixed(2)}</p>}
         <p className="muted">Includes the higher price when a fallback is available.

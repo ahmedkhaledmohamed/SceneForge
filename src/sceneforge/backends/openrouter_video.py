@@ -52,6 +52,7 @@ class OpenRouterVideoBackend(VideoBackend):
 
         # A lost POST response can still mean a billable generation.
         api_key, settle = begin_media(self.model, body.get("duration"))
+        started = time.monotonic()
         try:
             # The first response carries the only recovery ID. Allow a slow
             # acknowledgement without retrying a potentially billable POST.
@@ -102,6 +103,7 @@ class OpenRouterVideoBackend(VideoBackend):
                 raise ValueError("Invalid OpenRouter video")
             pending.replace(out_path)
 
+        metadata["elapsed_seconds"] = round(time.monotonic() - started, 2)
         return ClipResult(
             meta=metadata,
             path=out_path,

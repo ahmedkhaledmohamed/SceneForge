@@ -1,5 +1,6 @@
 """Public provider rates. Never send project text or media when pricing a request."""
 import math
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -33,10 +34,10 @@ def _image(model):
         raise ValueError("Unexpected image model")
     opts = model["image_options"]
     variant = "_".join(opts[k].lower() for k in ("quality", "resolution") if k in opts)
-    totals = []
+    totals, holds = [], []
     variable = False
     for endpoint in data["endpoints"]:
-        total = 0
+        total = hold = 0
         output = False
         for row in endpoint["pricing"]:
             if row.get("variant") and row["variant"] != variant:
@@ -44,19 +45,28 @@ def _image(model):
             role = row["billable"]
             if row["unit"] == "token":
                 variable = True
-                # Token models expose a rate, not an exact preflight token count.
-                units = 4096 if role == "output_image" else 1024 * (
-                    model["max_refs"] if role == "input_image" else 1)
+                # Model-dependent usage is not known before submission. Quote a
+                # planning estimate and reserve for larger outputs and inputs.
+                units, allowance = {
+                    "input_text": (1024, 16384),
+                    "input_image": (1024 * model["max_refs"], 4096 * model["max_refs"]),
+                    "output_image": (4096, 8192),
+                }[role]
             elif row["unit"] == "image" and role in ("input_image", "output_image"):
-                units = model["max_refs"] if role == "input_image" else 1
+                units = allowance = model["max_refs"] if role == "input_image" else 1
             else:
                 raise ValueError("Unsupported image billing unit")
             total += _number(row["cost_usd"]) * units
+            hold += _number(row["cost_usd"]) * allowance
             output |= role == "output_image"
         if not output or total <= 0:
             raise ValueError("Missing output rate")
         totals.append(total)
-    return dict(price=round(max(totals), 8), variable=variable)
+        holds.append(hold)
+    result = {"price": round(max(totals), 8), "variable": variable}
+    if variable:
+        result["reservation"] = math.ceil(max(holds) * 1e8) / 1e8
+    return result
 
 
 def _video(model, entry):
@@ -81,8 +91,15 @@ def _video(model, entry):
               skus.get("cents_per_image_input", 0) / 100)
     if rate <= 0:
         raise ValueError("Missing video rate")
-    return dict(price_per_s=rate, input_fee=fee, variable=variable,
-                price=round(rate * model["default_seconds"] + fee, 8))
+    result = {"price_per_s": rate, "input_fee": fee, "variable": variable,
+              "price": round(rate * model["default_seconds"] + fee, 8)}
+    if variable:
+        if res != "720p":
+            raise ValueError("Unsupported token video resolution")
+        # Allow 30 rather than 24 frames per second at the requested 720p.
+        result["reservation_per_s"] = math.ceil(rate * 1.25 * 1e8) / 1e8
+        result["reservation"] = round(result["reservation_per_s"] * model["default_seconds"] + fee, 8)
+    return result
 
 
 def refresh_media(models):
@@ -116,7 +133,6 @@ def media_rate(key):
     # Endpoint hardware, startup and idle costs are deployment-specific. Require
     # an operator allowance per job across all endpoints served by this Studio.
     if key in ("runpod-flux", "runpod-wan-i2v"):
-        import os
         kind = "IMAGE" if key == "runpod-flux" else "VIDEO"
         try:
             stamp = int(os.environ["SCENEFORGE_RUNPOD_PRICED_AT"])
@@ -128,7 +144,16 @@ def media_rate(key):
         return dict(price_unavailable=True, notes=(
             f"Set SCENEFORGE_RUNPOD_{kind}_USD for a full job including startup and idle time, "
             "and SCENEFORGE_RUNPOD_PRICED_AT to the review time in Unix seconds. Valid for 24 hours."))
-    return _media.get(key, {})
+    rate = _media.get(key, {})
+    if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and rate.get("variable"):
+        # All project, profile, batch and provider guards use the same hold.
+        if not rate.get("reservation"):
+            return {"price_unavailable": True}
+        result = dict(rate, planned_price=rate["price"], price=rate["reservation"])
+        if "price_per_s" in rate:
+            result.update(planned_per_s=rate["price_per_s"], price_per_s=rate["reservation_per_s"])
+        return result
+    return rate
 
 
 def text_rates(provider, model, api_key=None):
@@ -209,16 +234,11 @@ def check_shared_budget(project, amount):
             raise BudgetExceeded(f"This request exceeds the shared ${profile.budget_usd:.4f} budget.")
 
 
-def reserve_text(project, provider, model, messages, options, key):
+def text_allowance(provider, model, messages, options, key=None):
     import json
-    from uuid import uuid4
-    from .config import TextGenerationError
-    from .project import BudgetExceeded, now_iso
 
-    if project is None:
-        return None
-    if not (project.root / "project.json").is_file():
-        raise TextGenerationError("Save the project before requesting paid text.")
+    from .config import TextGenerationError
+
     try:
         rates = text_rates(provider, model, key)
         # Bound the input using its UTF-8 bytes plus chat framing. Limit output
@@ -230,6 +250,22 @@ def reserve_text(project, provider, model, messages, options, key):
             raise ValueError("Unpriced model")
     except (ValueError, LookupError, TypeError, AttributeError, httpx.HTTPError, OverflowError) as exc:
         raise TextGenerationError("No current text price. Check the model and provider before generating.") from exc
+    return amount, rates
+
+
+def reserve_text(project, provider, model, messages, options, key, *, reviewed=None):
+    from uuid import uuid4
+
+    from .config import TextGenerationError
+    from .project import BudgetExceeded, now_iso
+
+    if project is None:
+        return None
+    if not (project.root / "project.json").is_file():
+        raise TextGenerationError("Save the project before requesting paid text.")
+    amount, rates = text_allowance(provider, model, messages, options, key)
+    if reviewed is not None and reviewed != amount:
+        raise TextGenerationError("The text price changed. Review again.")
     attempt = "text-" + uuid4().hex
     try:
         project.record_submission(dict(model=model, cost_at=now_iso(), estimate_usd=amount, attempt=attempt))
