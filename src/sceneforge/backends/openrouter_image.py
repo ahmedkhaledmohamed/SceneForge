@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import time
 
 import httpx
 from PIL import Image
@@ -61,7 +62,10 @@ class OpenRouterImageBackend(ImageBackend):
             body["input_references"] = [
                 {"type": "image_url", "image_url": {"url": image_data_uri(path)}} for path in refs
             ]
+        if self.model.get("planned_price") and len(prompt.encode()) > 16384:
+            raise ValueError("Shorten the prompt to fit the token reservation.")
         key, settle = begin_media(self.model)
+        started = time.monotonic()
         headers = {"Authorization": f"Bearer {key}"}
         try:
             with httpx.stream("POST", "https://openrouter.ai/api/v1/images", headers=headers,
@@ -100,4 +104,5 @@ class OpenRouterImageBackend(ImageBackend):
             raise ValueError("OpenRouter did not return a usable still image.") from None
         out_path.parent.mkdir(parents=True, exist_ok=True)
         result.save(out_path, format="PNG")
+        metadata["elapsed_seconds"] = round(time.monotonic() - started, 2)
         return ImageResult(out_path, prompt, self.model["key"], metadata)

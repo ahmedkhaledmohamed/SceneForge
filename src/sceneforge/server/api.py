@@ -476,6 +476,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         from ..beta_budget import balance
         return balance() if invite_only else None
 
+    @router.post("/profiles/{prof}/projects/{slug}/assistant", dependencies=provider_access + project_write)
+    def assistant(prof: str, slug: str, payload: dict):
+        from .. import assistant as creative
+        profile = load_profile(prof)
+        project = load_project(prof, slug)
+        scene = find_or_404(project.find_scene, payload.get("scene_id"))
+        try:
+            return creative.suggest(profile, project, scene, payload, invite_only)
+        except (config.TextGenerationError, ValueError) as exc:
+            # Preserve pending or settled charges even on an unsuccessful response.
+            raise _err(400, "assistant", str(exc)) from exc
+
     @router.get("/models")
     def models(refresh: bool = False):
         from ..pricing import refresh_media, media_rate
@@ -498,8 +510,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     reason = "This provider isn’t connected to the private beta."
                 elif not rate.get("priced_at") or not prices:
                     reason = "A current price couldn’t be verified."
-                elif rate.get("variable") is not False:
-                    reason = "Token charges vary. The beta only accepts fixed rates."
+                elif rate.get("variable") is not False and not rate.get("reservation"):
+                    reason = "A usage reservation couldn’t be calculated."
                 elif not beta_limit():
                     reason = "Paid generation is off for this beta."
                 else:

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
 import { CreativeDetails } from "../components/DirectionField";
-import { ModelCatalog } from "../components/ModelPills";
+import CreativeAssistant from "../components/CreativeAssistant";
+import { ModelCatalog, plannedPrice } from "../components/ModelPills";
 import { useModels } from "../hooks";
 import type { Direction, Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
@@ -96,6 +97,7 @@ export default function ShotWorkspace(props: Props) {
   const info = models.data?.[model];
   const seconds = video ? length ?? info?.default_seconds ?? 5 : 5;
   const price = info?.estimates[seconds];
+  const [assistant, openAssistant] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [picked, pick] = useState("");
   const [compare, setCompare] = useState(false);
@@ -288,7 +290,7 @@ export default function ShotWorkspace(props: Props) {
       (info?.backend === "together" && !providers.has_together));
   const denied = profile?.can_generate === false;
   const unsupported = p.private_beta && info && info.backend !== "fake" &&
-    (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && info.variable === false));
+    (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && (info.variable === false || info.planned_price != null)));
   const blocked = unsupported || (budgetPending && info?.backend !== "fake") || (!video && !!direction) ||
     locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
   return (
@@ -618,11 +620,19 @@ export default function ShotWorkspace(props: Props) {
                     Video
                   </button>
                 </div>
+                {assistant === key && sc && <CreativeAssistant key={key} prof={prof} slug={slug}
+                  scene={sc.id} shot={shotId} mode={mode} draft={text} close={() => openAssistant("")}
+                  apply={suggestion => {
+                    setDrafts(current => ({ ...current, [key]: {text: suggestion, base: draft?.base ?? saved} }));
+                    openAssistant("");
+                  }} />}
                 <div className="prompt">
                   <div className="section-line">
                     <label htmlFor="shot-prompt">
                       {video ? "Motion prompt" : shot ? "Shot direction" : "Prompt"}
                     </label>
+                    <button disabled={locked || denied || (!video && (!!direction || shot?.direction.mode === "exclude"))}
+                      onClick={() => openAssistant(key)}>Assistant</button>
                     {draft && <button onClick={reset}>Reset</button>}
                     {dirty && (
                       <button disabled={locked} onClick={() => run(save)}>
@@ -842,11 +852,14 @@ export default function ShotWorkspace(props: Props) {
                   )}
                 </div>
                 <div className="model-field">
-                  <ModelCatalog kind={mode} value={model} duration={length} remaining={budgetPending ? undefined : remaining}
+                  <ModelCatalog project={p} refs={refCount} kind={mode} value={model} duration={video ? seconds : length} remaining={budgetPending ? undefined : remaining}
                     onChange={(id, kind) => {
                       setMode(kind);
                       choose({ ...choices, [kind]: id });
-                      if (kind === "video" && length != null && models.data?.[id].estimates[length] == null) setLength(undefined);
+                      if (kind === "video") {
+                        const preferred = video ? seconds : length;
+                        setLength(preferred != null && models.data?.[id].estimates[preferred] != null ? preferred : undefined);
+                      }
                     }} />
                   <div className="format">
                     <button title="Project settings" onClick={props.openSettings}>
@@ -890,6 +903,9 @@ export default function ShotWorkspace(props: Props) {
                   ) : <small>{budget?.unavailable ? "Couldn’t verify the shared budget." : "Checking shared beta credit."} Paid generation is paused.</small>)}
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
                   {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
+                  {info?.planned_price != null && price != null &&
+                    <small>Estimated {money(plannedPrice(info, seconds))} · {money(price)} reserved at submission.
+                      Token charges can vary. Unconfirmed amounts stay reserved.</small>}
                   {over && <p role="alert">This take exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
                   {info?.price_unavailable && (
@@ -905,7 +921,7 @@ export default function ShotWorkspace(props: Props) {
                   <button className="action" disabled={blocked} onClick={() => run(generate)}>
                     <Icon name="spark" size={19} />
                     {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : "Generate image"}
-                    {!noPrice && <b>~{money(price)}</b>}
+                    {!noPrice && <b>~{money(plannedPrice(info, seconds))}</b>}
                   </button>
                   <small>
                     {!video && settings.auto_enhance

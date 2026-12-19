@@ -293,6 +293,11 @@ export interface ModelInfo {
   priced_at?: number;
   price_unavailable?: boolean;
   variable?: boolean;
+  planned_price?: number;
+  planned_per_s?: number;
+  input_fee?: number;
+  resolutions?: string[];
+  image_options?: { resolution?: string; quality?: string };
   default_seconds?: number;
   backend?: string;
   estimates: Record<number, number>;
