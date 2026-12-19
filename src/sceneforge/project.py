@@ -160,6 +160,11 @@ class Scene:
     shot_selections: dict[str, int] = field(default_factory=dict)
     pending_images: dict[str, dict] = field(default_factory=dict)
 
+    memory_pins: list[dict] = field(default_factory=list)
+
+    def active_memory(self):
+        return [pin for pin in self.memory_pins if pin["shot_id"] == self.active_shot]
+
     def switch_shot(self, key: str | None) -> None:
         previous = self.active_shot or ""
         if self.selected_image is None:
@@ -246,6 +251,7 @@ class Project:
     created_at: str = field(default_factory=now_iso)
     updated_at: str = field(default_factory=now_iso)
     schema_version: int = SCHEMA_VERSION
+    visual_memory: list[dict] = field(default_factory=list)
     root: Path = field(default=Path("."), compare=False)
     direction: Direction = field(default_factory=Direction)
 
@@ -501,6 +507,12 @@ class Project:
 
     def media_files(self):
         """Project-owned inputs and outputs needed to reopen the current edit."""
+        for item in self.visual_memory:
+            for version in item["versions"]:
+                yield from version["files"]
+        for scene in self.scenes:
+            for pin in scene.memory_pins:
+                yield from pin["files"]
         yield self.style.reference_image
         for character in self.characters:
             yield from character.reference_images
@@ -635,6 +647,7 @@ class Project:
                 direction=Direction(**s.get("direction", {})),
                 shots=[Shot.parse(item) for item in s.get("shots", [])],
                 active_shot=s.get("active_shot"),
+                memory_pins=s.get("memory_pins", []),
                 shot_selections=s.get("shot_selections", {}),
                 pending_images=s.get("pending_images", {}),
                 style_override=s.get("style_override"),
@@ -680,6 +693,7 @@ class Project:
 
         return cls(
             name=data["name"],
+            visual_memory=data.get("visual_memory", []),
             direction=Direction(**data.get("direction", {})),
             concept=data.get("concept", ""),
             style=Style(**data.get("style", {})),

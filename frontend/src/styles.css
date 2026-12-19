@@ -704,6 +704,22 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .take-list button:disabled:has(.take-number) {opacity:1;outline:1px solid #ddd}
 .compare-labels span {top:10px;left:10px}
 .compare-labels span+span {left:calc(50% + 10px)}
+
+.visual-memory { font-size: 13px; overflow-wrap: anywhere; }
+.visual-memory button { display:inline-flex; align-items:center; gap:6px; min-height:34px; }
+.visual-memory img { width:32px; height:32px; object-fit:cover; border-radius:6px; }
+.visual-memory form { display:grid; gap:14px; margin-top:16px; }
+.visual-memory form label { display:block; min-width:0; }
+.visual-memory form :is(input:not([type=checkbox]),textarea,select) { display:block; width:100%; margin-top:5px; }
+.visual-memory input[type=checkbox] { width:auto; }
+.visual-memory dialog { text-align:left; line-height:1.5; }
+.visual-memory article select { width:auto; max-width:52%; }
+.visual-memory article p button { margin-left:6px; }
+.visual-memory dialog p { margin:10px 0; }
+.visual-memory .memory-views { display:flex; gap:8px; overflow:auto; }
+.visual-memory .memory-views button { flex-direction:column; }
+.visual-memory .memory-views img { width:96px; height:96px; max-width:none; display:block; }
+
 .studio .take-history {max-width:min(92vw,560px);width:100%;max-height:78dvh;color:white;background:var(--panel);padding:18px;border:1px solid var(--edge);border-radius:14px}
 .take-history::backdrop {background:#000a}
 .take-history article {border-top:1px solid var(--edge);margin-top:12px;padding-top:10px}

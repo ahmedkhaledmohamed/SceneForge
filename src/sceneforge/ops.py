@@ -101,6 +101,7 @@ def scene_reference_images(project: Project, scene: Scene,
         from .profile import resolve_character
         character, base = resolve_character(project, profile, scene.character_id)
         refs += [base / r for r in character.reference_images]
+    refs += [project.root / path for pin in scene.active_memory() for path in pin["files"]]
     refs += [project.root / r.file for r in scene.refs if r.file]
     for ref in project.refs:
         refs.append(project.root / ref.file)

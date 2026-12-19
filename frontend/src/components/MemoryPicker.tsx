@@ -1,0 +1,150 @@
+import { useQuery } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { api, media, profileMedia } from "../api";
+import type { Scene, VisualMemory } from "../types";
+import { toastOk } from "./toast";
+
+type Props = {
+  prof: string; slug: string; scene: Scene; frame?: string; video: boolean;
+  count: number; limit: number; disabled: boolean;
+  run: (action: () => Promise<unknown>) => Promise<void>;
+  pick: (file: string) => void;
+};
+
+export default function MemoryPicker({ prof, slug, scene, frame, video, count, limit, disabled, run, pick }: Props) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const [editing, edit] = useState<VisualMemory | "new" | null>(null);
+  const [source, setSource] = useState(false);
+  const [versions, select] = useState<Record<string, number>>({});
+  const [error, setError] = useState("");
+  const library = useQuery({
+    queryKey: ["visual-memory", prof, slug],
+    queryFn: () => api.memory(prof, slug), enabled: open,
+  });
+  const shot = scene.active_shot ?? null;
+  const target = scene.shots?.find(s => s.id === shot)?.name || scene.description || scene.id;
+  const pins = (scene.memory_pins ?? []).filter(p => p.shot_id === shot);
+  const current = editing && editing !== "new" ? editing : null;
+  const last = current?.versions.at(-1);
+  const url = (path: string) => media(prof, slug, path);
+  function show(save: boolean) {
+    setOpen(true);
+    setSource(save);
+    edit(save ? "new" : null);
+    setError("");
+    modal.current?.showModal();
+  }
+  function submit(action: () => Promise<unknown>, close = false) {
+    setError("");
+    run(async () => {
+      try {
+        await action();
+        if (close) modal.current?.close();
+        else {
+          edit(null);
+          select({});
+          await library.refetch();
+        }
+      } catch (e) {
+        setError(String(e));
+        await library.refetch();
+      }
+    });
+  }
+  function apply(id: string, action: string, item?: VisualMemory, index?: number) {
+    submit(async () => {
+      const result = await api.applyMemory(prof, slug, scene.id, {
+        id, action, scope: item?.scope, index, shot_id: shot, expected: item?.versions.length,
+        version: versions[id] ?? item?.versions.length, previous: pins.find(pin => pin.id === id)?.version,
+      });
+      if (result.frame) pick(result.frame);
+      toastOk(result.frame ? "Frame added to this shot." : "Updated memory for " + target);
+    }, true);
+  }
+  return <div className="visual-memory">
+    <div className="section-line">
+      <button disabled={disabled} onClick={() => show(false)}>Visual memory{pins.length ? " · " + pins.length : ""}</button>
+      {frame && <button disabled={disabled} onClick={() => show(true)}>Save to memory</button>}
+    </div>
+    {!video && pins.map(pin => <button key={pin.id} onClick={() => show(false)} disabled={disabled}>
+      <img alt="" src={url(pin.files[0])} /> {pin.name} · v{pin.version}</button>)}
+    <dialog className="take-history" ref={modal} aria-label="Visual memory" onClose={() => setOpen(false)}>
+      <div className="section-line"><strong>Visual memory</strong>
+        <button onClick={() => modal.current?.close()}>Close</button></div>
+      {error && <p role="alert">{error}</p>}
+      {editing ? <form onSubmit={event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const files = data.getAll("files").filter(f => f instanceof File && f.size);
+        data.delete("files");
+        if (current) {
+          data.set("scope", current.scope);
+          data.set("key", current.id);
+          data.set("expected", String(current.versions.length));
+          data.set("retain", String(data.has("keep")));
+        }
+        submit(async () => {
+          if (source && frame) {
+            const response = await fetch(url(frame));
+            if (!response.ok) throw Error("Choose an available image.");
+            data.append("files", await response.blob(), frame.split("/").pop());
+          }
+          files.forEach(file => data.append("files", file));
+          await api.saveMemory(prof, slug, data);
+          toastOk("Saved to memory. Pinned versions stay unchanged.");
+        });
+      }}>
+        <label>Name<input required name="name" maxLength={80} defaultValue={last?.name} /></label>
+        <label>Category<input required name="kind" maxLength={40} list="memory-kinds" defaultValue={last?.kind ?? "Character"} /></label>
+        <datalist id="memory-kinds">{["Character","Place","Object","Style","Reference"].map(k => <option key={k}>{k}</option>)}</datalist>
+        <label>Instructions<textarea name="instructions" maxLength={1000} defaultValue={last?.instructions} /></label>
+        {current ? <p>New {current.scope} version. Existing scenes and shots keep their pinned versions until you change them.</p> :
+          <label>Available to<select name="scope"><option value="project">This project only</option>
+            <option value="profile">All projects and members of this profile</option></select></label>}
+        {last && <label><input name="keep" type="checkbox" defaultChecked /> Keep {last.files.length} existing views</label>}
+        {frame && <label><input type="checkbox" checked={source} onChange={e => setSource(e.target.checked)} />
+          <img alt="" src={url(frame)} /> Include this frame</label>}
+        <label>Upload views · up to 8 in total<input name="files" type="file" multiple accept="image/*" /></label>
+        <div className="section-line"><button type="button" onClick={() => edit(null)}>Back</button>
+          <button disabled={disabled}>{current ? "Save new version" : "Save memory"}</button></div>
+      </form> : <>
+        <p>{video ? "Choose one view as a new frame for " : "Pin views and instructions to "} <b>{target}</b>.
+          {video ? " The video model determines how it uses the frame." : " Other scenes and shots keep their own versions."}</p>
+        <button disabled={disabled} onClick={() => { edit("new"); setSource(false); }}>Add memory</button>
+        {!video && pins.map(pin => <p key={pin.id}>{pin.name} · v{pin.version} · {pin.scope}
+          <button disabled={disabled} onClick={() => apply(pin.id, "detach")}>Unpin</button></p>)}
+        {library.isLoading && <p>Loading views…</p>}
+        {library.isError && <button onClick={() => library.refetch()}>Retry library</button>}
+        {library.data?.length === 0 && <p>Save a take or upload a character, place, object or style to reuse here.</p>}
+        {library.data?.map(item => {
+          const version = versions[item.id] ?? item.versions.length;
+          const entry = item.versions[version - 1];
+          const pin = pins.find(p => p.id === item.id);
+          const total = count - (pin?.files.length ?? 0) + entry.files.length;
+          return <article key={item.id}>
+            <div className="section-line"><b>{entry.name}</b>
+              <select aria-label={"Version of " + entry.name} value={version}
+                onChange={e => select({ ...versions, [item.id]: Number(e.target.value) })}>
+                {item.versions.map((_, i) => <option key={i} value={i+1}>v{i+1}{i+1 === item.versions.length ? " · latest" : ""}</option>)}
+              </select></div>
+            <small>{entry.kind} · {item.scope} {pin && " · pinned v" + pin.version}</small>
+            <p>{entry.instructions}</p>
+            <div className="memory-views">{entry.files.map((path, i) => {
+              const img = <img alt={entry.name + " view " + (i+1)} src={item.scope === "profile" ? profileMedia(prof, path) : url(path)} />;
+              return video ? <button key={path} disabled={disabled} onClick={() => apply(item.id, "frame", item, i)}>
+                {img}Use frame</button> : <span key={path}>{img}</span>;
+            })}</div>
+            {!video && <p>Reference slots · {Math.min(total, limit)} of {limit} used{total > limit && " · " + (total - limit) + " skipped"}
+              <button disabled={disabled || pin?.version === version} onClick={() => apply(item.id, "pin", item)}>Pin v{version}</button></p>}
+            <div className="section-line"><button disabled={disabled} onClick={() => { edit(item); setSource(false); }}>Edit latest</button>
+              <button disabled={disabled} onClick={() => {
+                if (window.confirm("Remove " + entry.name + " from the " + item.scope + " library? Pinned scenes, shots and saved media will remain available."))
+                  submit(() => api.archiveMemory(prof, slug, { scope: item.scope, id: item.id, expected: item.versions.length }));
+              }}>Remove from library</button></div>
+          </article>;
+        })}
+      </>}
+    </dialog>
+  </div>;
+}

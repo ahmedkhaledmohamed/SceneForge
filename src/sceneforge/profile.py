@@ -134,6 +134,7 @@ class Profile:
     password_hash: str = ""
     password_salt: str = ""
     schema_version: int = PROFILE_SCHEMA_VERSION
+    visual_memory: list[dict] = field(default_factory=list)
     root: Path = field(default=Path("."), compare=False)
     direction: Direction = field(default_factory=Direction)
     next_character_number: int = 1
@@ -256,6 +257,7 @@ class Profile:
         return cls(
             next_character_number=max(next_number, data.get("next_character_number", 1)),
             name=data["name"],
+            visual_memory=data.get("visual_memory", []),
             budget_usd=data.get("budget_usd", 0.0),
             deleted_spend_usd=data.get("deleted_spend_usd", 0.0),
             direction=Direction(**data.get("direction", {})),
