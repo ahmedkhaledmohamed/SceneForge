@@ -77,7 +77,7 @@ const patch = (body: unknown): RequestInit => ({
 });
 
 type ImageEstimate = {
-  planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
+  serial?: boolean; planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
   rows: { scene: string; unresolved: number; shot: string | null; images: number; prompt: string;
     references: string[]; omitted_references: string[] }[];
@@ -306,7 +306,7 @@ export const api = {
   imageBatchEstimate: (prof: string, slug: string, body: unknown) =>
     request<ImageEstimate & { confirmation: string }>(`${p(prof, slug)}/generate-all-scenes/estimate`, json(body)),
   generateAllScenes: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string | null; note?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
+    request<{ started: string | null; note?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
   regenerateImage: (prof: string, slug: string, sid: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, json(body)),
   takes: (prof: string, slug: string, sid: string, body: unknown) =>

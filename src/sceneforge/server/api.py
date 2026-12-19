@@ -1477,6 +1477,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     def patch_project(prof: str, slug: str, payload: dict, request: Request):
         project = load_project(prof, slug)
         before = project.sequence_snapshot()
+        if "aspect" in payload:
+            aspect = payload["aspect"]
+            if not isinstance(aspect, str) or aspect not in config.ASPECTS:
+                raise _err(400, "invalid", "Choose a supported aspect ratio.")
+            if payload.get("previous_aspect") != project.settings.aspect:
+                raise _err(409, "changed", "Project format changed. Review the current ratio.")
+            project.settings.aspect = aspect
+            project.settings.width, project.settings.height = config.ASPECTS[aspect]
         if "clip_speed" in payload or "crossfade" in payload:
             check_sequence_history(project, payload)
             current = [project.settings.clip_speed, project.settings.crossfade]
@@ -2266,17 +2274,17 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             enhancement = config.text_settings(profile) if project.settings.auto_enhance else None
         except (ValueError, TypeError, KeyError, config.TextGenerationError) as exc:
             raise _err(400, "invalid", str(exc)) from exc
-        options = payload.get("options", project.settings.image_options)
+        additional = payload.get("additional") is True
+        options = payload.get("options", 1 if additional else project.settings.image_options)
         if type(options) is not int or not 1 <= options <= 4:
             raise _err(400, "invalid", "Choose 1–4 images per shot.")
         named = payload.get("named_shots") is True
         single = payload.get("scene_id")
-        additional = payload.get("additional") is True
         if single is not None:
             scene = find_or_404(project.find_scene, single)
             if named or payload.get("active_shot") != scene.active_shot:
                 raise _err(409, "changed", "The active shot changed. Review the scene again.")
-            todo = ops.plan_images([scene], 1 if additional else options, force=additional)
+            todo = ops.plan_images([scene], options, force=additional)
         elif additional:
             raise _err(400, "invalid", "Choose a scene for the additional image.")
         else:
@@ -2303,10 +2311,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             hashes.append(digests)
         from ..pricing import planning_allowance
         text = planning_allowance(profile, [r["prompt"] for r in rows]) if enhancement else 0
+        serial = foreground_jobs and additional and payload.get("queue") is True
+        if serial:
+            text = round(text * total, 8)
         check_budget(project, cost + text)
         estimate = {**quote, "images": total, "cost_usd": round(cost + text, 8), "text_usd": text,
                     "rows": rows, "enhancement": enhancement,
                     "budget_usd": project.budget_usd, "spent_usd": project.spent_usd}
+        if serial:
+            estimate["serial"] = True
         rate = config.resolve_model(model_key, "image")
         if rate.get("planned_price") is not None and len(quote["models"]) == 1:
             prices = rate.get("reference_prices")
@@ -2331,6 +2344,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         profile = load_profile(prof)
         project = load_project(prof, slug)
         estimate, todo, hashes = image_batch_plan(profile, project, payload)
+        additional = payload.get("additional") is True
         named = payload.get("named_shots") is True
         unit = "shots" if named else "scenes"
         if not todo:
@@ -2339,8 +2353,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(409, "changed", "Review the current image batch before generating.")
         model_key = estimate["models"][0]
 
+        # A cloud request holds the workspace lock until it commits. Split the
+        # reviewed queue at image boundaries so the browser can stop between jobs.
+        serial = estimate.get("serial")
+        if serial:
+            todo = [(todo[0][0], 1)]
+
         def job(log, bg_job):
-            bg_job.progress("starting", completed=0, total=len(todo))
+            total = estimate["images"] if additional and not serial else len(todo)
+            bg_job.progress("starting", completed=0, total=total)
             succeeded = 0
             failed = []
             for i, (sc, needed) in enumerate(todo):
@@ -2349,12 +2370,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 if sc.active_shot:
                     target["shot_id"] = sc.active_shot
                     label += " · " + next(s.name for s in sc.shots if s.id == sc.active_shot)
-                bg_job.progress(label, completed=i, total=len(todo))
+                bg_job.progress(label, completed=i)
                 log(f"--- {label} ({i + 1}/{len(todo)}) ---")
                 try:
                     count = ops.run_images(project, [(sc, needed)], model_key,
                                            log=log, profile=profile, unit_usd=estimate["unit_usd"],
-                                           reviewed_hashes=hashes[i])
+                                           reviewed_hashes=hashes[i],
+                                           on_image=(lambda n, current=label: bg_job.progress(current, completed=n))
+                                           if additional else None)
                     if count != needed:
                         raise RuntimeError(f"Received {count} of {needed} images")
                     bg_job.record({
@@ -2370,15 +2393,38 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     })
                     failed.append(label)
                     log(f"{label}: FAILED — {exc}")
-            bg_job.progress("done", completed=len(todo))
+            if not additional or not failed:
+                bg_job.progress("done", completed=total)
             if failed:
                 log(f"{succeeded}/{len(todo)} {unit} OK, "
                     f"{len(failed)} failed: {', '.join(failed)}")
                 if named or succeeded == 0 or bg_job.submissions:
                     raise RuntimeError(f"{len(failed)} of {len(todo)} {unit} failed")
 
-        return start_job(
-            f"batch images: {len(todo)} {unit} ({model_key})", job, stoppable=True)
+        name = f"batch images: {len(todo)} {unit} ({model_key})"
+        if additional:
+            name = f"Image variation ({model_key})" if serial else f"{estimate['images']} image(s) ({model_key})"
+        result = start_job(name, job, stoppable=True)
+        if not serial:
+            return result
+        current = jobs.get(project.root)
+        if not current or current.status != "done":
+            return {**result, "note": "Queue stopped. Check generation history before retrying."}
+        remaining = estimate["images"] - 1
+        if not remaining:
+            return {**result, "note": "Images saved."}
+        try:
+            upcoming, _, inputs = image_batch_plan(profile, project, {**payload, "options": remaining})
+        except (HTTPException, config.TextGenerationError):
+            return {**result, "note": "Image saved. Review the remaining budget and prices to continue."}
+        # Never extend the original approval to new inputs or higher rates.
+        if (inputs != hashes or upcoming["models"] != estimate["models"]
+                or upcoming["rows"] != [{**estimate["rows"][0], "images": remaining}]
+                or upcoming["unit_usd"] != estimate["unit_usd"]
+                or upcoming["enhancement"] != estimate["enhancement"]
+                or upcoming["text_usd"] * estimate["images"] > estimate["text_usd"] * remaining + 1e-9):
+            return {**result, "note": "Image saved. Review the updated inputs or price before continuing."}
+        return {**result, "next_confirmation": upcoming["confirmation"]}
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/regenerate-image",
                  status_code=202, dependencies=provider_access)

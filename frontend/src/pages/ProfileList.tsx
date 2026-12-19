@@ -2,7 +2,7 @@ import { CreativeDetails } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { api } from "../api";
+import { api, media } from "../api";
 import { useAuth } from "../AuthProvider";
 import { toastError, toastOk } from "../components/toast";
 import { SkeletonGrid } from "../components/Skeleton";
@@ -141,7 +141,7 @@ export default function ProfileList() {
             });
           }}>
             <h2>New personal project</h2>
-            <p className="muted">Only you can open this project.</p>
+            <p className="muted">Only you can open this project. Start with a first scene or import an image in Studio.</p>
             <label htmlFor="project-name">Project name</label>
             <input id="project-name" name="name" required autoFocus maxLength={100} style={{ width: "100%" }} />
             {!!personal.data?.length && <>
@@ -164,11 +164,14 @@ export default function ProfileList() {
               <label style={{display:"flex",alignItems:"center",gap:8}}>
                 <input type="checkbox" name="first_scene" defaultChecked /> Use the brief as the first scene
               </label>
-              <CreativeDetails scope="project" />
-              <label htmlFor="shared-direction">Shared direction (optional)</label>
-              <textarea id="shared-direction" name="shared_direction" rows={2} maxLength={4000}
-                placeholder="What should stay consistent? For example, soft coastal light and muted blues."
-                style={{ width: "100%" }} />
+              <details className="project-memory">
+                <summary>Shared direction for all scenes</summary>
+                <CreativeDetails scope="project" />
+                <label htmlFor="shared-direction">Shared direction (optional)</label>
+                <textarea id="shared-direction" name="shared_direction" rows={2} maxLength={4000}
+                  placeholder="What should stay consistent? For example, soft coastal light and muted blues."
+                  style={{ width: "100%" }} />
+              </details>
               <select name="aspect" aria-label="Aspect ratio">
                 <option value="16:9">Landscape · 16:9</option>
                 <option value="9:16">Portrait · 9:16</option>
@@ -183,6 +186,11 @@ export default function ProfileList() {
         )}
       </>
 
+      {dash && !dash.projects && !starting && <div className="first-project">
+        <h2>Create your first clip</h2>
+        <p>Choose New project and describe a scene. Generate a few frames, pick one and select Animate.</p>
+        <small>Demo models are free. Review the estimated cost before submitting a paid request.</small>
+      </div>}
       {dash && <div className="library-stats">{dash.projects} projects · {dash.profiles} profiles · ${dash.total_spend_usd.toFixed(4)} used or reserved</div>}
       {dashQuery.error && <p role="alert">{dashQuery.error.message}</p>}
       {!!dash?.personal_projects?.length && (
@@ -191,6 +199,8 @@ export default function ProfileList() {
           <div className="grid-cards">
             {dash.personal_projects.map(project => (
               <Link key={project.slug} className="card" to={`/${project.profile}/p/${project.slug}`}>
+                {project.thumbnail && <img className="project-cover" loading="lazy"
+                  src={media(project.profile, project.slug, project.thumbnail)} alt="" />}
                 <b>{project.name}</b>
                 {project.concept && <p className="muted">{project.concept.slice(0, 120)}</p>}
                 <small>{timeAgo(project.updated_at)}</small>

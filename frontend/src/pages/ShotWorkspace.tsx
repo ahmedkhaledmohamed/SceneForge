@@ -25,6 +25,7 @@ type Props = {
   project: Project;
   profile?: ProfileDoc;
   editing: boolean;
+  reviewingImages: boolean;
   children: ReactNode;
   refresh: () => Promise<void>;
   openSettings: () => void;
@@ -33,6 +34,8 @@ type Props = {
     active_shot: string | null;
     model: string;
     additional: boolean;
+    queue: boolean;
+    options: number;
   }) => void;
   reviewVideo: (id: string) => void;
   openDirection: (id: string) => void;
@@ -109,7 +112,13 @@ export default function ShotWorkspace(props: Props) {
   const [assistant, openAssistant] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [picked, pick] = useState("");
-  const [compare, setCompare] = useState(false);
+  const [pinned, pin] = useState("");
+  const [variations, setVariations] = useState(1);
+  const quantity = video ? 1 : variations;
+  useEffect(() => {
+    pin("");
+    setVariations(1);
+  }, [prof, slug, sc?.id, shotId]);
   const [pending, setPending] = useState(false);
   const submitting = useRef(false);
   const [expanded, expand] = useState(false);
@@ -118,8 +127,9 @@ export default function ShotWorkspace(props: Props) {
   const [drag, setDrag] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const refs = useRef<HTMLInputElement>(null);
+  const historyDialog = useRef<HTMLDialogElement>(null);
   const upload = useRef<HTMLInputElement>(null);
-  const locked = pending || p.job?.status === "running";
+  const locked = pending || props.reviewingImages || p.job?.status === "running";
   const stills = (sc?.images ?? [])
     .map((img, index) => ({ ...img, index }))
     .filter((img) => (img.meta.context?.shot_id ?? null) === shotId);
@@ -140,7 +150,7 @@ export default function ShotWorkspace(props: Props) {
   useEffect(() => {
     const last = lastCount.current;
     if (sc && last.scene === sc.id && last.shotId === shotId && takes.length > last.count) {
-      const newest = [...takes].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      const newest = [...takes].reverse().sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
       pick(newest.file);
     }
     lastCount.current = { scene: sc?.id, shotId, count: takes.length };
@@ -153,10 +163,21 @@ export default function ShotWorkspace(props: Props) {
     : view && "index" in view
       ? view
       : undefined;
-  const other = selected && selected !== view ? selected : takes.find((t) => t !== view);
+  const anchor = takes.find(t => t.file === pinned && t !== view);
+  const other = anchor ?? (selected && selected !== view ? selected : takes.find((t) => t !== view));
+  const compare = !!anchor;
+  const candidates = takes.filter(t => t !== anchor);
+  function toggleComparison() {
+    if (!view || !other) return;
+    if (compare) pin("");
+    else {
+      pin(view.file);
+      pick(other.file);
+    }
+  }
   function step(delta: number) {
     if (!view || takes.length < 2) return;
-    const next = takes[(takes.indexOf(view) + delta + takes.length) % takes.length];
+    const next = candidates[(candidates.indexOf(view) + delta + candidates.length) % candidates.length];
     pick(next.file);
   }
   const key = JSON.stringify([sc?.id, shotId, mode, video && frame?.file]);
@@ -184,7 +205,7 @@ export default function ShotWorkspace(props: Props) {
     p.profile_budget_usd ? p.profile_budget_usd - (p.profile_spent_usd ?? 0) : Infinity,
   );
   const budgetPending = p.beta_media && (!budget || budget.unavailable);
-  const over = !budgetPending && price != null && price > 0 && price > remaining + 1e-9;
+  const over = !budgetPending && price != null && price > 0 && quantity * price > remaining + 1e-9;
   const source = sc?.shots ?? [];
   const previous = sc && {
     previous_scene: {
@@ -215,7 +236,7 @@ export default function ShotWorkspace(props: Props) {
   function focusScene(id: string) {
     setParams({ scene: id }, { replace: true });
     pick("");
-    setCompare(false);
+    pin("");
     setMode("image");
   }
   function add(kind: "scene" | "shot") {
@@ -269,7 +290,7 @@ export default function ShotWorkspace(props: Props) {
   async function generate() {
     if (!video) {
       await save();
-      props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true });
+      props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true, options: variations, queue: variations > 1 });
     } else if (frame) {
       const matching = p.clips.find(
         (c) =>
@@ -288,6 +309,25 @@ export default function ShotWorkspace(props: Props) {
       await refresh();
       props.reviewVideo(clip.id);
     }
+  }
+  function remix() {
+    if (!view) return;
+    const kind = playing ? "video" : "image";
+    const id = JSON.stringify([sc.id, shotId, kind, playing ? frame?.file : false]);
+    const original = !playing && typeof view.meta.draft === "string" ? view.meta.draft : view.prompt;
+    if (drafts[id] && drafts[id].text !== original && !window.confirm("Replace the current draft with this take’s prompt?")) return;
+    if (!playing && typeof view.meta.draft !== "string" &&
+        !window.confirm("This older take only has the full prompt. Check for repeated context before generating.")) return;
+    setMode(kind);
+    setDrafts(current => ({ ...current, [id]: { text: original, base: playing ? "" : shot?.direction.text ?? sc.description } }));
+    const prior = models.data?.[view.model];
+    if (prior?.kind === kind && !prior.preview_reason) {
+      choose(current => ({ ...current, [kind]: view.model }));
+      if (playing && "seconds" in playing && prior.estimates[playing.seconds] != null) setLength(playing.seconds);
+    }
+    setVariations(1);
+    requestAnimationFrame(() => document.getElementById("shot-prompt")?.focus());
+    toastOk("Prompt restored. Current context and references still apply.");
   }
   function renderTake(t: typeof view) {
     return (
@@ -461,7 +501,15 @@ export default function ShotWorkspace(props: Props) {
                     <>
                       {compare && other && renderTake(other)}
                       {renderTake(view)}
+                      {compare && other && <div className="compare-labels">
+                        <span>Pinned · {takes.indexOf(other) + 1}</span>
+                        <span>Take {takes.indexOf(view) + 1}</span>
+                      </div>}
                       <div className="view-actions">
+                        {expanded && other && <>
+                          <button aria-label="Previous in preview" onClick={() => step(-1)}><Icon name="left" /></button>
+                          <button aria-label="Next in preview" onClick={() => step(1)}><Icon name="right" /></button>
+                        </>}
                         <a title="Download take" download href={file(view.file)}>
                           <Icon name="download" />
                         </a>
@@ -474,9 +522,10 @@ export default function ShotWorkspace(props: Props) {
                       </div>
                     </>
                   ) : (
-                    <div className="empty-stage">
-                      <Icon name="photo" size={35} />
-                      <strong>Ready for your first frame</strong>
+                    <div className="empty-stage canvas-start">
+                      <span className="canvas-format">{settings.aspect} · {settings.width} × {settings.height}</span>
+                      <strong>Start with a prompt or image</strong>
+                      <span>Generate a frame, then choose Animate to make a clip.</span>
                       <button onClick={() => upload.current?.click()} disabled={locked}>
                         <Icon name="upload" />
                         Import an image
@@ -490,8 +539,11 @@ export default function ShotWorkspace(props: Props) {
                     {view &&
                       (playing
                         ? " · " + (playing.duration_s ?? seconds).toFixed(1) + "s"
-                        : " · " + settings.aspect)}
+                        : typeof view.meta.aspect === "string" ? " · " + view.meta.aspect : "")}
                   </span>
+                  {view?.prompt && <button onClick={remix}
+                    disabled={pending || (playing ? !frame : shot?.direction.mode === "exclude")}
+                    title="Reuse this prompt and model with the current context">Remix</button>}
                   {playing ? (
                     <button
                       disabled={locked}
@@ -551,10 +603,11 @@ export default function ShotWorkspace(props: Props) {
                     )
                   )}
                 </div>
-                <div className="section-line">
+                <div className="section-line take-controls">
                   <strong>
                     Takes <small>{takes.length}</small>
                   </strong>
+                  {view && <button onClick={() => historyDialog.current?.showModal()}>Details</button>}
                   {other && (
                     <>
                       <button title="Previous take" aria-label="Previous take" onClick={() => step(-1)}>
@@ -563,18 +616,39 @@ export default function ShotWorkspace(props: Props) {
                       <button title="Next take" aria-label="Next take" onClick={() => step(1)}>
                         <Icon name="right" />
                       </button>
-                      <button aria-pressed={compare} onClick={() => setCompare(!compare)}>
+                      <button aria-pressed={compare} onClick={() => toggleComparison()}>
                         <Icon name="compare" />
                         {compare ? "Single view" : "Compare"}
                       </button>
                     </>
                   )}
                 </div>
-                <div className="take-list">
+                <dialog ref={historyDialog} className="take-history" aria-label="Take history">
+                  <div className="section-line"><strong>Take history</strong>
+                    <button onClick={() => historyDialog.current?.close()}>Close</button></div>
+                  {takes.map((t,i) => <article key={t.file}>
+                    <div className="section-line">
+                      <button disabled={t === anchor} onClick={() => { pick(t.file); historyDialog.current?.close(); }}>
+                        Take {i+1} · {label(t.model)}
+                      </button>
+                      <a download href={file(t.file)}>Download</a>
+                    </div>
+                    <small>{new Date(t.created_at).toLocaleString()}
+                      {typeof t.meta.cost_usd === "number" && " · " + money(t.meta.cost_usd)}</small>
+                    <p>{t.prompt || "Imported media"}</p>
+                  </article>)}
+                </dialog>
+                <div className="take-list" hidden={!takes.length}>
                   {takes.map((t, i) => (
                     <button
                       key={t.file}
-                      title={label(t.model)}
+                      title={t === anchor ? "Pinned for comparison" : label(t.model)}
+                      disabled={t === anchor}
+                      draggable={!("source_images" in t)}
+                      onDragStart={e => {
+                        if ("source_images" in t) { e.preventDefault(); return; }
+                        e.dataTransfer.setData("application/x-sceneforge-take", t.file);
+                      }}
                       aria-label={"View take " + (i + 1)}
                       aria-pressed={t === view}
                       onClick={() => pick(t.file)}
@@ -585,8 +659,9 @@ export default function ShotWorkspace(props: Props) {
                           <Icon name="play" />
                         </>
                       ) : (
-                        <img src={file(t.file)} alt="" />
+                        <img src={file(t.file)} draggable={false} alt="" />
                       )}
+                      <span className="take-number">{t === anchor ? "Pinned" : number(i)}</span>
                       {t === selected && (
                         <b>
                           <Icon name="check" size={13} />
@@ -625,7 +700,17 @@ export default function ShotWorkspace(props: Props) {
                 onDrop={(e) => {
                   e.preventDefault();
                   setDrag(false);
-                  if (!video) attach(e.dataTransfer.files);
+                  if (video) return;
+                  const take = stills.find(t => t.file === e.dataTransfer.getData("application/x-sceneforge-take"));
+                  if (take) {
+                    run(async () => {
+                      const result = await fetch(file(take.file));
+                      if (!result.ok) throw new Error("Could not load the reference.");
+                      const data = new FormData();
+                      data.append("files", await result.blob(), "take-" + (take.index + 1) + ".png");
+                      await api.addSceneRefsBulk(prof, slug, sc.id, data);
+                    });
+                  } else attach(e.dataTransfer.files);
                 }}
               >
                 <div className="mode">
@@ -683,6 +768,51 @@ export default function ShotWorkspace(props: Props) {
                         ? "Shot direction excluded. Change it in Context."
                         : sc.description}
                     </small>
+                  )}
+                </div>
+                <div className="model-field">
+                  <ModelCatalog project={p} refs={refCount} kind={mode} value={model} duration={video ? seconds : length} remaining={budgetPending ? undefined : remaining}
+                    onChange={(id, kind) => {
+                      setMode(kind);
+                      choose({ ...choices, [kind]: id });
+                      if (kind === "video") {
+                        const preferred = video ? seconds : length;
+                        setLength(preferred != null && models.data?.[id].estimates[preferred] != null ? preferred : undefined);
+                      }
+                    }} />
+                  <div className="format">
+                    <select aria-label="Project aspect ratio" title="Format for future generations" disabled={locked}
+                      value={settings.aspect} onChange={event => {
+                        const aspect = event.target.value;
+                        if (window.confirm("Change the project to " + aspect + " for future generations? Existing files keep their dimensions."))
+                          run(() => api.patchProject(prof, slug, { aspect, previous_aspect: settings.aspect }));
+                      }}>
+                      <option>16:9</option><option>9:16</option>
+                    </select>
+                    {video ? (
+                      <select
+                        aria-label="Duration"
+                        value={seconds}
+                        onChange={(e) => setLength(Number(e.target.value))}
+                      >
+                        {Object.keys(info?.estimates ?? {}).map((s) => (
+                          <option key={s} value={s}>
+                            {s} seconds
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <select aria-label="Image variations" value={variations} disabled={locked}
+                        onChange={e => setVariations(Number(e.target.value))}>
+                        {[1,2,3,4].map(n => <option key={n} value={n}>{n} {n === 1 ? "image" : "images"}</option>)}
+                      </select>
+                    )}
+                  </div>
+                  {info?.backend === "fake" && (
+                    <small>Free test pattern. Choose a creative model for real output.</small>
+                  )}
+                  {info?.backend === "local" && (
+                    <small>Local camera movement over this still via Ollama and FFmpeg.</small>
                   )}
                 </div>
                 {!video && (
@@ -774,7 +904,8 @@ export default function ShotWorkspace(props: Props) {
                       frame ? (
                         <img src={file(frame.file)} alt="Start frame" />
                       ) : (
-                        <span>Generate or import a frame first.</span>
+                        <span>Start with an image. <button onClick={() => setMode("image")}>Create image</button>
+                          <button disabled={locked} onClick={() => upload.current?.click()}>Import</button></span>
                       )
                     ) : (
                       <>
@@ -919,47 +1050,7 @@ export default function ShotWorkspace(props: Props) {
                     </small>
                   )}
                 </div>
-                <div className="model-field">
-                  <ModelCatalog project={p} refs={refCount} kind={mode} value={model} duration={video ? seconds : length} remaining={budgetPending ? undefined : remaining}
-                    onChange={(id, kind) => {
-                      setMode(kind);
-                      choose({ ...choices, [kind]: id });
-                      if (kind === "video") {
-                        const preferred = video ? seconds : length;
-                        setLength(preferred != null && models.data?.[id].estimates[preferred] != null ? preferred : undefined);
-                      }
-                    }} />
-                  <div className="format">
-                    <button title="Project settings" onClick={props.openSettings}>
-                      <Icon name="frame" />
-                      {settings.aspect}
-                    </button>
-                    {video ? (
-                      <select
-                        aria-label="Duration"
-                        value={seconds}
-                        onChange={(e) => setLength(Number(e.target.value))}
-                      >
-                        {Object.keys(info?.estimates ?? {}).map((s) => (
-                          <option key={s} value={s}>
-                            {s} seconds
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span>
-                        {settings.width} × {settings.height}
-                      </span>
-                    )}
-                  </div>
-                  {info?.backend === "fake" && (
-                    <small>Free test output only. This model creates a test pattern.</small>
-                  )}
-                  {info?.backend === "local" && (
-                    <small>Local camera movement over this still via Ollama and FFmpeg.</small>
-                  )}
-                </div>
-                <div className="submit-area">
+                <div className="submit-area cost-review">
                   {video && frame && <small>A clip draft is saved when you open review.</small>}
                   {!!p.unresolved_usd && (
                     <Link to={path + "?tab=scenes"}>{money(p.unresolved_usd)} pending verification</Link>
@@ -972,9 +1063,9 @@ export default function ShotWorkspace(props: Props) {
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
                   {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
                   {info?.planned_price != null && price != null &&
-                    <small>Estimated {money(plannedPrice(info, seconds, refCount))} · {money(price)} reserved at submission.
+                    <small>Estimated {money(quantity * plannedPrice(info, seconds, refCount))} · {money(quantity * price)} reserved at submission.
                       Token charges can vary. Unconfirmed amounts stay reserved.</small>}
-                  {over && <p role="alert">This take exceeds the remaining budget.</p>}
+                  {over && <p role="alert">This request exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
                   {info?.price_unavailable && (
                     <small>
@@ -986,10 +1077,21 @@ export default function ShotWorkspace(props: Props) {
                       Connect {info?.backend === "runpod" ? "RunPod" : info?.backend === "openrouter" ? "OpenRouter" : "Together"} in Settings <Icon name="right" size={14} />
                     </Link>
                   )}
+                  <button className="ledger" onClick={props.openSettings}>
+                    <Icon name="coin" />
+                    {money(p.spent_usd)} used or reserved
+                    {Number.isFinite(remaining) && <span>{money(remaining)} left</span>}
+                  </button>
+                </div>
+                <div className="submit-area review-action">
+                  {p.job?.status === "running" && <button className="queue-link" onClick={() =>
+                    document.querySelector(".job-line")?.scrollIntoView({ block: "start" })}>
+                    View generation queue{p.job.total > 0 && " · " + p.job.completed + "/" + p.job.total}
+                  </button>}
                   <button className="action" disabled={blocked} onClick={() => run(generate)}>
                     <Icon name="spark" size={19} />
-                    {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : "Generate image"}
-                    {!noPrice && <b>~{money(plannedPrice(info, seconds, refCount))}</b>}
+                    {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : quantity === 1 ? "Generate image" : "Generate " + quantity + " images"}
+                    {!noPrice && <b>{price === 0 ? "Free" : "~" + money(quantity * plannedPrice(info, seconds, refCount))}</b>}
                   </button>
                   <small>
                     {!video && settings.auto_enhance
@@ -1002,11 +1104,6 @@ export default function ShotWorkspace(props: Props) {
                           minute: "2-digit",
                         })}
                   </small>
-                  <button className="ledger" onClick={props.openSettings}>
-                    <Icon name="coin" />
-                    {money(p.spent_usd)} used or reserved
-                    {Number.isFinite(remaining) && <span>{money(remaining)} left</span>}
-                  </button>
                 </div>
               </aside>
             </>
