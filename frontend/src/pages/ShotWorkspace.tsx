@@ -11,7 +11,7 @@ import { ModelCatalog, plannedPrice } from "../components/ModelPills";
 import { useModels } from "../hooks";
 import type { Direction, Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
-import JobBanner from "../components/JobBanner";
+import JobBanner, { hasPendingCharge } from "../components/JobBanner";
 import { toastError, toastOk } from "../components/toast";
 
 const number = (i: number) => String(i + 1).padStart(2, "0");
@@ -436,7 +436,7 @@ export default function ShotWorkspace(props: Props) {
           </Link>
         </div>
       </header>
-      {p.job && p.job.status !== "done" && p.job.status !== "idle" && (
+      {p.job && p.job.status !== "idle" && (p.job.status !== "done" || p.job.has_history || hasPendingCharge(p.job)) && (
         <div className="job-line">
           <JobBanner job={p.job} />
         </div>

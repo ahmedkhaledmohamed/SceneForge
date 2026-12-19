@@ -21,7 +21,7 @@ function CheckSubmission({ jobId, index, receipt }: {
   const check = useQuery({
     queryKey: ["submission-status", prof, slug, jobId, index],
     queryFn: () => api.submissionStatus(prof, slug, jobId, index),
-    enabled: !!receipt.job_id && !!restorable && receipt.provider === "OpenRouter",
+    enabled: !!receipt.job_id && (!!restorable || !!receipt.shared_hold) && receipt.provider === "OpenRouter",
     refetchInterval: query => query.state.data?.status === "pending" && !query.state.error ? 30000 : false,
     refetchOnWindowFocus: false, staleTime: 15000, retry: false,
   });
@@ -71,7 +71,11 @@ function CheckSubmission({ jobId, index, receipt }: {
           {restore.isPending ? "Restoring…" : kind === "take" ? "Restore take" : kind === "image" ? "Restore image option" : "Restore original clip"}
         </button>
       )}
-      {recorded_usd != null && !restore.isSuccess && (
+      {receipt.shared_hold && !confirmed && recorded_usd != null &&
+        <span>${recorded_usd.toFixed(4)} reserved until {receipt.job_id
+          ? "the provider reports the charge. Check status again later."
+          : "the beta operator verifies the charge."}</span>}
+      {recorded_usd != null && !restore.isSuccess && (!receipt.shared_hold || confirmed) && (
         confirmed || record.isSuccess
           ? <span>Recorded ${(record.data?.recorded_usd ?? recorded_usd).toFixed(4)}</span>
           : <details>
@@ -104,10 +108,11 @@ function CheckSubmission({ jobId, index, receipt }: {
 function Receipts({ job }: { job: Job }) {
   return job.submissions?.map((receipt, index) => {
     const { provider, job_id, step, clip_id, scene_id, take, shot_name } = receipt;
+    if (job.status === "done" && receipt.recorded_usd == null) return null;
     if (job_id === null && receipt.recorded_usd == null) return null;
     return (
       <div key={[job.id, index, provider, job_id].join("/")}>
-        {[scene_id, shot_name, take && `Take ${take}`, clip_id || (!scene_id && step), provider].filter(Boolean).join(" · ")}{job_id && <> · <code>{job_id}</code></>}
+        {[scene_id, shot_name, take && `Take ${take}`, clip_id || (!scene_id && step), provider].filter(Boolean).join(" · ")}{job_id && <> · <code style={{ overflowWrap: "anywhere" }}>{job_id}</code></>}
         {job.id && <CheckSubmission jobId={job.id} index={index} receipt={receipt} />}
       </div>
     );
@@ -126,7 +131,7 @@ function RecoveryHistory() {
   });
   return (
     <details className="job-banner" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary style={{ cursor: "pointer" }}>Earlier stopped, failed or interrupted jobs</summary>
+      <summary style={{ cursor: "pointer" }}>Earlier jobs and provider charges</summary>
       {open && (
         <>
           {history.isLoading && <p>Loading earlier jobs…</p>}
@@ -180,10 +185,20 @@ function StopGeneration({ id, requested }: { id: string; requested?: boolean }) 
   );
 }
 
+export function hasPendingCharge(job: Job) {
+  return job.submissions?.some(item => item.shared_hold && !item.confirmed);
+}
+
 function CurrentJob({ job }: { job: Job | null }) {
   if (!job || job.status === "idle") return null;
-  if (job.status === "done") return null;
   const receipts = <Receipts job={job} />;
+  if (job.status === "done") {
+    if (!hasPendingCharge(job)) return null;
+    return <div className="job-banner" role="status">
+      <strong>Result saved · Charge pending</strong>
+      {receipts}
+    </div>;
+  }
   if (job.status === "stopped") {
     return (
       <div className="job-banner" role="status">

@@ -290,6 +290,7 @@ export interface Job {
     shot_name?: string;
     restorable?: boolean;
     recorded_usd?: number;
+    shared_hold?: boolean;
     confirmed?: boolean;
   }[];
   results?: { status: string; scene_id?: string; clip_id?: string }[];

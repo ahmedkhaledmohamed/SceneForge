@@ -3148,7 +3148,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         job = jobs.get(project_root(prof, slug))
         if not job:
             return {"name": None, "status": "idle", "log": []}
-        project = load_project(prof, slug) if job.status in ("failed", "interrupted", "stopped") else None
+        project = load_project(prof, slug) if job.submissions and job.status != "running" else None
         return job.summary(project)
 
     @router.get("/profiles/{prof}/cost-history")
@@ -3193,10 +3193,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             job = jobs.archived(root, job_id)
         if not job:
             raise _err(409, "stale", "Job no longer available. Refresh the project.")
-        if job.status not in ("interrupted", "failed", "stopped"):
-            raise _err(409, "conflict", "Only stopped, failed or interrupted jobs can be checked.")
         if not 0 <= index < len(job.submissions):
             raise _err(404, "not_found", "No such submission.")
+        awaiting_charge = job.status == "done" and job.submissions[index].get("shared_hold")
+        if not awaiting_charge and job.status not in ("interrupted", "failed", "stopped"):
+            raise _err(409, "conflict", "This job has no outstanding request to check.")
         if not billing and job.submissions[index].get("job_id") is None:
             raise _err(409, "inline", "No provider job ID was recorded for this request.")
         return {**job.submissions[index], "project": slug}
@@ -3245,6 +3246,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         require_owner(request, prof)
         receipt = saved_submission(prof, slug, job_id, index, request, billing=True)
+        if invite_only and receipt["provider"] == "OpenRouter":
+            raise _err(409, "pending", "Shared charges require provider verification.")
         project = load_project(prof, slug)
         cost = project.submission_cost(receipt.get("attempt"))
         if not cost or cost.confirmed:
