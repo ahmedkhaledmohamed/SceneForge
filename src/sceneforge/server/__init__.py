@@ -171,7 +171,12 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
                 if request.url.path.startswith(("/api/auth/google", "/api/auth/github")):
                     return Response(status_code=403)
             response = await call_next(request)
-            response.headers["Referrer-Policy"] = "no-referrer"
+            # The Google button checks the embedding origin. Studio can route
+            # to login from any app URL without loading another document.
+            studio_html = has_studio and request.scope.get("endpoint") is spa and (
+                response.headers.get("content-type", "").startswith("text/html")
+            )
+            response.headers["Referrer-Policy"] = "strict-origin" if beta_google and studio_html else "no-referrer"
             response.headers["Cache-Control"] = "no-store"
             return response
 
