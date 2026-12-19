@@ -60,9 +60,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def create_container_app() -> FastAPI:
-    """Require a separate data mount before initializing any accounts or projects."""
+def create_container_app():
+    """Require durable cloud storage or a separate data mount."""
     from ..profile import deployment_key, home_dir
+
+    if os.environ.get("SCENEFORGE_CLOUD") == "1":
+        from .cloud import CloudStudio
+
+        return CloudStudio()
 
     home = home_dir().resolve()
     # Linux bind mounts can share the parent device, so ismount() alone misses them.
@@ -116,7 +121,7 @@ def _prepare_credentials(home: Path) -> None:
                 write_profile(root, data)
 
 
-def create_app(home: Path) -> FastAPI:
+def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     from fastapi.middleware.cors import CORSMiddleware
 
     base_url = os.environ.get("SCENEFORGE_BASE_URL", "").rstrip("/")
@@ -170,7 +175,8 @@ def create_app(home: Path) -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
             return response
 
-    app.include_router(make_router(home.resolve(), invite_only=invite_only), prefix="/api")
+    router = make_router(home.resolve(), invite_only=invite_only, foreground_jobs=foreground_jobs)
+    app.include_router(router, prefix="/api")
 
     # -------------------------------------------------------- auth routes
 
@@ -271,7 +277,8 @@ def create_app(home: Path) -> FastAPI:
     @app.get("/api/auth/providers")
     def auth_providers():
         if invite_only:
-            return {"google": False, "github": False, "email": True, "invite_only": True}
+            return {"google": False, "github": False, "email": True, "invite_only": True,
+                    "chunk_uploads": foreground_jobs}
         return {
             "google": bool(google_client_id),
             "github": bool(github_client_id),

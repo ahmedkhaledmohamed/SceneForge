@@ -1,0 +1,16 @@
+.claude/
+.codex/
+.thinking/
+.venv/
+build/
+dist/
+**/.env*
+**/.sceneforge-key
+**/node_modules/
+**/__pycache__/
+**/*.egg-info/
+**/*.tsbuildinfo
+src/sceneforge/web_dist/
+Mac/
+runpod-worker/
+tests/

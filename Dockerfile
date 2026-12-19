@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=package /wheels/ /wheels/
-RUN python -m pip install --no-cache-dir /wheels/*.whl && python -m pip check
+RUN wheel=$(echo /wheels/*.whl) && python -m pip install --no-cache-dir "${wheel}[cloud]" && python -m pip check
 ENV SCENEFORGE_HOME=/data \
     PORT=8000
 EXPOSE 8000
