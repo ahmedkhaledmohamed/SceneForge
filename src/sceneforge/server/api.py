@@ -29,7 +29,7 @@ from .. import config, ops
 from ..context import Direction, Shot, resolve, with_direction
 from ..profile import PROFILE_FILE, Profile, create_profile
 from ..project import PROJECT_FILE, BudgetExceeded, Project, Scene, SceneRef, generation_key
-from .jobs import Job, JobManager, claim_project
+from .jobs import ImageQueue, Job, JobManager, claim_project
 from .uploads import save_upload
 
 
@@ -2374,6 +2374,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "budget_usd": project.budget_usd, "spent_usd": project.spent_usd}
         if serial:
             estimate["serial"] = True
+            estimate["route_revision"] = config.resolve_model(model_key, "image").get("route_revision")
         rate = config.resolve_model(model_key, "image")
         if rate.get("planned_price") is not None and len(quote["models"]) == 1:
             prices = rate.get("reference_prices")
@@ -2388,13 +2389,46 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         estimate["confirmation"] = hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
         return estimate, todo, hashes
 
+    def sign_image_review(estimate, queue, issued=None):
+        import hashlib
+        import time
+
+        from ..pricing import TTL
+
+        if issued is None:
+            issued = int(time.time())
+        if type(issued) is not int or not 0 <= time.time() - issued < TTL:
+            raise _err(409, "expired", "Review the current price before continuing.")
+        state = [queue.actor, queue.revision, estimate["confirmation"], issued]
+        digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
+        estimate["confirmation"] = f"{issued}.{digest}"
+
+    @router.get("/profiles/{prof}/projects/{slug}/image-queue")
+    def get_image_queue(prof: str, slug: str, request: Request):
+        return ImageQueue(load_project(prof, slug), get_user(request)["id"]).summary()
+
+    @router.post("/profiles/{prof}/projects/{slug}/image-queue/cancel", dependencies=project_write)
+    def cancel_image_queue(prof: str, slug: str, payload: dict, request: Request):
+        queue = ImageQueue(load_project(prof, slug), get_user(request)["id"])
+        if not queue.data or queue.data["id"] != payload.get("id"):
+            raise _err(409, "changed", "The queue changed. Refresh the project.")
+        queue.cancel()
+        return queue.summary()
+
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes/estimate")
-    def estimate_image_batch(prof: str, slug: str, payload: dict):
-        return image_batch_plan(load_profile(prof), load_project(prof, slug), payload)[0]
+    def estimate_image_batch(prof: str, slug: str, payload: dict, request: Request):
+        project = load_project(prof, slug)
+        estimate = image_batch_plan(load_profile(prof), project, payload)[0]
+        if estimate.get("serial"):
+            queue = ImageQueue(project, get_user(request)["id"])
+            if queue.pending and queue.remaining_request() != queue.recipe(payload, estimate):
+                raise _err(409, "pending", "Review or cancel the unfinished image queue first.")
+            sign_image_review(estimate, queue)
+        return estimate
 
     @router.post("/profiles/{prof}/projects/{slug}/generate-all-scenes",
                  status_code=202, dependencies=provider_access)
-    def generate_all_scenes(prof: str, slug: str, payload: dict, start_job=Depends(reserve_project)):
+    def generate_all_scenes(prof: str, slug: str, payload: dict, request: Request, start_job=Depends(reserve_project)):
         profile = load_profile(prof)
         project = load_project(prof, slug)
         estimate, todo, hashes = image_batch_plan(profile, project, payload)
@@ -2403,6 +2437,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         unit = "shots" if named else "scenes"
         if not todo:
             return {"started": None, "note": f"all {unit} already have images"}
+        if estimate.get("serial"):
+            queue = ImageQueue(project, get_user(request)["id"])
+            stamp = str(payload.get("confirmation", "")).partition(".")[0]
+            sign_image_review(estimate, queue, int(stamp) if re.fullmatch(r"[0-9]{1,12}", stamp) else 0)
         if payload.get("confirmation") != estimate["confirmation"]:
             raise _err(409, "changed", "Review the current image batch before generating.")
         model_key = estimate["models"][0]
@@ -2411,6 +2449,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         # reviewed queue at image boundaries so the browser can stop between jobs.
         serial = estimate.get("serial")
         if serial:
+            try:
+                item = queue.start(payload, estimate)
+            except ValueError as exc:
+                raise _err(409, "changed", str(exc)) from exc
             todo = [(todo[0][0], 1)]
 
         def job(log, bg_job):
@@ -2429,18 +2471,27 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 try:
                     count = ops.run_images(project, [(sc, needed)], model_key,
                                            log=log, profile=profile, unit_usd=estimate["unit_usd"],
-                                           reviewed_hashes=hashes[i],
+                                           reviewed_hashes=hashes[i], queue_item=item["id"] if serial else None,
                                            on_image=(lambda n, current=label: bg_job.progress(current, completed=n))
                                            if additional else None)
                     if count != needed:
                         raise RuntimeError(f"Received {count} of {needed} images")
+                    if serial:
+                        queue.complete(item, sc.images[-1])
+                        queue.save()
                     bg_job.record({
                         **target, "status": "ok", "images": needed,
                     })
                     succeeded += 1
                 except BudgetExceeded:
+                    if serial and not project.submission_cost(item["id"]):
+                        item["state"] = "failed"
+                        queue.save()
                     raise
                 except Exception as exc:
+                    if serial and item["state"] == "submitting":
+                        item["state"] = "uncertain" if project.submission_cost(item["id"]) else "failed"
+                        queue.save()
                     bg_job.record({
                         **target, "status": "failed",
                         "error": str(exc),
@@ -2461,6 +2512,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         result = start_job(name, job, stoppable=True)
         if not serial:
             return result
+        result["queue_id"] = queue.data["id"]
         current = jobs.get(project.root)
         if not current or current.status != "done":
             return {**result, "note": "Queue stopped. Check generation history before retrying."}
@@ -2468,13 +2520,17 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not remaining:
             return {**result, "note": "Images saved."}
         try:
-            upcoming, _, inputs = image_batch_plan(profile, project, {**payload, "options": remaining})
+            upcoming, _, inputs = image_batch_plan(profile, project, queue.remaining_request())
+            sign_image_review(upcoming, queue, int(stamp))
         except (HTTPException, config.TextGenerationError):
             return {**result, "note": "Image saved. Review the remaining budget and prices to continue."}
         # Never extend the original approval to new inputs or higher rates.
         if (inputs != hashes or upcoming["models"] != estimate["models"]
                 or upcoming["rows"] != [{**estimate["rows"][0], "images": remaining}]
                 or upcoming["unit_usd"] != estimate["unit_usd"]
+                or upcoming.get("route_revision") != estimate.get("route_revision")
+                or ("planned_usd" in upcoming and len(estimate["rows"]) == 1 and
+                    upcoming["planned_usd"] * estimate["images"] > estimate.get("planned_usd", 0) * remaining + 1e-7)
                 or upcoming["enhancement"] != estimate["enhancement"]
                 or upcoming["text_usd"] * estimate["images"] > estimate["text_usd"] * remaining + 1e-9):
             return {**result, "note": "Image saved. Review the updated inputs or price before continuing."}
