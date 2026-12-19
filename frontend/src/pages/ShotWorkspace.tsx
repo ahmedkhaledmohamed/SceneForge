@@ -43,6 +43,7 @@ type Props = {
   reviewVideo: (id: string) => void;
   openDirection: (id: string) => void;
 };
+type MotionDraft = { basis: "frame" | "current" | "custom" | "clip"; custom?: string };
 type Draft = { text: string; base: string };
 
 export default function ShotWorkspace(props: Props) {
@@ -116,6 +117,8 @@ export default function ShotWorkspace(props: Props) {
   const price = info?.estimates[seconds];
   const [assistant, openAssistant] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [motion, setMotion] = useState<Record<string, MotionDraft>>({});
+  const [missingFrame, setMissingFrame] = useState("");
   const [picked, pick] = useState("");
   const [pinned, pin] = useState("");
   const [variations, setVariations] = useState(1);
@@ -185,8 +188,27 @@ export default function ShotWorkspace(props: Props) {
     const next = candidates[(candidates.indexOf(view) + delta + candidates.length) % candidates.length];
     pick(next.file);
   }
-  const key = JSON.stringify([sc?.id, shotId, mode, video && frame?.file]);
-  const saved = video ? "" : shot?.direction.text ?? sc?.description ?? "";
+  const priorClip = playing && "id" in playing ? playing : undefined;
+  const clipInput = priorClip?.meta.video_input;
+  const draftKey = (kind: string) => JSON.stringify([sc?.id, shotId, kind, kind === "video" && frame?.file,
+    kind === "video" && priorClip?.id]);
+  const key = draftKey(mode);
+  const frameLayers = frame?.meta.context?.layers;
+  const clipLayers = priorClip?.context?.layers;
+  const choice = motion[key] ?? { basis: clipLayers ? "clip" : "frame" };
+  const changeMotion = (patch: MotionDraft) => setMotion(all => ({ ...all, [key]: patch }));
+  const inherited = choice.basis === "current" ? sc?.applied_direction :
+    choice.basis === "custom" ? (choice.custom ? { custom: choice.custom } : {}) :
+    choice.basis === "clip" ? clipLayers : frameLayers;
+  const context = { basis: choice.basis, layers: inherited ?? {},
+    parent_clip: choice.basis === "clip" ? priorClip?.id : undefined };
+  const activeLayers = Object.values(context.layers).filter(Boolean).length;
+  const frameName = typeof frame?.meta.character_name === "string" ? frame.meta.character_name : characters.find(c => c.id === frame?.meta.character_id)?.name;
+  const references = Array.isArray(frame?.meta.reference_images) ? frame.meta.reference_images : [];
+  const skipped = Array.isArray(frame?.meta.skipped_references) ? frame.meta.skipped_references : [];
+  const originalLayers = clipLayers ?? frameLayers ?? {};
+  const frameRole = info?.supports_i2v === false ? "Frame skipped" : info?.reference_only ? "Visual reference" : "Starting frame";
+  const saved = video ? priorClip?.prompt ?? "" : shot?.direction.text ?? sc?.description ?? "";
   const draft = drafts[key];
   const text = draft?.text ?? saved;
   const dirty = !video && text !== saved;
@@ -298,20 +320,9 @@ export default function ShotWorkspace(props: Props) {
       await save();
       props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true, options: variations, queue: variations > 1 });
     } else if (frame) {
-      const matching = p.clips.find(
-        (c) =>
-          c.status === "pending" &&
-          !c.meta.attempt &&
-          !c.meta.previous_attempt &&
-          c.model === model &&
-          c.prompt === text &&
-          c.seconds === seconds &&
-          c.source_images.length === 1 &&
-          c.source_images[0] === frame.file,
-      );
-      const clip =
-        matching ??
-        (await api.createClip(prof, slug, { source_images: [frame.file], prompt: text, model, seconds }));
+      const clip = await api.createClip(prof, slug, {
+        source_images: [frame.file], prompt: text, model, seconds, motion_context: context,
+      });
       await refresh();
       props.reviewVideo(clip.id);
     }
@@ -319,12 +330,13 @@ export default function ShotWorkspace(props: Props) {
   function remix() {
     if (!view) return;
     const kind = playing ? "video" : "image";
-    const id = JSON.stringify([sc.id, shotId, kind, playing ? frame?.file : false]);
+    const id = draftKey(kind);
     const original = !playing && typeof view.meta.draft === "string" ? view.meta.draft : view.prompt;
     if (drafts[id] && drafts[id].text !== original && !window.confirm("Replace the current draft with this take’s prompt?")) return;
     if (!playing && typeof view.meta.draft !== "string" &&
         !window.confirm("This older take only has the full prompt. Check for repeated context before generating.")) return;
     setMode(kind);
+    if (playing) setMotion(all => ({ ...all, [id]: { basis: clipLayers ? "clip" : "frame" } }));
     setDrafts(current => ({ ...current, [id]: { text: original, base: playing ? "" : shot?.direction.text ?? sc.description } }));
     const prior = models.data?.[view.model];
     if (prior?.kind === kind && !prior.preview_reason) {
@@ -333,7 +345,8 @@ export default function ShotWorkspace(props: Props) {
     }
     setVariations(1);
     requestAnimationFrame(() => document.getElementById("shot-prompt")?.focus());
-    toastOk("Prompt restored. Current context and references still apply.");
+    toastOk(playing ? "Motion restored. Review direction and model settings before generating." :
+      "Prompt restored. Current context and references still apply.");
   }
   function renderTake(t: typeof view) {
     return (
@@ -356,7 +369,7 @@ export default function ShotWorkspace(props: Props) {
   const unsupported = p.private_beta && info && info.backend !== "fake" &&
     (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && (info.variable === false || info.planned_price != null)));
   const blocked = unsupported || (budgetPending && info?.backend !== "fake") || (!video && !!direction) ||
-    locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
+    locked || denied || noPrice || over || (video ? !frame || missingFrame === frame.file || (choice.basis === "current" && !sc?.applied_direction) : !shot && !text.trim());
   return (
     <div
       className="studio"
@@ -554,9 +567,9 @@ export default function ShotWorkspace(props: Props) {
                         ? " · " + (playing.duration_s ?? seconds).toFixed(1) + "s"
                         : typeof view.meta.aspect === "string" ? " · " + view.meta.aspect : "")}
                   </span>
-                  {view?.prompt && <button onClick={remix}
+                  {(view?.prompt || clipInput) && <button onClick={remix}
                     disabled={pending || (playing ? !frame : shot?.direction.mode === "exclude")}
-                    title="Reuse this prompt and model with the current context">Remix</button>}
+                    title="Reuse the prompt and available model settings">Remix</button>}
                   {playing ? (
                     <button
                       disabled={locked}
@@ -648,7 +661,10 @@ export default function ShotWorkspace(props: Props) {
                     </div>
                     <small>{new Date(t.created_at).toLocaleString()}
                       {typeof t.meta.cost_usd === "number" && " · " + money(t.meta.cost_usd)}</small>
-                    <p>{t.prompt || "Imported media"}</p>
+                    {"id" in t && t.meta.video_input ? <>
+                      <p>{t.meta.video_input.prompt}</p>
+                      <small>{t.meta.video_input.seconds}s · {t.meta.video_input.aspect} · {t.meta.video_input.resolution}</small>
+                    </> : <p>{t.prompt || "Imported media"}</p>}
                   </article>)}
                 </dialog>
                 <div className="take-list" hidden={!takes.length}>
@@ -736,6 +752,48 @@ export default function ShotWorkspace(props: Props) {
                     Video
                   </button>
                 </div>
+                {video && frame && <section className="motion-context" aria-label="Video direction">
+                  <div className="motion-source">
+                    <img key={frame.file} src={file(frame.file)} alt="Source frame"
+                      onLoad={() => setMissingFrame("")} onError={() => setMissingFrame(frame.file)} />
+                    <div>
+                      <strong>{frameRole} · {label(frame.model)}</strong>
+                      {frameName && <small>Character · {frameName}</small>}
+                      {!frameName && typeof frame.meta.character_id === "string" && <small>Original character unavailable</small>}
+                      {info?.reference_only && <small>The video may start on a different frame.</small>}
+                      {info?.supports_i2v === false && <small>This model uses no image input.</small>}
+                      {missingFrame === frame.file && <small role="alert">Missing {frame.file}. Select another frame or import a replacement.</small>}
+                    </div>
+                  </div>
+                  <label>Visual direction
+                    <select aria-label="Visual direction" value={choice.basis} disabled={locked}
+                      onChange={e => changeMotion({ basis: e.target.value as MotionDraft["basis"],
+                        custom: choice.custom ?? Object.values(context.layers).join("\n") })}>
+                      {clipLayers && <option value="clip">Saved with this clip</option>}
+                      <option value="frame">{frame.meta.imported ? "Saved at import" : frameLayers ? "Saved with the frame" : "Motion only"}</option>
+                      <option value="current">Current project and shot</option>
+                      <option value="custom">Override for this clip</option>
+                    </select>
+                  </label>
+                  {!!frame.meta.imported && <small>Original image instructions are unknown. Import settings reflect this project.</small>}
+                  {!frameLayers && !frame.meta.imported && <small>This frame has no saved direction.</small>}
+                  {choice.basis === "current" && shot?.locked_layers != null && <small>This shot keeps its locked layers.</small>}
+                  {choice.basis === "custom" && <textarea aria-label="One-time visual direction" maxLength={16000}
+                    placeholder="Leave empty for motion only" value={choice.custom ?? ""} disabled={locked}
+                    onChange={e => changeMotion({ basis: "custom", custom: e.target.value })} />}
+                  <details className="memory" key={key + choice.basis} open={choice.basis === "current" || choice.basis === "custom"}>
+                    <summary>Compare inputs · {activeLayers} active {activeLayers === 1 ? "layer" : "layers"}</summary>
+                    {JSON.stringify(originalLayers) !== JSON.stringify(context.layers) &&
+                      <p><b>Before</b> · {Object.values(originalLayers).join("\n") || "Motion only"}</p>}
+                    {Object.entries(context.layers).map(([scope, value]) => value &&
+                      <p key={scope}><b>{label(scope)}</b> · {value}</p>)}
+                    <p><b>Proposed prompt</b> · {[...Object.values(context.layers), text || "gentle motion"].filter(Boolean).join("\n")}</p>
+                    {!!references.length && <p>Used to create the image · {references.join(", ")}. These files are not sent separately.</p>}
+                    {!!skipped.length && <p>Skipped when creating the image · {skipped.join(", ")}</p>}
+                    {clipInput && <p><b>Previous clip</b> · {clipInput.model} · {clipInput.seconds}s · {clipInput.aspect} · {clipInput.resolution}
+                      {"\n"}{clipInput.prompt}</p>}
+                  </details>
+                </section>}
                 {assistant === key && sc && <CreativeAssistant key={key} prof={prof} slug={slug}
                   scene={sc.id} shot={shotId} mode={mode} draft={text} close={() => openAssistant("")}
                   apply={suggestion => {
@@ -914,7 +972,7 @@ export default function ShotWorkspace(props: Props) {
                     {sc.prompt_preview && <details><summary>Saved image prompt</summary><p>{sc.prompt_preview}</p></details>}
                   </details>
                 )}
-                <div className="inputs">
+                <div className="inputs" hidden={video && !!frame}>
                   <label>{video ? "Start frame" : "References" + (refCount ? ` · ${refCount}` : "")}</label>
                   <div className="ref-strip">
                     {video ? (

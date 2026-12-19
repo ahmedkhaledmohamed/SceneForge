@@ -378,6 +378,7 @@ export const api = {
     request<{
       confirmation: string; cost_usd: number; budget_usd: number; spent_usd: number;
       rows: { clip_id: string; scene_id: string | null; shot: string | null; source: string | null;
+        settings: import("./types").VideoSettings; basis?: string; layers: Record<string, string>;
         original: string | null; previous_attempt: boolean; extra_sources: boolean; seconds: number; models: string[]; unit_usd: number; prompt: string }[];
     }>(`${p(prof, slug)}/${videoPath(route)}/estimate`, json(body)),
   startVideoBatch: (prof: string, slug: string, route: VideoRoute, body: unknown) =>

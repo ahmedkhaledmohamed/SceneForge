@@ -1069,7 +1069,11 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             <div style={{ minWidth: 0 }}>
               <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
               <div>{row.seconds}s · {row.models.join(" or ")} · ${row.unit_usd.toFixed(4)}</div>
-              {row.extra_sources && <p>Only the starting image will be used. The end image won’t be used.</p>}
+              <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
+              {row.source && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
+                row.settings.frame_role === "reference" ? "Sent as a visual reference. The first frame may differ." :
+                "Sent as the starting frame."} No separate image references will be sent.</p>}
+              {row.extra_sources && <p>The end image won’t be sent.</p>}
               {row.original && <p>This creates a separate version. {row.original} stays in place.</p>}
               {row.previous_attempt && <p role="alert">The previous request may still finish or incur a charge.
                 Check job history before paying for another generation.</p>}

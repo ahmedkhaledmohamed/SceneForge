@@ -91,9 +91,16 @@ export interface ClipTarget {
   file: string;
 }
 
+export interface VideoSettings {
+  frame_role: "none" | "start" | "reference" | "skipped";
+  aspect: string;
+  resolution: string;
+  quality?: string | null;
+}
+
 export interface ProjectClip {
   direction_changes?: string[];
-  context?: { shot_name?: string };
+  context?: { shot_name?: string; layers?: Record<string, string>; basis?: string; parent_clip?: string };
   id: string;
   source_images: string[];
   prompt: string;
@@ -104,7 +111,7 @@ export interface ProjectClip {
   error: string | null;
   duration_s: number | null;
   created_at: string;
-  meta: Record<string, unknown> & { take_source?: { scene_id: string; file: string; created_at: string } };
+  meta: Record<string, unknown> & { video_input?: VideoSettings & { prompt: string; seconds: number; model: string }; take_source?: { scene_id: string; file: string; created_at: string } };
   kept: boolean;
   shot_type?: string;
   upgraded_from?: string;
@@ -314,6 +321,7 @@ export interface ModelInfo {
   price: number;
   max_refs?: number;
   supports_i2v?: boolean | null;
+  reference_only?: boolean;
   notes?: string;
 }
 
