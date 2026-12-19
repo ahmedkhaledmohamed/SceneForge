@@ -164,7 +164,7 @@ export interface Project {
   profile: string;
   name: string;
   concept: string;
-  style: { anchor: string; suffix: string };
+  style: { anchor: string; suffix: string; reference_image?: string | null };
   settings: {
     image_model: string;
     video_model: string;
@@ -197,6 +197,7 @@ export interface Project {
   unresolved_usd?: number;
   pending_text?: { model: string; attempt: string; usd: number; created_at: string }[];
   confirmed_usd?: number;
+  private_beta?: boolean;
   beta_media?: boolean;
   profile_budget_usd?: number;
   profile_spent_usd?: number;

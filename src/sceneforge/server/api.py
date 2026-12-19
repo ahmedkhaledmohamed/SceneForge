@@ -378,8 +378,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         doc["unresolved_usd"] = round(sum(cost.usd for cost in project.prior_costs
                                           if cost.attempt and not cost.confirmed), 4)
         from ..pricing import profile_total
-        if invite_only and beta_limit():
-            doc["beta_media"] = True
+        if invite_only:
+            doc["private_beta"] = True
+            doc["beta_media"] = bool(beta_limit())
         doc["spent_usd"] = round(project.spent_usd, 8)
         doc["confirmed_usd"] = round(sum(c.usd for c in project.generation_costs() if c.confirmed), 8)
         if profile and profile.budget_usd:
@@ -1168,30 +1169,35 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/refs/from-asset/{aid}",
                  status_code=201, dependencies=profile_write + project_write)
-    def ref_from_asset(prof: str, slug: str, sid: str, aid: str):
+    @router.post("/profiles/{prof}/projects/{slug}/refs/from-asset/{aid}",
+                 status_code=201, dependencies=profile_write + project_write)
+    def ref_from_asset(prof: str, slug: str, aid: str, sid: str | None = None):
         import shutil
         profile = load_profile(prof)
         asset = find_or_404(profile.find_asset, aid)
         project = load_project(prof, slug)
-        scene = find_or_404(project.find_scene, sid)
+        scene = find_or_404(project.find_scene, sid) if sid is not None else None
         src = profile.root / asset.file
         if not src.is_file():
             raise _err(404, "not_found", f"Asset file missing: {asset.file}")
-        dest_dir = project.scene_refs_dir(scene)
+        dest_dir = project.scene_refs_dir(scene) if scene else project.root / "refs" / "library"
+        if dest_dir.resolve() != dest_dir or src.resolve() != src or not src.is_relative_to(profile.assets_dir):
+            raise _err(400, "invalid", "Invalid reference path.")
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / src.name
         n = 2
-        while dest.exists():
+        while dest.exists() or dest.is_symlink():
             dest = dest_dir / f"{src.stem}-{n}{src.suffix}"
             n += 1
         shutil.copy2(src, dest)
-        ref = SceneRef(
-            file=str(dest.relative_to(project.root)),
-            role=asset.role,
-            label=asset.label,
-            url=asset.url or None,
-        )
-        scene.refs.append(ref)
+        rel = str(dest.relative_to(project.root))
+        if scene:
+            ref = SceneRef(file=rel, role=asset.role, label=asset.label, url=asset.url or None)
+            scene.refs.append(ref)
+        else:
+            from ..project import ReferenceImage
+            ref = ReferenceImage(file=rel, role=asset.role, label=asset.label)
+            project.refs.append(ref)
         project.save()
         if slug not in asset.projects_used:
             asset.projects_used.append(slug)
@@ -1345,6 +1351,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         except ValueError as exc:
             raise _err(400, "invalid", "Include a letter or number in the project name.") from exc
 
+        direction = payload.get("shared_direction", "")
+        if not isinstance(direction, str) or len(direction) > 4000:
+            raise _err(400, "invalid", "Use up to 4,000 characters for shared direction.")
         profile = personal_profile(request)
         prof = profile.root.name
         if payload.get("template"):
@@ -1355,6 +1364,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                                          image_model="fake-image" if invite_only else None,
                                          video_model="fake-video" if invite_only else None,
                                          clip_speed=1.0, crossfade=0.0)
+            if direction.strip() or (concept.strip() and payload.get("first_scene") is True):
+                project.direction = Direction(text=direction)
+                if concept.strip() and payload.get("first_scene") is True:
+                    project.add_scene(concept.strip())
+                project.save()
         except FileExistsError as exc:
             raise _err(409, "duplicate", "A personal project already uses this name.") from exc
         return project_doc(project, prof, project.root.name, profile=profile)
@@ -1412,6 +1426,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             if type(fade) not in (int, float) or not 0 <= fade <= 5:
                 raise _err(400, "invalid", "Choose a crossfade from 0 to 5 seconds.")
         profile = load_profile(prof)
+        if "previous_direction" in payload and payload["previous_direction"] != asdict(project.direction):
+            raise _err(409, "changed", "Project direction changed. Review the latest version before saving.")
         _apply_direction(project, payload)
         if "concept" in payload:
             project.concept = payload["concept"]
@@ -1650,10 +1666,12 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         return asdict(ref)
 
     @router.delete("/profiles/{prof}/projects/{slug}/refs/{index}", dependencies=project_write)
-    def delete_project_ref(prof: str, slug: str, index: int):
+    def delete_project_ref(prof: str, slug: str, index: int, expected: str | None = None):
         project = load_project(prof, slug)
         if not 0 <= index < len(project.refs):
             raise _err(404, "not_found", f"No ref {index}")
+        if expected is not None and project.refs[index].file != expected:
+            raise _err(409, "changed", "Project references changed. Review them before removing one.")
         project.refs.pop(index)
         project.save()
         return {"deleted": index}

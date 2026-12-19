@@ -97,7 +97,7 @@ function p(prof: string, slug: string) {
 }
 
 export const api = {
-  betaBudget: () => request<{ limit: number; remaining: number; pending: number; unavailable?: boolean }>("/beta-budget"),
+  betaBudget: () => request<{ limit: number; remaining: number; pending: number; monthly?: boolean; unavailable?: boolean }>("/beta-budget"),
   models: () => request<Record<string, ModelInfo>>("/models?refresh=true"),
   shotTypes: () => request<Record<string, ShotTypeInfo>>("/shot-types"),
   platforms: () => request<Record<string, PlatformSpec>>("/platforms"),
@@ -115,7 +115,7 @@ export const api = {
     request(`/profiles/${prof}/quick-generate/save-to-project`,
       json({ file, target_slug: targetSlug })),
 
-  createStandalone: (body: { name: string; concept: string; aspect: string } | { name: string; template: string }) =>
+  createStandalone: (body: { name: string; concept: string; aspect: string; first_scene?: boolean; shared_direction?: string } | { name: string; template: string }) =>
     request<Project>("/projects", json(body)),
 
   // profiles
@@ -173,6 +173,8 @@ export const api = {
     request<Asset>(`/profiles/${prof}/assets`, { method: "POST", body: form }),
   deleteAsset: (prof: string, aid: string) =>
     request(`/profiles/${prof}/assets/${aid}`, { method: "DELETE" }),
+  projectRefFromAsset: (prof: string, slug: string, aid: string) =>
+    request(`${p(prof, slug)}/refs/from-asset/${aid}`, { method: "POST" }),
   refFromAsset: (prof: string, slug: string, sid: string, aid: string) =>
     request(`${p(prof, slug)}/scenes/${sid}/refs/from-asset/${aid}`, { method: "POST" }),
 
@@ -237,8 +239,8 @@ export const api = {
 
   addProjectRef: (prof: string, slug: string, form: FormData) =>
     request(`${p(prof, slug)}/refs`, { method: "POST", body: form }),
-  deleteProjectRef: (prof: string, slug: string, index: number) =>
-    request(`${p(prof, slug)}/refs/${index}`, { method: "DELETE" }),
+  deleteProjectRef: (prof: string, slug: string, index: number, expected?: string) =>
+    request(`${p(prof, slug)}/refs/${index}${expected ? "?expected=" + encodeURIComponent(expected) : ""}`, { method: "DELETE" }),
 
   enhancePrompt: (prof: string, slug: string, sid: string) =>
     request<{ enhanced_prompt: string; original: string }>(

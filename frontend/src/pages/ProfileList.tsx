@@ -120,6 +120,8 @@ export default function ProfileList() {
             start.mutate(template ? { name, template } : {
               name,
               concept: String(form.get("concept")).trim(),
+              first_scene: form.has("first_scene"),
+              shared_direction: String(form.get("shared_direction")).trim(),
               aspect: String(form.get("aspect")),
             });
           }}>
@@ -144,6 +146,13 @@ export default function ProfileList() {
               <label htmlFor="project-brief">Brief (optional)</label>
               <textarea id="project-brief" name="concept" rows={3} maxLength={4000}
                 placeholder="Describe the story, audience or first scene." style={{ width: "100%" }} />
+              <label style={{display:"flex",alignItems:"center",gap:8}}>
+                <input type="checkbox" name="first_scene" defaultChecked /> Use the brief as the first scene
+              </label>
+              <label htmlFor="shared-direction">Shared direction (optional)</label>
+              <textarea id="shared-direction" name="shared_direction" rows={2} maxLength={4000}
+                placeholder="What should stay consistent? For example, soft coastal light and muted blues."
+                style={{ width: "100%" }} />
               <select name="aspect" aria-label="Aspect ratio">
                 <option value="16:9">Landscape · 16:9</option>
                 <option value="9:16">Portrait · 9:16</option>

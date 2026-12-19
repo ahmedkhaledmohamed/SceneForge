@@ -48,6 +48,15 @@ export default function ShotWorkspace(props: Props) {
   const namedProfile = !prof.startsWith("_personal-");
   const cache = useQueryClient();
   const [showLibrary, setShowLibrary] = useState(false);
+  const [allScenes, setAllScenes] = useState(false);
+  const [saveFrame, setSaveFrame] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [direction, setDirection] = useState<{ text: string; base: Project["direction"] }>();
+  useEffect(() => {
+    setAllScenes(false);
+    setSaveFrame(false);
+  }, [sc?.id, shotId, prof, slug]);
+  useEffect(() => setDirection(undefined), [prof, slug]);
   const assets = useQuery({
     queryKey: ["assets", prof, ""],
     queryFn: () => api.assets(prof),
@@ -142,6 +151,11 @@ export default function ShotWorkspace(props: Props) {
   const draft = drafts[key];
   const text = draft?.text ?? saved;
   const dirty = !video && text !== saved;
+  const visibleAssets = assets.data?.filter(asset =>
+    [asset.label, asset.role, ...asset.tags, asset.role === "background" ? "location" : "",
+      asset.role === "prop" ? "object" : ""].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
+  const characterRefs = character?.reference_images ?? [];
+  const refCount = (sc?.refs.length ?? 0) + p.refs.length + characterRefs.length + Number(!!p.style.reference_image);
   const remaining = Math.min(
     p.beta_media ? budget?.remaining ?? 0 : Infinity,
     p.budget_usd ? p.budget_usd - p.spent_usd : Infinity,
@@ -270,8 +284,9 @@ export default function ShotWorkspace(props: Props) {
       (info?.backend === "openrouter" && !providers.has_openrouter) ||
       (info?.backend === "together" && !providers.has_together));
   const denied = profile?.can_generate === false;
-  const unsupported = p.beta_media && info?.backend === "openrouter" && info.variable !== false;
-  const blocked = unsupported || locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
+  const unsupported = p.private_beta && info && info.backend !== "fake" &&
+    !(p.beta_media && info.backend === "openrouter" && info.variable === false);
+  const blocked = unsupported || (!video && !!direction) || locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
   return (
     <div
       className="studio"
@@ -380,7 +395,7 @@ export default function ShotWorkspace(props: Props) {
               <button className="action" onClick={() => add("scene")}>
                 Create first scene
               </button>
-              <Link to={path + "?tab=scenes"}>Plan scenes with AI Director</Link>
+              {!p.private_beta && <Link to={path + "?tab=scenes"}>Plan scenes with AI Director</Link>}
             </div>
           ) : (
             <>
@@ -662,12 +677,32 @@ export default function ShotWorkspace(props: Props) {
                     {style && <div><strong>Visual style</strong><p>{style}</p></div>}
                     {!layers.length && !style && <p>No shared direction applied.</p>}
                     <button disabled={locked} onClick={() => props.openDirection(sc.id)}>Edit scene and shot context</button>
-                    <button disabled={locked} onClick={props.openSettings}>Edit project context</button>
+                    {p.direction && p.direction.mode !== "exclude" && (
+                      <div className="shared-direction">
+                        <label htmlFor="studio-direction">Direction for all scenes</label>
+                        <textarea id="studio-direction" maxLength={4000} disabled={locked}
+                          placeholder="Lighting, location, palette or details to keep across scenes"
+                          value={direction?.text ?? p.direction.text}
+                          onChange={e => setDirection({ text: e.target.value, base: direction?.base ?? p.direction })} />
+                        {direction && <div className="row">
+                          <button disabled={locked} onClick={() => run(async () => {
+                            await api.patchProject(prof, slug, {
+                              direction: { ...direction.base, text: direction.text },
+                              previous_direction: direction.base,
+                            });
+                            setDirection(undefined);
+                            toastOk("Project direction saved");
+                          })}>Save direction</button>
+                          <button disabled={locked} onClick={() => setDirection(undefined)}>Reset</button>
+                        </div>}
+                      </div>
+                    )}
+                    <button disabled={locked} onClick={props.openSettings}>Project settings</button>
                     {sc.prompt_preview && <details><summary>Saved image prompt</summary><p>{sc.prompt_preview}</p></details>}
                   </details>
                 )}
                 <div className="inputs">
-                  <label>{video ? "Start frame" : "References"}</label>
+                  <label>{video ? "Start frame" : "References" + (refCount ? ` · ${refCount}` : "")}</label>
                   <div className="ref-strip">
                     {video ? (
                       frame ? (
@@ -677,8 +712,9 @@ export default function ShotWorkspace(props: Props) {
                       )
                     ) : (
                       <>
-                        {p.refs.map((r) => (
-                          <img key={r.file} src={file(r.file)} alt={r.label} title={"Project · " + r.label} />
+                        {characterRefs.map(ref => (
+                          <img key={ref} src={character?.id.startsWith("pchar-") ? profileMedia(prof, ref) : file(ref)}
+                            alt={character?.name} title={"Character · " + character?.name} />
                         ))}
                         {sc.refs.map((r, i) => (
                           <button
@@ -691,6 +727,18 @@ export default function ShotWorkspace(props: Props) {
                             <Icon name="close" size={14} />
                           </button>
                         ))}
+                        {p.refs.map((r, i) => (
+                          <button key={r.file} disabled={locked} title={"All scenes · " + r.label}
+                            aria-label={"Remove project reference " + r.label}
+                            onClick={() => {
+                              if (window.confirm(`Remove “${r.label}” from all scenes in this project?`))
+                                run(() => api.deleteProjectRef(prof, slug, i, r.file));
+                            }}>
+                            <img src={file(r.file)} alt={r.label} />
+                            <Icon name="close" size={14} />
+                          </button>
+                        ))}
+                        {p.style.reference_image && <img src={file(p.style.reference_image)} alt="Project style" />}
                         <button
                           disabled={locked}
                           aria-label="Add references"
@@ -698,7 +746,7 @@ export default function ShotWorkspace(props: Props) {
                         >
                           <Icon name="plus" size={20} />
                         </button>
-                        {sc.refs.length + p.refs.length === 0 && (
+                        {refCount === 0 && (
                           <span>
                             Drop images or <button onClick={() => refs.current?.click()}>browse</button>
                           </span>
@@ -720,14 +768,24 @@ export default function ShotWorkspace(props: Props) {
                   {!video && (
                     <details className="memory" open={showLibrary} onToggle={e => setShowLibrary(e.currentTarget.open)}>
                       <summary>Visual library</summary>
-                      <p>Save references for every project in {namedProfile ? "this profile" : "your personal workspace"}. Choose an image to copy it into this scene.</p>
+                      <p>Save images for reuse across {namedProfile ? "this profile’s projects" : "your personal projects"}.</p>
+                      {frame && <div className="scope-switch">
+                        <button type="button" aria-pressed={!saveFrame} onClick={() => setSaveFrame(false)}>Upload</button>
+                        <button type="button" aria-pressed={saveFrame} onClick={() => setSaveFrame(true)}>Current frame</button>
+                      </div>}
                       <form onSubmit={event => {
                         event.preventDefault();
                         const form = event.currentTarget;
                         const data = new FormData(form);
                         run(async () => {
+                          if (saveFrame && frame) {
+                            const response = await fetch(file(frame.file));
+                            if (!response.ok) throw new Error("Could not load this frame.");
+                            data.set("file", await response.blob(), "frame.png");
+                          }
                           await api.addAsset(prof, data);
                           form.reset();
+                          setFilter("");
                           await cache.invalidateQueries({ queryKey: ["assets", prof] });
                           toastOk("Saved to visual library");
                         });
@@ -739,16 +797,28 @@ export default function ShotWorkspace(props: Props) {
                           <option value="prop">Object</option>
                           <option value="other">Other visual</option>
                         </select>
-                        <input type="file" name="file" required accept="image/*" aria-label="Library image" />
+                        {saveFrame && frame ? <img className="library-source" src={file(frame.file)} alt="Frame to save" /> :
+                          <input type="file" name="file" required accept="image/*" aria-label="Library image" />}
                         <button type="submit" disabled={locked}>Save to library</button>
                       </form>
                       {assets.isError && <p>Could not load the library.</p>}
+                      {!!assets.data?.length && <>
+                        <label>Apply the next reference to</label>
+                        <div className="scope-switch">
+                          <button aria-pressed={!allScenes} onClick={() => setAllScenes(false)}>This scene</button>
+                          <button aria-pressed={allScenes} onClick={() => setAllScenes(true)}>All scenes</button>
+                        </div>
+                        <input type="search" aria-label="Search visual library" placeholder="Search by name or category"
+                          value={filter} onChange={e => setFilter(e.target.value)} />
+                      </>}
+                      {!!assets.data?.length && !visibleAssets?.length && <p>No matching references.</p>}
                       <div className="visual-list">
-                        {assets.data?.map(asset => (
+                        {visibleAssets?.map(asset => (
                           <button key={asset.id} disabled={locked} title={"Add " + asset.label}
                             onClick={() => run(async () => {
-                              await api.refFromAsset(prof, slug, sc.id, asset.id);
-                              toastOk("Added to this scene");
+                              if (allScenes) await api.projectRefFromAsset(prof, slug, asset.id);
+                              else await api.refFromAsset(prof, slug, sc.id, asset.id);
+                              toastOk(allScenes ? "Added to all scenes" : "Added to this scene");
                             })}>
                             <img loading="lazy" src={profileMedia(prof, asset.file)} alt="" />
                             {asset.label}
@@ -757,9 +827,10 @@ export default function ShotWorkspace(props: Props) {
                       </div>
                     </details>
                   )}
-                  {!video && info && sc.refs.length + p.refs.length + (character?.reference_images.length ?? 0) > (info.max_refs ?? 0) && (
+                  {!video && info && refCount > (info.max_refs ?? 0) && (
                     <small>
-                      This model accepts {info.max_refs ?? 0} references. Review which images will be sent.
+                      {info.max_refs ? `Only the first ${info.max_refs} of ${refCount} references will be sent.` :
+                        "This model does not use reference images."}
                     </small>
                   )}
                 </div>
@@ -778,12 +849,14 @@ export default function ShotWorkspace(props: Props) {
                     )}
                     {Object.entries(models.data ?? {})
                       .filter(
-                        ([, m]) => m.kind === mode && (!video || m.supports_i2v !== false || m.backend === "fake"),
+                        ([id, m]) => m.kind === mode && (!p.private_beta || id === model || m.backend === "fake" ||
+                          (m.backend === "openrouter" && m.variable === false)) && (!video || m.supports_i2v !== false || m.backend === "fake"),
                       )
                       .map(([id, m]) => (
                         <option key={id} value={id}>
                           {label(id)}
-                          {m.price_unavailable ? " · unavailable" : ""}
+                          {m.price_unavailable ? " · unavailable" : m.estimates[m.default_seconds ?? 5] != null
+                            ? " · " + money(m.estimates[m.default_seconds ?? 5]) + (video ? ` / ${m.default_seconds ?? 5}s` : "") : ""}
                         </option>
                       ))}
                   </select>
@@ -824,10 +897,12 @@ export default function ShotWorkspace(props: Props) {
                   )}
                   {models.isError && <button onClick={() => models.refetch()}>Retry price lookup</button>}
                   {p.beta_media && (budget && !budget.unavailable ? (
-                    <small>Shared beta budget · {money(budget.remaining)} of {money(budget.limit)} left
+                    <small>Shared {budget.monthly ? "monthly budget (UTC)" : "beta budget"} · {money(budget.remaining)} of {money(budget.limit)} left
                       {budget.pending > 0 && ` · ${money(budget.pending)} reserved`}</small>
-                  ) : <small>Checking shared beta credit. Paid generation is paused.</small>)}
-                  {unsupported && <small>Choose a model with a fixed rate for this beta.</small>}
+                  ) : <small>{budget?.unavailable ? "Couldn’t verify the shared budget." : "Checking shared beta credit."} Paid generation is paused.</small>)}
+                  {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
+                  {unsupported && <small>{p.beta_media ? "Choose an available model for this beta." :
+                    "Price preview only. Choose a demo model to generate without spending."}</small>}
                   {over && <p role="alert">This take exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
                   {info?.price_unavailable && (
@@ -835,14 +910,14 @@ export default function ShotWorkspace(props: Props) {
                       {info.backend === "runpod" ? info.notes : "Pricing unavailable. Choose another model."}
                     </small>
                   )}
-                  {needsProvider && (
+                  {needsProvider && !p.private_beta && (
                     <Link to={"/" + prof + "/settings"}>
                       Connect {info?.backend === "runpod" ? "RunPod" : info?.backend === "openrouter" ? "OpenRouter" : "Together"} in Settings <Icon name="right" size={14} />
                     </Link>
                   )}
                   <button className="action" disabled={blocked} onClick={() => run(generate)}>
                     <Icon name="spark" size={19} />
-                    {locked ? "Working…" : needsProvider ? "Review estimate" : video ? "Generate video" : "Generate image"}
+                    {locked ? "Working…" : unsupported ? "Preview only" : needsProvider ? "Review estimate" : video ? "Generate video" : "Generate image"}
                     {!noPrice && <b>~{money(price)}</b>}
                   </button>
                   <small>
