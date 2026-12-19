@@ -1,9 +1,18 @@
 """Read the state of a previously submitted job without creating another one."""
 
+import os
 import re
 
 from .. import config
 from .runpod_client import RunPodClient
+
+
+def video_read_key(profile, submission):
+    if os.environ.get("SCENEFORGE_PRIVATE_BETA") == "1":
+        from ..beta_budget import recovery_key
+
+        return recovery_key(profile, submission)
+    return config.openrouter_api_key(profile)
 
 
 def inspect_submission(profile, submission: dict):
@@ -21,8 +30,15 @@ def inspect_submission(profile, submission: dict):
     elif provider == "OpenRouter":
         from .openrouter_video import video_status
 
-        result = video_status(job_id, config.openrouter_api_key(profile))
+        result = video_status(job_id, video_read_key(profile, submission))
         raw = result.get("status")
+        if os.environ.get("SCENEFORGE_PRIVATE_BETA") == "1" and normalize_status(raw) in ("completed", "failed"):
+            from ..beta_budget import reconcile
+            from .openrouter_image import usage_metadata
+
+            amount = usage_metadata(result).get("cost_usd")
+            if amount is not None:
+                reconcile(submission, amount)
     elif provider == "Together":
         from together import Together
 

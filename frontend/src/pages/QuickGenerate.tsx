@@ -1,25 +1,47 @@
 import JobBanner from "../components/JobBanner";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
-import { CostBadge, ModelPills } from "../components/ModelPills";
+import { ModelPills, plannedPrice } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
 import SaveResult from "../components/SaveResult";
 import { useModels } from "../hooks";
 
 export default function QuickGenerate() {
   const { prof = "" } = useParams();
+  return <QuickComposer key={prof} prof={prof} />;
+}
+
+function QuickComposer({ prof }: { prof: string }) {
   const [mode, setMode] = useState<"image" | "video">("image");
   const [choices, setChoices] = useState<Record<string, string>>({});
+  const [aspect, setAspect] = useState("");
+  const [options, setOptions] = useState(1);
+  const [useCharacter, setCharacter] = useState(true);
+  const [useStyle, setStyle] = useState(true);
+  const [useDirection, setDirection] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [review, setReview] = useState<{
+    profile: string; form: FormData; estimate: Awaited<ReturnType<typeof api.quickEstimate>>;
+  } | null>(null);
+  const quote = review?.estimate;
+  const row = quote?.rows[0];
   const fileRef = useRef<HTMLInputElement>(null);
   const { data: models } = useModels();
 
   const { data: profile } = useQuery({ queryKey: ["profile", prof], queryFn: () => api.profile(prof) });
   const model = choices[mode] ?? (mode === "image" ? profile?.defaults.image_model : profile?.defaults.video_model) ?? "";
+  const character = profile?.characters.find(c => c.main) ?? profile?.characters[0];
+  const format = aspect || profile?.defaults.aspect || "9:16";
+  const count = mode === "image" ? options : 1;
+  const entry = models?.[model];
+  const refs = Number(!!file) + (mode === "image" && useCharacter ? character?.reference_images.length ?? 0 : 0);
+  const price = entry && !entry.price_unavailable ?
+    plannedPrice(entry, entry.default_seconds ?? 5, Math.min(refs, entry.max_refs ?? 0)) : undefined;
   const available = models?.[model]?.kind === mode && !models[model].preview_reason;
 
   const resultsQuery = useQuery({
@@ -33,7 +55,7 @@ export default function QuickGenerate() {
   const generating = submitting || results?.job?.status === "running";
 
   const handleGenerate = async () => {
-    if (generating || !available) return;
+    if (generating || review || !available || !profile) return;
     if (!prompt.trim() && mode === "image") {
       toastError("Enter a prompt");
       return;
@@ -48,9 +70,32 @@ export default function QuickGenerate() {
       form.set("prompt", prompt);
       form.set("model", model);
       form.set("mode", mode);
+      form.set("aspect", format);
+      form.set("options", String(count));
+      if (mode === "image") {
+        form.set("use_character", String(useCharacter && !!character?.reference_images.length));
+        form.set("use_style", String(useStyle && !!profile));
+        form.set("use_direction", String(useDirection && !!profile));
+      }
       if (file) form.set("file", file);
-      await api.quickGenerate(prof, form);
-      toastOk("Generating...");
+      const estimate = await api.quickEstimate(prof, form);
+      setReview({ profile: prof, form, estimate });
+      dialog.current?.showModal();
+    } catch (e) {
+      toastError(String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const confirm = async () => {
+    if (!review || review.profile !== prof || generating) return;
+    setSubmitting(true);
+    dialog.current?.close();
+    try {
+      review.form.set("confirmation", review.estimate.confirmation);
+      await api.quickGenerate(prof, review.form);
+      toastOk("Generation submitted");
     } catch (e) {
       toastError(String(e));
     } finally {
@@ -69,6 +114,26 @@ export default function QuickGenerate() {
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 80px)" }}>
       <JobBanner job={results?.job ?? null} />
+      <dialog ref={dialog} aria-label="Review generation" onClose={() => setReview(null)}>
+        {quote && row && <>
+          <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
+          <p>{(quote.models ?? row.models)?.join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
+          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.prompt}</p>
+          {row.source && <p>{quote.frame_role === "skipped" ? "Image omitted" : quote.frame_role === "reference" ? "Visual reference" : "Starting image"} · {row.source.split("/").pop()}</p>}
+          {!!row.references?.length && <p>Included references · {row.references.join(", ")}</p>}
+          {!!row.omitted_references?.length && <p>Skipped by this model · {row.omitted_references.join(", ")}</p>}
+          {quote.planned_usd != null && <p>Estimated charge ${quote.planned_usd.toFixed(6)}</p>}
+          <strong>{quote.cost_usd ? `Budget reservation $${quote.cost_usd.toFixed(6)}` : "Free"}</strong>
+          {quote.budget_usd > 0 && <p>Project remaining ${(quote.budget_usd - quote.spent_usd).toFixed(4)}</p>}
+          {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
+          {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining $${quote.beta.remaining.toFixed(4)}`}</p>}
+          {models?.[model]?.priced_at && <p className="muted">Price checked {new Date(models[model].priced_at! * 1000).toLocaleString()}</p>}
+          <div className="row" style={{ marginTop: 16 }}>
+            <button disabled={generating || review?.profile !== prof} onClick={confirm}>Confirm generation</button>
+            <button className="ghost" onClick={() => dialog.current?.close()}>Cancel</button>
+          </div>
+        </>}
+      </dialog>
       {/* Results area */}
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: 24 }}>
         <h1>Quick Generate</h1>
@@ -85,6 +150,7 @@ export default function QuickGenerate() {
                 <div key={`${prof}-${img.scene_id}-${i}`} className="thumb">
                   <img
                     src={media(prof, "_quick", img.file)}
+                    style={{aspectRatio: img.aspect === "16:9" ? "16 / 9" : "9 / 16", objectFit: "contain"}}
                     alt={img.prompt}
                     loading="lazy"
                   />
@@ -122,17 +188,10 @@ export default function QuickGenerate() {
         )}
 
         {results && results.images.length === 0 && results.clips.length === 0 && !generating && (
-          <div style={{ textAlign: "center", padding: "80px 0 60px", color: "var(--taupe)" }}>
-            <div style={{ fontSize: "3rem", marginBottom: 16, opacity: 0.3 }}>&#9670;</div>
-            <h2 style={{ color: "var(--cream)", marginBottom: 8 }}>Start creating</h2>
-            <p style={{ maxWidth: "40ch", margin: "0 auto", lineHeight: 1.6 }}>
-              Type a prompt below, pick a model, and hit Generate.<br />
-              Upload a reference image for multi-ref composition,<br />
-              or switch to Video mode to animate an image.
-            </p>
-            <div className="mono" style={{ marginTop: 16, fontSize: "0.72rem", opacity: 0.5 }}>
-              Cmd+Enter to generate
-            </div>
+          <div className="quick-empty">
+            <h2>{mode === "image" ? "What should the image show?" : "How should the scene move?"}</h2>
+            <p>{mode === "image" ? "Describe the subject, setting and light. Add a reference if you have one." :
+              "Choose a frame and describe the motion. Review how the model uses the frame before generating."}</p>
           </div>
         )}
 
@@ -179,6 +238,26 @@ export default function QuickGenerate() {
           </div>
 
           {/* Upload area + prompt + generate */}
+          <div className="quick-defaults">
+            <select aria-label="Format" value={format} onChange={e => setAspect(e.target.value)}>
+              <option value="9:16">9:16 portrait</option>
+              <option value="16:9">16:9 landscape</option>
+            </select>
+            {file && <button className="ghost" onClick={() => setFile(null)}>Remove image</button>}
+            {mode === "image" && <>
+              <select aria-label="Variations" value={options} onChange={e => setOptions(Number(e.target.value))}>
+                {[1,2,3,4].map(n => <option key={n} value={n}>{n} {n === 1 ? "image" : "images"}</option>)}
+              </select>
+              {character && <label><input type="checkbox" checked={useCharacter && !!character.reference_images.length}
+                disabled={!character.reference_images.length} onChange={e => setCharacter(e.target.checked)} /> {character.name}{!character.reference_images.length && " · no views"}</label>}
+              {(profile?.style.anchor || profile?.style.suffix) && <label><input type="checkbox" checked={useStyle}
+                onChange={e => setStyle(e.target.checked)} /> Profile style</label>}
+              {profile?.direction?.mode !== "exclude" && (profile?.direction?.text || Object.keys(profile?.direction?.details ?? {}).length > 0) &&
+                <label><input type="checkbox" checked={useDirection}
+                  onChange={e => setDirection(e.target.checked)} /> Profile direction</label>}
+              {!!refs && entry && <small>{Math.min(refs, entry.max_refs ?? 0)} of {refs} references included</small>}
+            </>}
+          </div>
           <div className="row quick-prompt" style={{ gap: 10 }}>
             {/* File upload */}
             <button
@@ -222,20 +301,19 @@ export default function QuickGenerate() {
             {/* Generate button */}
             <button
               onClick={handleGenerate}
-              disabled={generating || !available}
+              disabled={generating || !available || !profile}
               style={{ flexShrink: 0, padding: "10px 20px", fontSize: "0.85rem" }}
             >
-              {generating ? "..." : "Generate"}
+              {generating ? "..." : "Review"}
               {!generating && (
-                <span style={{ marginLeft: 6 }}>
-                  <CostBadge model={model} />
+                <span style={{ marginLeft: 6, fontWeight: 400 }}> · {price == null ? "Price unavailable" : price === 0 ? "Free" : "~$" + (price * count).toFixed(4)}
                 </span>
               )}
             </button>
           </div>
 
           <div className="mono muted" style={{ fontSize: "0.62rem", marginTop: 6, textAlign: "right" }}>
-            Cmd+Enter to generate
+            Cmd+Enter to review
           </div>
         </div>
       </div>

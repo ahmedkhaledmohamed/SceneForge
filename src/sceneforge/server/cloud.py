@@ -19,6 +19,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from vercel.blob.sync import delete_blob, put_blob, stream_blob
 
+from ..backends.base import commit_checkpoint
 from . import create_app
 
 # Keep the complete working set small enough for a disposable container cache.
@@ -191,25 +192,54 @@ class Workspace:
         try:
             with psycopg.connect(self.dsn, connect_timeout=8) as db:
                 # Includes CLI invitation changes. A failed commit invalidates the cache.
-                db.execute("SET LOCAL lock_timeout = '20s'")
-                db.execute("SELECT pg_advisory_xact_lock(713249)")
+                # Hold the unpooled session lock across durable job checkpoints.
+                # Disconnect releases it even if the process dies during polling.
+                db.execute("SET lock_timeout = '20s'")
+                db.execute("SELECT pg_advisory_lock(713249)")
                 if not self.initialized:
                     db.execute("""CREATE TABLE IF NOT EXISTS sf_files
                                (path text PRIMARY KEY, stamp bigint NOT NULL, data bytea, blob text)""")
                     db.execute("""CREATE TABLE IF NOT EXISTS sf_chunks
                                 (id text, part int, data bytea, created timestamptz, PRIMARY KEY(id,part))""")
+                    db.execute("""CREATE TABLE IF NOT EXISTS sf_accepted_media
+                               (attempt uuid PRIMARY KEY, profile text NOT NULL, project text NOT NULL,
+                                provider_job text NOT NULL)""")
                     db.execute("CREATE TABLE IF NOT EXISTS sf_version (id boolean PRIMARY KEY, version bigint)")
                     db.execute("INSERT INTO sf_version VALUES (true,0) ON CONFLICT DO NOTHING")
                 version = db.execute("SELECT version FROM sf_version WHERE id").fetchone()[0]
                 if version != self.version:
                     self.restore(db)
                 self.db = db
-                yield self
-                if self.save(db, obsolete, uploaded):
-                    db.execute("UPDATE sf_version SET version=version+1 WHERE id")
-                    version += 1
-                # A connection loss during COMMIT is ambiguous. Keep any referenced objects.
-                uploaded.clear()
+                failed = False
+
+                def checkpoint(root=None, accepted=None):
+                    nonlocal version, failed
+                    # The job runner catches provider errors. Never let a failed save
+                    # commit a partial file index through its error or finalizer path.
+                    if failed:
+                        raise RuntimeError("Workspace checkpoint failed.")
+                    failed = True
+                    if accepted and accepted["provider"] == "OpenRouter":
+                        # Only the submission callback may authorize future reads with the shared key.
+                        profile, folder, project = root.relative_to(self.home).parts
+                        if folder != "projects":
+                            raise ValueError("Invalid submission scope.")
+                        db.execute("INSERT INTO sf_accepted_media VALUES (%s,%s,%s,%s)",
+                                   (accepted["attempt"], profile, project, accepted["job_id"]))
+                    if self.save(db, obsolete, uploaded):
+                        db.execute("UPDATE sf_version SET version=version+1 WHERE id")
+                        version += 1
+                    # A connection loss during COMMIT is ambiguous. Keep referenced objects.
+                    uploaded.clear()
+                    db.commit()
+                    failed = False
+
+                self.checkpoint = checkpoint
+                try:
+                    yield self
+                    checkpoint()
+                finally:
+                    self.checkpoint = None
             self.version = version
             self.initialized = True
         except BaseException:
@@ -253,7 +283,11 @@ class CloudStudio:
 
             try:
                 async with self.lock, contextmanager_in_threadpool(self.workspace.transaction()) as ws:
-                    await ws.dispatch(scope, receive, capture)
+                    token = commit_checkpoint.set(ws.checkpoint)
+                    try:
+                        await ws.dispatch(scope, receive, capture)
+                    finally:
+                        commit_checkpoint.reset(token)
                     if not start or start["status"] >= 500:
                         raise RuntimeError("Incomplete request.")
             except Exception as exc:  # noqa: BLE001 - provider exceptions can contain credentials
