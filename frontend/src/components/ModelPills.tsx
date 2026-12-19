@@ -71,7 +71,7 @@ function displayName(key: string) {
 }
 
 export function plannedPrice(model: ModelInfo, seconds: number, refs: number) {
-  if (model.planned_price != null && model.reference_prices?.length) {
+  if (model.reference_prices?.length) {
     return model.reference_prices[Math.min(refs, model.reference_prices.length - 1)];
   }
   return model.planned_per_s != null ? model.planned_per_s * seconds + (model.input_fee ?? 0) :

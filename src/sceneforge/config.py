@@ -562,7 +562,7 @@ def runpod_endpoint_id(profile=None) -> str:
     return _credential(profile, "runpod_endpoint", "RUNPOD_ENDPOINT_ID", "RunPod endpoint ID")
 
 
-def media_quote(key: str, kind: str, seconds: int | None = None) -> dict:
+def media_quote(key: str, kind: str, seconds: int | None = None, *, preview=False) -> dict:
     """Estimate the most expensive eligible route after a submission rejection."""
     if seconds is None:
         seconds = default_seconds(key)
@@ -570,6 +570,8 @@ def media_quote(key: str, kind: str, seconds: int | None = None) -> dict:
     prices = []
     while key not in candidates:
         model = resolve_model(key, kind)
+        if not preview and model.get("preview_reason"):
+            raise ValueError(model["preview_reason"])
         if model.get("price_unavailable"):
             raise ValueError(f"No current price for {key}. Refresh before generating.")
         candidates.append(key)

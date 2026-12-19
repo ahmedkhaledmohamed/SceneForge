@@ -94,7 +94,7 @@ def reserve(model, seconds=None, *, attempt=None):
     if not cap:
         raise MissingCredential("Paid generation is disabled for this beta.")
     rate = media_rate(model["key"])
-    if not rate.get("priced_at") or (rate.get("variable") is not False and not rate.get("reservation")):
+    if not rate.get("priced_at") or rate.get("variable") is not False:
         raise ValueError("The beta requires current rates and a verified reservation.")
     amount = rate["price"]
     if model["kind"] == "video":
