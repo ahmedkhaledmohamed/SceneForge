@@ -2656,6 +2656,33 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         project = load_project(prof, slug) if job.status in ("failed", "interrupted", "stopped") else None
         return job.summary(project)
 
+    @router.get("/profiles/{prof}/cost-history")
+    def cost_history(prof: str, request: Request, response: Response, slug: str | None = None):
+        profile = require_owner(request, prof)
+        response.headers["Cache-Control"] = "private, no-store"
+        projects = [load_project(prof, slug)] if slug is not None else (
+            load_project(prof, path.parent.name) for path in profile.projects_dir.glob(f"*/{PROJECT_FILE}")
+        )
+        rows = []
+        for project in projects:
+            for cost in project.generation_costs():
+                if not (cost.usd or cost.original_usd or cost.attempt or cost.confirmed):
+                    continue
+                status = "confirmed" if cost.confirmed else "reserved" if cost.attempt else "estimated"
+                rows.append({
+                    "project": project.name, "model": cost.model, "date": cost.created_at,
+                    "status": status, "usd": cost.usd, "original_usd": cost.original_usd,
+                    "adjustment_usd": round(cost.usd - cost.original_usd, 8)
+                    if cost.original_usd is not None and cost.confirmed else None,
+                })
+        rows.sort(key=lambda row: row["date"], reverse=True)
+        # Deleted projects retain only an aggregate, without reliable charge states.
+        deleted = profile.deleted_spend_usd if slug is None else 0
+        totals = {state: round(sum(row["usd"] for row in rows if row["status"] == state), 8)
+                  for state in ("confirmed", "estimated", "reserved")}
+        return {"rows": rows, "deleted_usd": deleted, "totals": totals,
+                "total_usd": round(sum(totals.values()) + deleted, 8)}
+
     @router.get("/profiles/{prof}/projects/{slug}/job-history")
     def job_history(prof: str, slug: str, request: Request, offset: int = 0):
         require_access(request, prof)

@@ -215,12 +215,14 @@ class GenerationCost:
     usd: float
     attempt: str | None = None
     confirmed: bool = False
+    original_usd: float | None = None
 
     @classmethod
     def for_asset(cls, asset: ImageArtifact | Clip | ClipArtifact):
         return cls(asset.meta.get("cost_model") or asset.model,
                    asset.meta.get("cost_at") or asset.created_at,
                    asset.meta.get("cost_usd") or 0.0,
+                   original_usd=asset.meta.get("original_usd"),
                    confirmed=bool(asset.meta.get("cost_confirmed") or asset.meta.get("provider_reported")))
 
 
@@ -259,6 +261,7 @@ class Project:
             self.check_budget(receipt["estimate_usd"])
             self.prior_costs.append(GenerationCost(
                 receipt["model"], receipt["cost_at"], receipt["estimate_usd"], receipt["attempt"],
+                original_usd=receipt["estimate_usd"],
             ))
             self.save()
 
@@ -272,6 +275,8 @@ class Project:
         if cost:
             self.prior_costs.remove(cost)
             meta.setdefault("cost_usd", cost.usd)
+            if cost.original_usd is not None:
+                meta["original_usd"] = cost.original_usd
             if cost.confirmed:
                 meta["cost_usd"] = cost.usd
                 meta["cost_confirmed"] = True
@@ -279,13 +284,13 @@ class Project:
     def retain_cost(self, asset: ImageArtifact | Clip | ClipArtifact):
         """Move the estimate off an asset before deletion or replacement."""
         cost = GenerationCost.for_asset(asset)
-        if cost.usd:
+        if cost.usd or cost.original_usd:
             self.prior_costs.append(cost)
         self._clear_cost(asset)
 
     @staticmethod
     def _clear_cost(asset: ImageArtifact | Clip | ClipArtifact):
-        for key in ("cost_usd", "cost_model", "cost_at", "cost_confirmed"):
+        for key in ("cost_usd", "cost_model", "cost_at", "cost_confirmed", "original_usd", "provider_reported"):
             asset.meta.pop(key, None)
 
     def generation_costs(self):

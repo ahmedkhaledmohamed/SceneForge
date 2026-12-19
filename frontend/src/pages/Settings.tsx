@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import CostHistory from "../components/CostHistory";
 import { api } from "../api";
 import { useAuth } from "../AuthProvider";
 import { toastError, toastOk } from "../components/toast";
@@ -248,6 +249,7 @@ function ProfileSettings({ prof }: { prof: string }) {
           {!local && (router || settings.has_together) && (preset || (!text && model) || (!router && !model)) &&
             <TextCost prof={prof} provider={provider} model={model || settings.default_text_model} />}
           <h2 id="shared">Shared budget</h2>
+          <CostHistory prof={prof} />
           <label htmlFor="sharedBudget">Across all projects (USD, 0 = unlimited)</label>
           <input id="sharedBudget" type="number" min="0" step="0.01" disabled={saveKeys.isPending}
             value={budget ?? settings.budget_usd ?? 0} onChange={event => {
