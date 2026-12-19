@@ -756,6 +756,8 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 }
 .studio .take-list[hidden] {display:none}
 .generation-queue {position:sticky;top:0;z-index:15;display:flex;align-items:center;justify-content:center;gap:14px;background:#272729;color:white;padding:8px 12px;font-size:13px}
+.generation-queue.saved-queue {flex-wrap:wrap;gap:8px;overflow-wrap:anywhere}
+.generation-queue.saved-queue button {min-height:38px;padding-inline:10px}
 .generation-queue progress {accent-color:var(--gold);height:8px}
 .generation-queue button {font-size:12px;padding:6px}
 @media(max-width:600px){.generation-queue progress {display:none}}

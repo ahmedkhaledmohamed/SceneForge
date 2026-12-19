@@ -82,6 +82,14 @@ const patch = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export type SavedImageBatch = {
+  model: string; options: number;
+  regenerate: { scene: string; shot: string | null; file: string }[];
+} | {
+  model: string; options: number; queue: true; scene_id: string; active_shot: string | null;
+  additional: true; refine?: { file: string; instruction: string };
+};
+
 type ImageEstimate = {
   serial?: boolean; planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
@@ -345,10 +353,16 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/upgrade`, json(body)),
   inpaintImage: (prof: string, slug: string, sid: string, imgIdx: number, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/inpaint`, { method: "POST", body: form }),
+  imageQueue: (prof: string, slug: string) =>
+    request<{ id: string; remaining: SavedImageBatch | null; items: {
+      id: string; state: string; estimated_usd?: number; cost_usd?: number; confirmed?: boolean;
+    }[] } | null>(`${p(prof, slug)}/image-queue`),
+  cancelImageQueue: (prof: string, slug: string, id: string) =>
+    request(`${p(prof, slug)}/image-queue/cancel`, json({ id })),
   imageBatchEstimate: (prof: string, slug: string, body: unknown) =>
     request<ImageEstimate & { confirmation: string }>(`${p(prof, slug)}/generate-all-scenes/estimate`, json(body)),
   generateAllScenes: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string | null; note?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
+    request<{ started: string | null; note?: string; queue_id?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
   regenerateImage: (prof: string, slug: string, sid: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, json(body)),
   takes: (prof: string, slug: string, sid: string, body: unknown) =>
