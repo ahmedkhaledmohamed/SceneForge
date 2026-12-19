@@ -1,3 +1,4 @@
+import { CreativeDetails } from "../components/DirectionField";
 import { ModelPills } from "../components/ModelPills";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -17,6 +18,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
   const refresh = () => client.invalidateQueries({ queryKey: ["profile", prof] });
   const [editingStyle, setEditingStyle] = useState(false);
   const [common, setCommon] = useState(profile.direction?.text ?? "");
+  const [details, setDetails] = useState(profile.direction?.details);
   const [anchor, setAnchor] = useState(profile.style.anchor);
 
   const addChar = useMutation({
@@ -36,7 +38,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
     onError: (e) => toastError(String(e)),
   });
   const patchStyle = useMutation({
-    mutationFn: () => api.patchProfile(prof, { anchor, direction: { text: common } }),
+    mutationFn: () => api.patchProfile(prof, { anchor, direction: { ...profile.direction, text: common, details } }),
     onSuccess: () => { client.invalidateQueries({ queryKey: ["project", prof] }); toastOk("profile direction saved"); setEditingStyle(false); refresh(); },
     onError: (e) => toastError(String(e)),
   });
@@ -46,6 +48,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
       <div className="row" style={{ justifyContent: "space-between" }}>
         {editingStyle ? (
           <div className="row" style={{ flex: 1 }}>
+            <CreativeDetails scope="profile" value={details} onChange={setDetails} />
             <textarea style={{ width: "100%" }} rows={2} maxLength={4000}
               placeholder="Shared instructions for all projects in this profile"
               aria-label="Profile direction" value={common} onChange={e => setCommon(e.target.value)} />
@@ -57,12 +60,14 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
         ) : (
           <>
             <div>
+              {Object.entries(profile.direction?.details ?? {}).map(([field,text]) =>
+                <div key={field}><b>{field}</b> · {text}</div>)}
               {profile.direction?.text && <div>{profile.direction.text}</div>}
               <span className="mono muted">style: </span>
               {profile.style.anchor || <em className="muted">none set</em>}
             </div>
             <div className="row">
-              <button className="ghost" onClick={() => { setCommon(profile.direction?.text ?? ""); setAnchor(profile.style.anchor); setEditingStyle(true); }}>
+              <button className="ghost" onClick={() => { setDetails(profile.direction?.details); setCommon(profile.direction?.text ?? ""); setAnchor(profile.style.anchor); setEditingStyle(true); }}>
                 edit profile direction
               </button>
               <ModelPills kind="image" value={profile.defaults.image_model}
@@ -173,7 +178,7 @@ export default function ProjectList() {
   };
 
   const create = useMutation({
-    mutationFn: (body: Record<string, string>) => api.createProject(prof, body),
+    mutationFn: (body: Parameters<typeof api.createProject>[1]) => api.createProject(prof, body),
     onSuccess: (project: { slug: string }) => {
       invalidateAll();
       navigate(`/${prof}/p/${project.slug}`);
@@ -220,6 +225,8 @@ export default function ProjectList() {
             create.mutate({
               name: String(data.get("name") ?? ""),
               concept: String(data.get("concept") ?? ""),
+              first_scene: data.has("first_scene"),
+              details: {goal: String(data.get("goal") ?? ""), delivery: String(data.get("delivery") ?? "")},
               anchor: String(data.get("anchor") ?? ""),
             });
           }}
@@ -228,6 +235,8 @@ export default function ProjectList() {
           <input name="name" required placeholder="Project title" style={{ width: "100%" }} />
           <label>Concept</label>
           <input name="concept" placeholder="Describe the story or the opening shot" style={{ width: "100%" }} />
+          <label><input type="checkbox" name="first_scene" defaultChecked /> Use the brief as the first scene</label>
+          <CreativeDetails scope="project" />
           <label>Style anchor (overrides profile default)</label>
           <input name="anchor" placeholder={profile?.style.anchor || "soft studio light, muted pastels"} style={{ width: "100%" }} />
           {profile?.defaults && (

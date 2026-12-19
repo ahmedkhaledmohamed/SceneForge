@@ -19,7 +19,7 @@ export default function QuickGenerate() {
 
   const { data: profile } = useQuery({ queryKey: ["profile", prof], queryFn: () => api.profile(prof) });
   const model = choices[mode] ?? (mode === "image" ? profile?.defaults.image_model : profile?.defaults.video_model) ?? "";
-  const available = models?.[model]?.kind === mode;
+  const available = models?.[model]?.kind === mode && !models[model].preview_reason;
 
   const resultsQuery = useQuery({
     queryKey: ["quick-results", prof],

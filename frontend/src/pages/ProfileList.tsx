@@ -1,3 +1,4 @@
+import { CreativeDetails } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -71,8 +72,21 @@ export default function ProfileList() {
   }, [profiles, isLoading, isExplicitNav, preferences]);
   const client = useQueryClient();
 
+  const [starter, setStarter] = useState({ name: "", audience: "", tone: "", anchor: "", direction: "" });
+  async function readStarter(file: File) {
+    try {
+      if (file.size > 32768) throw new Error();
+      const data = JSON.parse(await file.text());
+      const fields = { name: 100, audience: 240, tone: 240, anchor: 1000, direction: 4000 };
+      if (data?.format !== "sceneforge-profile-v1" || Object.entries(fields).some(([key, max]) =>
+        typeof data[key] !== "string" || data[key].length > max)) throw new Error();
+      setStarter({ name: data.name, audience: data.audience, tone: data.tone, anchor: data.anchor, direction: data.direction });
+    } catch {
+      toastError("Choose a valid SceneForge starter profile.");
+    }
+  }
   const create = useMutation({
-    mutationFn: (name: string) => api.createProfile(name),
+    mutationFn: api.createProfile,
     onSuccess: (result) => {
       client.invalidateQueries({ queryKey: ["profiles"] });
       navigate(`/${result.slug}`);
@@ -120,6 +134,7 @@ export default function ProfileList() {
             start.mutate(template ? { name, template } : {
               name,
               concept: String(form.get("concept")).trim(),
+              details: {goal: String(form.get("goal") ?? ""), delivery: String(form.get("delivery") ?? "")},
               first_scene: form.has("first_scene"),
               shared_direction: String(form.get("shared_direction")).trim(),
               aspect: String(form.get("aspect")),
@@ -149,6 +164,7 @@ export default function ProfileList() {
               <label style={{display:"flex",alignItems:"center",gap:8}}>
                 <input type="checkbox" name="first_scene" defaultChecked /> Use the brief as the first scene
               </label>
+              <CreativeDetails scope="project" />
               <label htmlFor="shared-direction">Shared direction (optional)</label>
               <textarea id="shared-direction" name="shared_direction" rows={2} maxLength={4000}
                 placeholder="What should stay consistent? For example, soft coastal light and muted blues."
@@ -217,23 +233,36 @@ export default function ProfileList() {
         Create a profile to reuse characters, direction and style across projects.
       </p>
       <div className="row" style={{ margin: "14px 0" }}>
-        <button onClick={() => setCreating(true)}>New profile</button>
+        <button onClick={() => setCreating(true)} disabled={creating}>New profile</button>
       </div>
 
       {creating && (
         <form
-          className="card"
+          className="card profile-setup"
           onSubmit={(e) => {
             e.preventDefault();
-            const name = new FormData(e.currentTarget).get("name") as string;
-            if (name?.trim()) create.mutate(name.trim());
+            const {name, anchor, direction, audience, tone} = starter;
+            if (name.trim()) create.mutate({name: name.trim(), anchor, direction: {text: direction, details: {audience, tone}}});
           }}
         >
-          <label>Profile name</label>
-          <input name="name" required placeholder="e.g. Documentary series" style={{ width: "100%" }} />
+          <label>Load a starter profile (optional)
+            <input type="file" accept=".json" disabled={create.isPending} onChange={e => {
+              const file = e.target.files?.[0];
+              if (file) void readStarter(file);
+              e.target.value = "";
+            }} />
+          </label>
+          <p className="muted">Review the details before creating a new profile. Existing profiles stay unchanged.</p>
+          <label>Profile name<input name="name" required maxLength={100} placeholder="e.g. Documentary series"
+            value={starter.name} onChange={e => setStarter({...starter, name:e.target.value})} /></label>
+          <CreativeDetails scope="profile" value={{audience: starter.audience, tone: starter.tone}} onChange={details => setStarter(current => ({...current, ...details}))} />
+          <label>Visual style<textarea rows={3} maxLength={1000} value={starter.anchor}
+            onChange={e => setStarter({...starter, anchor:e.target.value})} /></label>
+          <label>Shared direction<textarea rows={6} maxLength={4000} value={starter.direction}
+            onChange={e => setStarter({...starter, direction:e.target.value})} /></label>
           <div className="row" style={{ marginTop: 12 }}>
             <button type="submit" disabled={create.isPending}>Create</button>
-            <button type="button" className="ghost" onClick={() => setCreating(false)}>Cancel</button>
+            <button type="button" className="ghost" onClick={() => { setStarter({name: "", audience: "", tone: "", anchor: "", direction: ""}); create.reset(); setCreating(false); }}>Cancel</button>
             {create.isError && <span className="muted">{String(create.error)}</span>}
           </div>
         </form>

@@ -616,3 +616,30 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
   .toast {max-width:100%;overflow-wrap:anywhere}
   .toast.ok:has(~ .toast.ok) {display:none}
 }
+
+.studio .model-trigger,.studio .catalog-rows button {display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;text-align:left;padding:12px;border:1px solid var(--edge);border-radius:10px;background:#202023;font-size:13px;line-height:1.4;white-space:normal}
+.studio .model-trigger {grid-column:1/-1}
+.studio .model-trigger span:last-child,.studio .catalog-rows button span:last-child {white-space:nowrap;font-size:12px;font-variant-numeric:tabular-nums}
+.studio .model-trigger small,.studio .model-browser small {display:block;color:#b6b6bc;font-weight:400;font-size:12px;line-height:1.45}
+.studio .model-browser {width:min(540px,94vw);height:min(710px,89dvh);background:#171719;color:#f5f5f6;padding:18px;border:1px solid #414145;border-radius:16px}
+.studio .model-browser[open] {display:flex;flex-direction:column;gap:12px}
+.studio .model-browser input {width:100%;padding:12px;font-size:16px}
+.studio .catalog-filters {display:flex;flex-wrap:wrap;gap:4px}
+.studio .catalog-filters button {padding:7px 9px;font-size:12px;border-radius:7px;background:#28282b}
+.studio .catalog-filters button[aria-pressed=true] {color:#191919;background:#efefeb}
+.studio .catalog-rows {overflow:auto;overscroll-behavior:contain;flex:1}
+.studio .catalog-rows button {margin-bottom:6px}
+.studio .catalog-rows button:hover,.studio .model-trigger:hover {background:#2c2c30}
+.studio .catalog-rows button[aria-pressed=true] {border-color:#ff8555}
+.studio .catalog-rows small.reason {color:#ffb89e;margin-top:4px}
+@media(max-width:600px){.studio .model-browser{padding:12px}.studio .format{grid-column:1/-1}.studio .catalog-filters button{padding:7px}}
+.creative-details {display:grid;gap:8px;width:100%;margin:12px 0;min-width:0}
+.creative-details label,.profile-setup label {display:grid;gap:5px;min-width:0}
+.creative-details textarea,.profile-setup label>input,.profile-setup label>textarea {min-width:0;width:100%}
+.creative-details small {color:var(--muted);font-weight:400}
+
+.creative-details textarea,.profile-setup textarea {field-sizing:content;min-height:4.5em;max-height:19em;resize:vertical;font:inherit;font-size:14px;letter-spacing:normal;line-height:1.45}
+.profile-setup textarea {min-height:6em}
+.profile-setup {max-width:740px}
+.profile-setup label {margin-top:12px}
+.studio .model-browser .section-line {justify-content:space-between}

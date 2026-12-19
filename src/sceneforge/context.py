@@ -1,11 +1,17 @@
 """Creative instructions only. Provider credentials and private notes never enter prompts."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
 class Direction:
     text: str = ""
     mode: str = "extend"
+    details: dict[str, str] = field(default_factory=dict)
+
+    def prompt(self):
+        lines = [f"{key.title()}: {self.details[key]}" for key in ("audience", "tone", "goal", "delivery")
+                 if self.details.get(key)]
+        return "\n".join([*lines, self.text]).strip()
 
     def __post_init__(self):
         if self.mode not in ("extend", "replace", "exclude"):
@@ -13,6 +19,13 @@ class Direction:
         if not isinstance(self.text, str) or len(self.text) > 4000:
             raise ValueError("Direction must be text of at most 4,000 characters.")
         self.text = self.text.strip()
+        if not isinstance(self.details, dict) or set(self.details) - {"audience", "tone", "goal", "delivery"}:
+            raise ValueError("Unknown creative detail.")
+        if any(not isinstance(v, str) or len(v) > 240 for v in self.details.values()):
+            raise ValueError("Use up to 240 characters per creative detail.")
+        self.details = {k: v.strip() for k, v in self.details.items() if v.strip()}
+        if len(self.prompt()) > 4000:
+            raise ValueError("Keep direction and creative details within 4,000 characters.")
 
 
 @dataclass
@@ -59,8 +72,8 @@ def resolve(profile, project, scene=None, *, shared_only=False):
             continue
         if layer.mode == "replace":
             applied.clear()
-        if layer.text:
-            applied[scope] = layer.text
+        if text := layer.prompt():
+            applied[scope] = text
     snapshot = {"layers": applied}
     if shot:
         snapshot.update(shot_id=shot.id, shot_name=shot.name)
