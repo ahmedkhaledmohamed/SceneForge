@@ -1,10 +1,11 @@
+import CostHistory from "../components/CostHistory";
 import { Timeline, type SequenceItem } from "../components/Timeline";
 import ShotWorkspace from "./ShotWorkspace";
 import { CreativeDetails, DirectionField, inherited } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, exportForPlatform, media, type SuggestedItem } from "../api";
+import { type SavedImageBatch, api, exportForPlatform, media, type SuggestedItem } from "../api";
 import EmptyState from "../components/EmptyState";
 import JobBanner from "../components/JobBanner";
 import Lightbox from "../components/Lightbox";
@@ -112,7 +113,8 @@ function DraftModelDialog({ project, clip, onClose, refresh }: {
   );
 }
 
-function SettingsDialog({ prof, slug, project, onClose, refresh }: {
+function SettingsDialog({ prof, slug, project, owner, onClose, refresh }: {
+  owner: boolean;
   prof: string; slug: string; project: Project; onClose: () => void; refresh: () => void;
 }) {
   const dialog = useStudioDialog();
@@ -157,6 +159,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
       <label>Image options per scene</label>
       <input type="number" min={1} max={6} value={options}
              onChange={(e) => setOptions(Number(e.target.value))} style={{ width: 60 }} />
+      {owner && <CostHistory prof={prof} slug={slug} />}
       <label htmlFor="media-budget">Project budget for text and media (USD, 0 = unlimited)</label>
       <input id="media-budget" type="number" min={0} step="any" value={budget}
              onChange={e => setBudget(e.target.value)} style={{ width: 100 }} />
@@ -913,7 +916,7 @@ function SceneCard({ prof, slug, scene, project, refresh, busy, isFirst, isLast,
 
 type ImageBatch = { scene_id: string; active_shot: string | null; model: string; additional: boolean; queue?: boolean; options?: number } | {
   model: string; options: number; named_shots: boolean; targets: ImageTarget[]; unit_price: number;
-};
+} | SavedImageBatch;
 
 function ImageBatchDialog({ project, batch, onClose, refresh }: {
   project: Project; batch: ImageBatch; onClose: () => void; refresh: () => void;
@@ -927,17 +930,24 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
   });
   const estimate = quote.data;
   const cancel = useRef(false);
+  const explicitStop = useRef(false);
   const [position, setPosition] = useState(0);
   useEffect(() => () => { cancel.current = true; }, []);
   const start = useMutation({
     retry: false,
     mutationFn: async () => {
       cancel.current = false;
+      explicitStop.current = false;
       if (!estimate?.serial) return api.generateAllScenes(profile, slug, { ...batch, confirmation: estimate?.confirmation });
       let confirmation = estimate.confirmation;
       for (let options = estimate.images; options > 0; options--) {
         setPosition(estimate.images - options + 1);
-        const result = await api.generateAllScenes(profile, slug, { ...batch, options, confirmation });
+        const rest = "regenerate" in batch ? { ...batch, regenerate: batch.regenerate.slice(-options) } : { ...batch, options };
+        const result = await api.generateAllScenes(profile, slug, { ...rest, confirmation });
+        if (explicitStop.current && result.queue_id) {
+          await api.cancelImageQueue(profile, slug, result.queue_id);
+          break;
+        }
         if (!result.next_confirmation) return result;
         if (cancel.current) break;
         confirmation = result.next_confirmation;
@@ -958,7 +968,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       <span role="status">{position ? `Generating image ${position} of ${estimate.images}…` : "Stopping after this image…"}</span>
       <progress value={position ? position - 1 : undefined} max={estimate.images} aria-label="Images saved" />
       <button className="ghost" disabled={!position || position === estimate.images}
-        onClick={() => { cancel.current = true; setPosition(0); }}>Stop remaining requests</button>
+        onClick={() => { explicitStop.current = true; cancel.current = true; setPosition(0); }}>Stop remaining requests</button>
     </div>
   );
   return (
@@ -967,7 +977,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       else onClose();
     }}>
       <h2 id="batch-title">{"scene_id" in batch ? "Review scene images" : "Review image batch"}</h2>
-      {estimate?.serial && <p>Keep this workspace open. Each image saves separately. Stopping skips unsent requests. The current image may still be billed.</p>}
+      {estimate?.serial && <p>Each image saves separately. Closing the tab pauses unsent work. Return here to review it. Stopping cancels the rest, and the current image may still be billed.</p>}
       {quote.isFetching ? <p role="status">Checking the batch…</p> : quote.error ? (
         <p role="alert">{quote.error.message}</p>
       ) : estimate && <>
@@ -1340,6 +1350,18 @@ export default function ProjectBoard() {
 
   const [videoBatch, setVideoBatch] = useState<VideoBatch | null>(null);
   const [imageBatch, setImageBatch] = useState<ImageBatch | null>(null);
+  const queue = useQuery({
+    queryKey: ["image-queue", prof, slug, project?.job?.id, project?.job?.status],
+    queryFn: () => api.imageQueue(prof, slug),
+    enabled: !!project && !imageBatch && project.job?.status !== "running",
+    staleTime: 0, gcTime: 0, retry: false,
+  });
+  const discard = useMutation({
+    mutationFn: (id: string) => api.cancelImageQueue(prof, slug, id),
+    onSuccess: () => queue.refetch(),
+    onError: e => toastError(e.message),
+  });
+  const remainingBatch = queue.data?.remaining;
   const addRef = useMutation({
     mutationFn: (form: FormData) => api.addProjectRef(prof, slug, form),
     onSuccess: () => { toastOk("reference added"); refresh(); },
@@ -1500,6 +1522,20 @@ export default function ProjectBoard() {
   if (!tab || tab === "sequence") {
     return <>
       {imageBatch && <ImageBatchDialog project={proj} batch={imageBatch} onClose={() => setImageBatch(null)} refresh={refresh} />}
+      {!imageBatch && queue.data && remainingBatch && <div className="generation-queue saved-queue">
+        <span>{queue.data.items.filter(i => i.state === "completed").length} of {queue.data.items.length} images saved
+          {" · "}{remainingBatch.model}
+          {queue.data.items.some(i => ["uncertain", "interrupted"].includes(i.state)) && " · Check job history for the interrupted image."}
+        </span>
+        <button disabled={discard.isPending || queue.isFetching || busy} onClick={() => setImageBatch(remainingBatch)}>
+          Review remaining {queue.data.items.filter(i => i.state === "queued" || i.state === "failed").length}
+        </button>
+        <button className="ghost" disabled={discard.isPending || queue.isFetching || busy}
+          onClick={() => discard.mutate(queue.data!.id)}>Cancel remaining</button>
+      </div>}
+      {queue.isError && !imageBatch && <div className="generation-queue" role="alert">
+        Could not check unfinished images. <button onClick={() => queue.refetch()}>Retry</button>
+      </div>}
       <ShotWorkspace reviewingImages={!!imageBatch} key={prof + "/" + slug} project={proj} profile={profileDoc} refresh={refresh}
         openSettings={() => setSettingsOpen(true)}
         reviewImage={setImageBatch}
@@ -1519,7 +1555,7 @@ export default function ProjectBoard() {
       {proj.scenes.filter(scene => scene.id === directionScene).map(scene =>
         <RefineDialog key={scene.id} prof={prof} slug={slug} scene={scene} project={proj}
           refresh={refresh} onClose={() => setDirectionScene(null)} />)}
-      {settingsOpen && <SettingsDialog prof={prof} slug={slug} project={proj} onClose={() => setSettingsOpen(false)} refresh={refresh} />}
+      {settingsOpen && <SettingsDialog owner={!!profileDoc?.owned} prof={prof} slug={slug} project={proj} onClose={() => setSettingsOpen(false)} refresh={refresh} />}
       {videoBatch && <VideoBatchDialog project={proj} batch={videoBatch} onClose={() => setVideoBatch(null)} refresh={refresh} />}
     </>;
   }
@@ -1663,7 +1699,7 @@ export default function ProjectBoard() {
       />
 
       {settingsOpen && (
-        <SettingsDialog
+        <SettingsDialog owner={!!profileDoc?.owned}
           prof={prof}
           slug={slug}
           project={proj}

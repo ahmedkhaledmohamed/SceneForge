@@ -1,4 +1,4 @@
-import type { Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
+import type { VisualMemory, Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
 
 type ProjectTemplate = {
   name: string; slug: string; scenes: number; shots: number; builtin: boolean;
@@ -82,6 +82,14 @@ const patch = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export type SavedImageBatch = {
+  model: string; options: number;
+  regenerate: { scene: string; shot: string | null; file: string }[];
+} | {
+  model: string; options: number; queue: true; scene_id: string; active_shot: string | null;
+  additional: true; refine?: { file: string; instruction: string };
+};
+
 type ImageEstimate = {
   serial?: boolean; planned_usd?: number; text_usd: number; unit_usd: number; models: string[]; images: number; cost_usd: number;
   spent_usd: number; budget_usd: number; enhancement: { provider: string; model: string } | null;
@@ -111,6 +119,14 @@ export const api = {
   assistant: (prof: string, slug: string, body: object) =>
     request<AssistantReply>(p(prof, slug) + "/assistant", json(body)),
   betaBudget: () => request<{ limit: number; remaining: number; pending: number; monthly?: boolean; unavailable?: boolean }>("/beta-budget"),
+  directory: (prof: string) => request<{
+    checked_at: number; configured: Record<string, boolean>; allowed: boolean;
+    retired: { id: string; key: string; backend: string; kind: "image" | "video" }[];
+    catalog: Record<"image" | "video", Record<string, {
+      name: string; revision: string; created?: number; inputs: string[];
+      roles: string[]; durations: number[]; resolutions: string[];
+    }> | null>;
+  }>(`/profiles/${prof}/model-directory`),
   models: () => request<Record<string, ModelInfo>>("/models?refresh=true"),
   shotTypes: () => request<Record<string, ShotTypeInfo>>("/shot-types"),
   platforms: () => request<Record<string, PlatformSpec>>("/platforms"),
@@ -120,6 +136,15 @@ export const api = {
   dashboard: () => request<DashboardData>("/dashboard"),
 
   // quick generate
+  quickEstimate: (prof: string, form: FormData) =>
+    request<{
+      aspect: string; images?: number; frame_role?: string;
+      confirmation: string; cost_usd: number; planned_usd?: number; models?: string[];
+      spent_usd: number; budget_usd: number; profile_remaining?: number;
+      beta?: { remaining: number; unavailable?: boolean };
+      rows: { prompt: string; models?: string[]; seconds?: number; source?: string;
+        references?: string[]; omitted_references?: string[] }[];
+    }>(`/profiles/${prof}/quick-generate/estimate`, { method: "POST", body: form }),
   quickGenerate: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
   quickResults: (prof: string) =>
@@ -230,6 +255,12 @@ export const api = {
   project: (prof: string, slug: string) => request<Project>(p(prof, slug)),
   createProject: (prof: string, body: unknown) =>
     request<Project>(`/profiles/${prof}/projects`, json(body)),
+  costHistory: (prof: string, slug?: string) =>
+    request<{
+      rows: { project: string; model: string; date: string; status: string; usd: number;
+        original_usd: number | null; adjustment_usd: number | null }[];
+      deleted_usd: number; totals: Record<"confirmed" | "estimated" | "reserved", number>; total_usd: number;
+    }>(`/profiles/${prof}/cost-history${slug ? "?slug=" + encodeURIComponent(slug) : ""}`),
   jobHistory: (prof: string, slug: string, offset: number) =>
     request<{ items: (Job & { archived_at: number })[]; more: boolean }>(
       `${p(prof, slug)}/job-history?offset=${offset}`),
@@ -301,6 +332,13 @@ export const api = {
   select: (prof: string, slug: string, sid: string, imageIndex: number | null, shotId: string | null, previous: number | null) =>
     request(`${p(prof, slug)}/scenes/${sid}/select`, json({ image_index: imageIndex, shot_id: shotId, previous })),
 
+  memory: (prof: string, slug: string) => request<VisualMemory[]>(`${p(prof, slug)}/memory`),
+  saveMemory: (prof: string, slug: string, body: FormData) =>
+    request(`${p(prof, slug)}/memory`, { method: "POST", body }),
+  archiveMemory: (prof: string, slug: string, body: object) =>
+    request(`${p(prof, slug)}/memory/archive`, json(body)),
+  applyMemory: (prof: string, slug: string, sid: string, body: object) =>
+    request<{frame?: string}>(`${p(prof, slug)}/scenes/${sid}/memory`, json(body)),
   importImage: (prof: string, slug: string, sid: string, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/import-image`, { method: "POST", body: form }),
   importFootage: (prof: string, slug: string, file: File) => {
@@ -315,10 +353,16 @@ export const api = {
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/upgrade`, json(body)),
   inpaintImage: (prof: string, slug: string, sid: string, imgIdx: number, form: FormData) =>
     request(`${p(prof, slug)}/scenes/${sid}/images/${imgIdx}/inpaint`, { method: "POST", body: form }),
+  imageQueue: (prof: string, slug: string) =>
+    request<{ id: string; remaining: SavedImageBatch | null; items: {
+      id: string; state: string; estimated_usd?: number; cost_usd?: number; confirmed?: boolean;
+    }[] } | null>(`${p(prof, slug)}/image-queue`),
+  cancelImageQueue: (prof: string, slug: string, id: string) =>
+    request(`${p(prof, slug)}/image-queue/cancel`, json({ id })),
   imageBatchEstimate: (prof: string, slug: string, body: unknown) =>
     request<ImageEstimate & { confirmation: string }>(`${p(prof, slug)}/generate-all-scenes/estimate`, json(body)),
   generateAllScenes: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string | null; note?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
+    request<{ started: string | null; note?: string; queue_id?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
   regenerateImage: (prof: string, slug: string, sid: string, body: unknown) =>
     request(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, json(body)),
   takes: (prof: string, slug: string, sid: string, body: unknown) =>
