@@ -22,3 +22,19 @@ export function DirectionField({ label, value, onChange, placeholder }: {
     </div>
   );
 }
+
+export function CreativeDetails({ scope, value, onChange }: {
+  scope: "profile" | "project"; value?: Direction["details"]; onChange?: (details: Direction["details"]) => void;
+}) {
+  const fields = scope === "profile"
+    ? [["audience", "Audience", "Who usually watches?"], ["tone", "Tone", "How should the work feel?"]] as const
+    : [["goal", "Project goal", "What should viewers notice?"], ["delivery", "Delivery notes", "Channel, pacing or framing"]] as const;
+  return <div className="creative-details">
+    {fields.map(([key, label, placeholder]) => <label key={key}>{label}
+      <textarea rows={2} name={key} placeholder={placeholder} maxLength={240} {...(onChange ?
+        {value: value?.[key] ?? "", onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) =>
+          onChange({ ...value, [key]: e.target.value })} : {defaultValue: value?.[key]})} />
+    </label>)}
+    <small>Optional. Included in image prompts when this layer applies.</small>
+  </div>;
+}

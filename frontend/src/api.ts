@@ -115,12 +115,12 @@ export const api = {
     request(`/profiles/${prof}/quick-generate/save-to-project`,
       json({ file, target_slug: targetSlug })),
 
-  createStandalone: (body: { name: string; concept: string; aspect: string; first_scene?: boolean; shared_direction?: string } | { name: string; template: string }) =>
+  createStandalone: (body: { name: string; concept: string; aspect: string; first_scene?: boolean; shared_direction?: string; details?: {goal: string; delivery: string} } | { name: string; template: string }) =>
     request<Project>("/projects", json(body)),
 
   // profiles
   profiles: () => request<ProfileSummary[]>("/profiles"),
-  createProfile: (name: string) => request<{ slug: string; name: string }>("/profiles", json({ name })),
+  createProfile: (body: {name: string; anchor: string; direction: {text: string; details: {audience: string; tone: string}}}) => request<{ slug: string; name: string }>("/profiles", json(body)),
   profile: (prof: string) => request<ProfileDoc>(`/profiles/${prof}`),
   patchProfile: (prof: string, body: unknown) => request<ProfileDoc>(`/profiles/${prof}`, patch(body)),
   deleteProfile: (prof: string) => request(`/profiles/${prof}`, { method: "DELETE" }),

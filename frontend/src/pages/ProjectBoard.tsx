@@ -1,5 +1,5 @@
 import ShotWorkspace from "./ShotWorkspace";
-import { DirectionField, inherited } from "../components/DirectionField";
+import { CreativeDetails, DirectionField, inherited } from "../components/DirectionField";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -128,6 +128,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
     mutationFn: () =>
       api.patchProject(prof, slug, {
         direction: common,
+        previous_direction: project.direction,
         image_model: imageModel,
         video_model: videoModel,
         image_options: options,
@@ -143,6 +144,7 @@ function SettingsDialog({ prof, slug, project, onClose, refresh }: {
     <dialog ref={dialog} onCancel={onClose}>
       <h2 style={{ marginTop: 0 }}>Project settings</h2>
       {project.profile_direction?.text && <p>{project.saved_profile_direction ? "Saved profile" : "Profile"} · {project.profile_direction.text}</p>}
+      <CreativeDetails scope="project" value={common.details} onChange={details => setCommon({...common, details})} />
       <DirectionField label="Project direction" value={common} onChange={setCommon}
         placeholder="Shared instructions for every scene" />
       <label>Style anchor</label>

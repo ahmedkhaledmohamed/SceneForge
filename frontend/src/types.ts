@@ -1,4 +1,5 @@
 export interface Direction {
+  details?: Partial<Record<"audience" | "tone" | "goal" | "delivery", string>>;
   text: string;
   mode: "extend" | "replace" | "exclude";
 }
@@ -287,6 +288,8 @@ export interface Job {
 }
 
 export interface ModelInfo {
+  id?: string;
+  preview_reason?: string;
   priced_at?: number;
   price_unavailable?: boolean;
   variable?: boolean;

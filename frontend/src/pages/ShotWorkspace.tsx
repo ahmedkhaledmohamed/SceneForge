@@ -2,8 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
+import { CreativeDetails } from "../components/DirectionField";
+import { ModelCatalog } from "../components/ModelPills";
 import { useModels } from "../hooks";
-import type { Project, ProfileDoc } from "../types";
+import type { Direction, Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
 import JobBanner from "../components/JobBanner";
 import { toastError, toastOk } from "../components/toast";
@@ -51,7 +53,7 @@ export default function ShotWorkspace(props: Props) {
   const [allScenes, setAllScenes] = useState(false);
   const [saveFrame, setSaveFrame] = useState(false);
   const [filter, setFilter] = useState("");
-  const [direction, setDirection] = useState<{ text: string; base: Project["direction"] }>();
+  const [direction, setDirection] = useState<{ text: string; details?: Direction["details"]; base: Project["direction"] }>();
   useEffect(() => {
     setAllScenes(false);
     setSaveFrame(false);
@@ -161,7 +163,8 @@ export default function ShotWorkspace(props: Props) {
     p.budget_usd ? p.budget_usd - p.spent_usd : Infinity,
     p.profile_budget_usd ? p.profile_budget_usd - (p.profile_spent_usd ?? 0) : Infinity,
   );
-  const over = price != null && price > 0 && price > remaining + 1e-9;
+  const budgetPending = p.beta_media && (!budget || budget.unavailable);
+  const over = !budgetPending && price != null && price > 0 && price > remaining + 1e-9;
   const source = sc?.shots ?? [];
   const previous = sc && {
     previous_scene: {
@@ -285,8 +288,9 @@ export default function ShotWorkspace(props: Props) {
       (info?.backend === "together" && !providers.has_together));
   const denied = profile?.can_generate === false;
   const unsupported = p.private_beta && info && info.backend !== "fake" &&
-    !(p.beta_media && info.backend === "openrouter" && info.variable === false);
-  const blocked = unsupported || (!video && !!direction) || locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
+    (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && info.variable === false));
+  const blocked = unsupported || (budgetPending && info?.backend !== "fake") || (!video && !!direction) ||
+    locked || denied || noPrice || over || (video ? !frame : !shot && !text.trim());
   return (
     <div
       className="studio"
@@ -679,15 +683,18 @@ export default function ShotWorkspace(props: Props) {
                     <button disabled={locked} onClick={() => props.openDirection(sc.id)}>Edit scene and shot context</button>
                     {p.direction && p.direction.mode !== "exclude" && (
                       <div className="shared-direction">
+                        <CreativeDetails scope="project" value={direction?.details ?? p.direction.details}
+                          onChange={details => setDirection({ text: direction?.text ?? p.direction!.text, details,
+                            base: direction?.base ?? p.direction })} />
                         <label htmlFor="studio-direction">Direction for all scenes</label>
                         <textarea id="studio-direction" maxLength={4000} disabled={locked}
                           placeholder="Lighting, location, palette or details to keep across scenes"
                           value={direction?.text ?? p.direction.text}
-                          onChange={e => setDirection({ text: e.target.value, base: direction?.base ?? p.direction })} />
+                          onChange={e => setDirection({ ...direction, text: e.target.value, base: direction?.base ?? p.direction })} />
                         {direction && <div className="row">
                           <button disabled={locked} onClick={() => run(async () => {
                             await api.patchProject(prof, slug, {
-                              direction: { ...direction.base, text: direction.text },
+                              direction: { ...direction.base, text: direction.text, details: direction.details ?? direction.base?.details },
                               previous_direction: direction.base,
                             });
                             setDirection(undefined);
@@ -835,31 +842,12 @@ export default function ShotWorkspace(props: Props) {
                   )}
                 </div>
                 <div className="model-field">
-                  <label htmlFor="shot-model">Model</label>
-                  <select
-                    id="shot-model"
-                    value={model}
-                    onChange={(e) => {
-                      choose({ ...choices, [mode]: e.target.value });
-                      setLength(undefined);
-                    }}
-                  >
-                    {!info && (
-                      <option value={model}>{models.isLoading ? "Checking prices…" : "Choose a model"}</option>
-                    )}
-                    {Object.entries(models.data ?? {})
-                      .filter(
-                        ([id, m]) => m.kind === mode && (!p.private_beta || id === model || m.backend === "fake" ||
-                          (m.backend === "openrouter" && m.variable === false)) && (!video || m.supports_i2v !== false || m.backend === "fake"),
-                      )
-                      .map(([id, m]) => (
-                        <option key={id} value={id}>
-                          {label(id)}
-                          {m.price_unavailable ? " · unavailable" : m.estimates[m.default_seconds ?? 5] != null
-                            ? " · " + money(m.estimates[m.default_seconds ?? 5]) + (video ? ` / ${m.default_seconds ?? 5}s` : "") : ""}
-                        </option>
-                      ))}
-                  </select>
+                  <ModelCatalog kind={mode} value={model} duration={length} remaining={budgetPending ? undefined : remaining}
+                    onChange={(id, kind) => {
+                      setMode(kind);
+                      choose({ ...choices, [kind]: id });
+                      if (kind === "video" && length != null && models.data?.[id].estimates[length] == null) setLength(undefined);
+                    }} />
                   <div className="format">
                     <button title="Project settings" onClick={props.openSettings}>
                       <Icon name="frame" />
@@ -901,13 +889,12 @@ export default function ShotWorkspace(props: Props) {
                       {budget.pending > 0 && ` · ${money(budget.pending)} reserved`}</small>
                   ) : <small>{budget?.unavailable ? "Couldn’t verify the shared budget." : "Checking shared beta credit."} Paid generation is paused.</small>)}
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
-                  {unsupported && <small>{p.beta_media ? "Choose an available model for this beta." :
-                    "Price preview only. Choose a demo model to generate without spending."}</small>}
+                  {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
                   {over && <p role="alert">This take exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
                   {info?.price_unavailable && (
                     <small>
-                      {info.backend === "runpod" ? info.notes : "Pricing unavailable. Choose another model."}
+                      {info.backend === "runpod" && !p.private_beta ? info.notes : "Pricing unavailable. Choose another model."}
                     </small>
                   )}
                   {needsProvider && !p.private_beta && (

@@ -80,7 +80,7 @@ BUILTIN_TEMPLATES: dict[str, dict] = {
 def _apply_direction(target, payload, *, profile=None, project=None):
     try:
         if "direction" in payload:
-            target.direction = Direction(**payload["direction"])
+            target.direction = Direction(**{"details": target.direction.details, **payload["direction"]})
         if isinstance(target, Scene):
             if "shots" in payload:
                 items = payload["shots"]
@@ -491,7 +491,20 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     prices[seconds] = config.media_quote(key, model["kind"], seconds)["unit_usd"]
                 except ValueError:
                     continue
-            result[key] = {**model, **media_rate(key), "estimates": prices}
+            rate = media_rate(key)
+            result[key] = {**model, **rate, "estimates": prices}
+            if invite_only and model["backend"] != "fake":
+                if model["backend"] != "openrouter":
+                    reason = "This provider isn’t connected to the private beta."
+                elif not rate.get("priced_at") or not prices:
+                    reason = "A current price couldn’t be verified."
+                elif rate.get("variable") is not False:
+                    reason = "Token charges vary. The beta only accepts fixed rates."
+                elif not beta_limit():
+                    reason = "Paid generation is off for this beta."
+                else:
+                    continue
+                result[key]["preview_reason"] = reason
         return result
 
     def unit_price(key, kind, seconds=None):
@@ -775,12 +788,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not name:
             raise _err(400, "invalid", "Profile name is required")
         try:
+            direction = Direction(**payload.get("direction", {}))
+            anchor = payload.get("anchor", "")
+            if not isinstance(anchor, str) or len(anchor) > 1000:
+                raise ValueError("Use up to 1,000 characters for visual style.")
             profile = create_profile(name, home, owner_id=user["id"])
+            profile.direction = direction
+            profile.style.anchor = anchor.strip()
             if invite_only:
                 profile.defaults.image_model = "fake-image"
                 profile.defaults.video_model = "fake-video"
-                profile.save()
-        except (ValueError, FileExistsError) as exc:
+            profile.save()
+        except (ValueError, TypeError, FileExistsError) as exc:
             raise _err(400, "invalid", str(exc))
         return {"slug": profile.root.name, "name": profile.name}
 
@@ -1354,6 +1373,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         direction = payload.get("shared_direction", "")
         if not isinstance(direction, str) or len(direction) > 4000:
             raise _err(400, "invalid", "Use up to 4,000 characters for shared direction.")
+        try:
+            brief = Direction(text=direction, details=payload.get("details", {}))
+        except ValueError as exc:
+            raise _err(400, "invalid", str(exc)) from exc
         profile = personal_profile(request)
         prof = profile.root.name
         if payload.get("template"):
@@ -1364,8 +1387,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                                          image_model="fake-image" if invite_only else None,
                                          video_model="fake-video" if invite_only else None,
                                          clip_speed=1.0, crossfade=0.0)
-            if direction.strip() or (concept.strip() and payload.get("first_scene") is True):
-                project.direction = Direction(text=direction)
+            if brief.prompt() or (concept.strip() and payload.get("first_scene") is True):
+                project.direction = brief
                 if concept.strip() and payload.get("first_scene") is True:
                     project.add_scene(concept.strip())
                 project.save()
@@ -1380,6 +1403,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not name:
             raise _err(400, "invalid", "Project name is required")
         try:
+            direction = Direction(details=payload.get("details", {}))
             project = ops.create_project(
                 name, profile.projects_dir,
                 concept=payload.get("concept", ""),
@@ -1390,6 +1414,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 image_model=payload.get("image_model") or profile.defaults.image_model,
                 video_model=payload.get("video_model") or profile.defaults.video_model,
             )
+            project.direction = direction
+            if payload.get("first_scene") is True and project.concept.strip():
+                project.add_scene(project.concept.strip())
             project.settings.image_options = profile.defaults.image_options
             project.style.reference_image = None
             project.save()

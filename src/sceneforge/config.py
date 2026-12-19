@@ -212,6 +212,12 @@ def _video(model_id, rate, low, high, *, fee=0, durations=None, quality=None,
 _TOKEN_NOTE = "Token billing. Estimate assumes 4,096 output tokens and 1,024 tokens per input, including each allowed reference. Actual usage varies."
 MODELS.update({
     "muse-image-2": _image("meta/muse-image-2", 0.01, 10),
+    "gemini-3-pro-image": _image("google/gemini-3-pro-image", 0.520192, 14, resolution="1K", note=_TOKEN_NOTE),
+    "gemini-3.1-flash-image": _image("google/gemini-3.1-flash-image", 0.24576, 14, resolution="1K", note=_TOKEN_NOTE),
+    "gpt-image-2": _image("openai/gpt-image-2", 0.259072, 16, quality="medium", note=_TOKEN_NOTE),
+    "gpt-5.4-image-2": _image("openai/gpt-5.4-image-2", 0.253952, 16, quality="medium", note=_TOKEN_NOTE),
+    "seedream-5-pro": _image("bytedance-seed/seedream-5-0-pro", 0.087, 14, resolution="1K"),
+    "seedream-5-lite": _image("bytedance-seed/seedream-5-0-lite", 0.035, 14, resolution="2K"),
     "nano-banana-3": _image("google/gemini-nano-banana-3", 0.129024, 14, resolution="1K", note=_TOKEN_NOTE),
     "flux-3.1": _image("black-forest-labs/flux-3-1-image", 0.0225, 10, resolution="1K", quality="high"),
     "flux-3-klein": _image("black-forest-labs/flux-3-image-klein", 0.009, 10, resolution="1K"),
@@ -262,6 +268,7 @@ MODELS.update({
 
 # 720p at 24 fps, billed per 1,024 pixels per frame.
 for _name, _rate, _limit in [
+    ("seedance-2.6", 0.0000117, 30),
     ("seedance-2.5", 0.0000107, 30), ("seedance-2.5-flash", 0.000007, 30),
     ("seedance-2.0-mini", 0.0000035, 15), ("seedance-2.0-fast", 0.0000056, 15),
     ("seedance-2.0", 0.000007, 15),
