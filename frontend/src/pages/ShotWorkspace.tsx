@@ -38,6 +38,7 @@ type Props = {
     model: string;
     additional: boolean;
     queue: boolean;
+    refine?: { file: string; instruction: string };
     options: number;
   }) => void;
   reviewVideo: (id: string) => void;
@@ -135,6 +136,7 @@ export default function ShotWorkspace(props: Props) {
   const [drag, setDrag] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const refs = useRef<HTMLInputElement>(null);
+  const refineDialog = useRef<HTMLDialogElement>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const upload = useRef<HTMLInputElement>(null);
   const locked = pending || props.reviewingImages || p.job?.status === "running";
@@ -174,6 +176,10 @@ export default function ShotWorkspace(props: Props) {
   const anchor = takes.find(t => t.file === pinned && t !== view);
   const other = anchor ?? (selected && selected !== view ? selected : takes.find((t) => t !== view));
   const compare = !!anchor;
+  function takeCost(take: typeof view) {
+    const amount = take?.meta.cost_usd ?? take?.meta.original_cost_usd;
+    return typeof amount === "number" ? money(amount) : "Cost unavailable";
+  }
   const candidates = takes.filter(t => t !== anchor);
   function toggleComparison() {
     if (!view || !other) return;
@@ -559,6 +565,13 @@ export default function ShotWorkspace(props: Props) {
                     </div>
                   )}
                 </div>
+                {compare && other && view && <details className="take-differences">
+                  <summary>{other.prompt === view.prompt ? "Same prompt" : "Compare prompts"} · {takeCost(other)} / {takeCost(view)}</summary>
+                  <div>{[other, view].map(t => <section key={t.file}>
+                    <b>Take {takes.indexOf(t)+1} · {label(t.model)}</b>
+                    <p>{t.prompt}</p>
+                  </section>)}</div>
+                </details>}
                 <div className="under-screen">
                   <span>
                     {view && label(view.model)}{" "}
@@ -608,6 +621,13 @@ export default function ShotWorkspace(props: Props) {
                     frame && (
                       <>
                         <button
+                          aria-pressed={!!frame.meta.favorite}
+                          disabled={locked} onClick={() => run(() => api.favoriteImage(prof, slug, sc.id,
+                            frame.file, frame.created_at, !frame.meta.favorite))}>
+                          {frame.meta.favorite ? "★ Favorite" : "☆ Favorite"}
+                        </button>
+                        {!video && <button disabled={locked} onClick={() => refineDialog.current?.showModal()}>Refine image</button>}
+                        <button
                           disabled={locked || selected === frame}
                           onClick={() =>
                             run(() => api.select(prof, slug, sc.id, frame.index, shotId, sc.selected_image))
@@ -649,6 +669,24 @@ export default function ShotWorkspace(props: Props) {
                     </>
                   )}
                 </div>
+                {frame && !playing && !video && <dialog className="take-history" ref={refineDialog} aria-label="Refine image">
+                  <form key={frame.file} onSubmit={event => {
+                    event.preventDefault();
+                    const instruction = String(new FormData(event.currentTarget).get("instruction") ?? "").trim();
+                    if (!instruction) return;
+                    refineDialog.current?.close();
+                    props.reviewImage({ model, scene_id: sc.id, active_shot: shotId, additional: true,
+                      options: variations, queue: variations > 1, refine: { file: frame.file, instruction } });
+                  }}>
+                    <div className="section-line"><b>Refine image · {label(model)}</b>
+                      <button type="button" onClick={() => refineDialog.current?.close()}>Close</button></div>
+                    <img src={file(frame.file)} alt="Image to refine" style={{width:"100%",height:"24vh",objectFit:"contain"}} />
+                    <p>This frame is the only reference. Its saved direction stays with it. The model can redraw the entire image, including areas you don’t mention.</p>
+                    <label>What should change?<textarea name="instruction" maxLength={4000} required /></label>
+                    {!info?.max_refs ? <p>Choose an image model that accepts a reference first.</p> :
+                      <button disabled={locked || denied || noPrice || over || !!unsupported}>Review {variations} {variations === 1 ? "image" : "images"}</button>}
+                  </form>
+                </dialog>}
                 <dialog ref={historyDialog} className="take-history" aria-label="Take history">
                   <div className="section-line"><strong>Take history</strong>
                     <button onClick={() => historyDialog.current?.close()}>Close</button></div>
@@ -667,6 +705,9 @@ export default function ShotWorkspace(props: Props) {
                     </> : <p>{t.prompt || "Imported media"}</p>}
                   </article>)}
                 </dialog>
+                {frame && !playing && typeof frame.meta.refined_from === "string" &&
+                  stills.some(t => t.file === frame.meta.refined_from) &&
+                  <button onClick={() => { pin(String(frame.meta.refined_from)); pick(frame.file); }}>Compare with original</button>}
                 <div className="take-list" hidden={!takes.length}>
                   {takes.map((t, i) => (
                     <button
@@ -690,7 +731,7 @@ export default function ShotWorkspace(props: Props) {
                       ) : (
                         <img src={file(t.file)} draggable={false} alt="" />
                       )}
-                      <span className="take-number">{t === anchor ? "Pinned" : number(i)}</span>
+                      <span className="take-number">{t.meta.favorite ? "★ " : ""}{t === anchor ? "Pinned" : number(i)}</span>
                       {t === selected && (
                         <b>
                           <Icon name="check" size={13} />

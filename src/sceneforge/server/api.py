@@ -750,32 +750,87 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         clips.sort(key=lambda x: x["created_at"], reverse=True)
         return {"images": images[:20], "clips": clips[:20], "job": job.summary(project) if job else None}
 
-    @router.post("/profiles/{prof}/quick-generate/save-to-project")
+    @router.post("/profiles/{prof}/quick-generate/save-to-project", dependencies=project_write)
     def save_quick_to_project(prof: str, payload: dict):
         import shutil
-        target_slug = payload.get("target_slug", "")
-        file_path = payload.get("file", "")
-        if not target_slug or not file_path:
-            raise _err(400, "invalid", "target_slug and file are required")
+        from datetime import UTC, datetime, timedelta
+        from uuid import uuid4
 
-        quick_root = profile_root(prof) / "projects" / "_quick"
-        if not (quick_root / PROJECT_FILE).is_file():
-            raise _err(404, "not_found", "No quick-generate results")
+        from ..project import ImageArtifact
 
-        src = (quick_root / file_path).resolve()
-        if not src.is_file() or not src.is_relative_to(quick_root):
-            raise _err(404, "not_found", f"File not found: {file_path}")
+        slug, file = payload.get("target_slug"), payload.get("file")
+        if (not isinstance(slug, str) or not slug or slug == "_quick" or Path(slug).name != slug
+                or not isinstance(file, str) or not file):
+            raise _err(400, "invalid", "Choose a result and a destination project.")
+        quick = load_project(prof, "_quick")
+        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+        image = next((img for scene in quick.scenes for img in scene.images if img.file == file), None)
+        video = next((c for c in quick.clips if c.file == file and c.status == "completed"), None)
+        asset = image or video
+        if not asset or asset.created_at <= cutoff:
+            raise _err(404, "not_found", "This result is no longer available.")
+        root = project_root(prof, slug)
+        if root == quick.root:
+            raise _err(400, "invalid", "Choose a destination project.")
+        lock = claim_project(root)
+        if lock is None:
+            raise _err(409, "busy", "The destination is busy. Wait for it to finish.")
+        with lock:
+            project = Project.load(root)
+            sid, shot_id = payload.get("scene_id"), payload.get("shot_id")
+            scene = find_or_404(project.find_scene, sid) if sid else project.add_scene("Quick Generate")
+            shot = next((s for s in scene.shots if s.id == shot_id), None)
+            if shot_id is not None and not shot:
+                raise _err(409, "changed", "Choose a shot in this scene.")
+            context = dict((image.meta.get("context") if image else video.context) or {})
+            context.pop("shot_id", None)
+            context.pop("shot_name", None)
+            if shot:
+                context.update(shot_id=shot.id, shot_name=shot.name)
+            origin = {"file": file, "created_at": asset.created_at, "scene": scene.id, "shot": shot_id}
+            for existing in [*scene.images, *project.clips]:
+                if existing.meta.get("quick_source") == origin:
+                    return {"saved": existing.file, "project": slug, "scene": scene.id}
+            folder = root / "imports" / uuid4().hex
+            if folder.resolve() != folder:
+                raise _err(400, "invalid", "Invalid destination.")
+            folder.mkdir(parents=True)
 
-        target_project = load_project(prof, target_slug)
-        dest_dir = target_project.root / "imports"
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest = dest_dir / src.name
-        n = 2
-        while dest.exists():
-            dest = dest_dir / f"{src.stem}-{n}{src.suffix}"
-            n += 1
-        shutil.copy2(src, dest)
-        return {"saved": str(dest.relative_to(target_project.root)), "project": target_slug}
+            def copy_media(name, stem, suffixes):
+                path = quick.root / name
+                if (path.resolve() != path or not path.is_relative_to(quick.root)
+                        or not path.is_file() or path.suffix.lower() not in suffixes):
+                    raise _err(409, "changed", "A source file is unavailable. Choose another result.")
+                dest = folder / (stem + path.suffix)
+                shutil.copyfile(path, dest)
+                return str(dest.relative_to(root))
+
+            try:
+                images = {".png", ".jpg", ".jpeg", ".webp"}
+                saved = copy_media(file, "take", images if image else {".mp4"})
+                meta = {**asset.meta, "quick_source": origin, "original_cost_usd": asset.meta.get("cost_usd")}
+                meta.pop("attempt", None)
+                if image:
+                    take = replace(image, file=saved, meta={**meta, "context": context})
+                    scene.images.append(take)
+                else:
+                    if not video.source_images:
+                        raise _err(409, "changed", "The original frame is unavailable.")
+                    frame = copy_media(video.source_images[0], "frame", images)
+                    scene.images.append(ImageArtifact(frame, "(imported)", "import",
+                                                      meta={"imported": True, "context": context}))
+                    take = project.add_clip([frame], video.prompt, video.model)
+                    take.file, take.status, take.meta = saved, "completed", meta
+                    take.seconds, take.duration_s = video.seconds, video.duration_s
+                    take.created_at = video.created_at
+                    if "video_input" in meta:
+                        meta["video_input"] = {**meta["video_input"], "frame": frame}
+                project._clear_cost(take)
+                project.save()
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            return {"saved": saved, "project": slug, "scene": scene.id}
 
     # -------------------------------------------------------- dashboard
 
@@ -2234,6 +2289,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         project.save()
         return public_scene(scene)
 
+    @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/favorite-image", dependencies=project_write)
+    def favorite_image(prof: str, slug: str, sid: str, payload: dict):
+        project = load_project(prof, slug)
+        scene = find_or_404(project.find_scene, sid)
+        image = next((img for img in scene.images if img.file == payload.get("file")), None)
+        if not image or image.created_at != payload.get("created_at"):
+            raise _err(409, "changed", "Choose an available image.")
+        if type(payload.get("favorite")) is not bool:
+            raise _err(400, "invalid", "Choose a favorite state.")
+        image.meta["favorite"] = payload["favorite"]
+        project.save()
+        return {"favorite": image.meta["favorite"]}
+
     @router.post("/profiles/{prof}/projects/{slug}/select-all", dependencies=project_write)
     def select_all(prof: str, slug: str):
         profile = load_profile(prof)
@@ -2594,7 +2662,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         model_key = payload.get("model") or project.settings.image_model
         try:
             quote = config.media_quote(model_key, "image")
-            enhancement = config.text_settings(profile) if project.settings.auto_enhance else None
+            enhancement = config.text_settings(profile) if project.settings.auto_enhance and "refine" not in payload else None
         except (ValueError, TypeError, KeyError, config.TextGenerationError) as exc:
             raise _err(400, "invalid", str(exc)) from exc
         additional = payload.get("additional") is True
@@ -2615,6 +2683,25 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         else:
             todo = (ops.plan_shot_images(project.scenes, options) if named
                     else ops.plan_images(project.scenes, options, force=False))
+        refinement = None
+        if "refine" in payload:
+            edit = payload["refine"]
+            if not (additional and single and len(todo) == 1 and isinstance(edit, dict)):
+                raise _err(400, "invalid", "Choose one image to refine.")
+            scene = todo[0][0]
+            source = next((img for img in scene.images if img.file == edit.get("file")), None)
+            if not source or source.meta.get("context", {}).get("shot_id") != scene.active_shot:
+                raise _err(409, "changed", "Choose a source image from this shot.")
+            instruction = edit.get("instruction")
+            if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 4000:
+                raise _err(400, "invalid", "Describe the change in up to 4,000 characters.")
+            if not all(config.resolve_model(key, "image").get("max_refs") for key in quote["models"]):
+                raise _err(400, "invalid", "Choose an image model that accepts a reference.")
+            path = project.root / source.file
+            if path.resolve() != path or not path.is_relative_to(project.root) or not path.is_file():
+                raise _err(409, "changed", "Choose an available source image.")
+            refinement = {"file": source.file, "instruction": instruction.strip(),
+                          "context": source.meta.get("context") or {"layers": {}}}
         price = quote["unit_usd"]
         targets = [[scene.id, scene.active_shot, n] for scene, n in todo]
         if "targets" in payload and (payload["targets"] != targets or payload.get("unit_price") != price):
@@ -2625,11 +2712,16 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             check_budget(project, cost)
         rows, hashes, cache = [], [], {}
         for scene, needed in todo:
-            refs, digests = review_references(project, profile, scene, model_key, cache)
-            try:
-                prompt = compose_prompt(project, scene, profile)
-            except ValueError as exc:
-                raise _err(400, "invalid", str(exc)) from exc
+            if refinement:
+                refs = {"references": [path.name], "omitted_references": [], "refinement": refinement}
+                digests = [ops.reference_digest(path)]
+                prompt = with_direction(refinement["context"], refinement["instruction"])
+            else:
+                refs, digests = review_references(project, profile, scene, model_key, cache)
+                try:
+                    prompt = compose_prompt(project, scene, profile)
+                except ValueError as exc:
+                    raise _err(400, "invalid", str(exc)) from exc
             shot = next((shot.name for shot in scene.shots if shot.id == scene.active_shot), None)
             rows.append({"scene": scene.id, "shot": shot, "images": needed, "prompt": prompt,
                          "unresolved": scene.unresolved_images().get(scene.active_shot or "", 0), **refs})
@@ -2743,6 +2835,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     count = ops.run_images(project, [(sc, needed)], model_key,
                                            log=log, profile=profile, unit_usd=estimate["unit_usd"],
                                            reviewed_hashes=hashes[i], queue_item=item["id"] if serial else None,
+                                           refinement=estimate["rows"][i].get("refinement"),
                                            on_image=(lambda n, current=label: bg_job.progress(current, completed=n))
                                            if additional else None)
                     if count != needed:
