@@ -101,6 +101,7 @@ def scene_reference_images(project: Project, scene: Scene,
         from .profile import resolve_character
         character, base = resolve_character(project, profile, scene.character_id)
         refs += [base / r for r in character.reference_images]
+    refs += [project.root / path for pin in scene.active_memory() for path in pin["files"]]
     refs += [project.root / r.file for r in scene.refs if r.file]
     for ref in project.refs:
         refs.append(project.root / ref.file)
@@ -158,6 +159,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                upgrade_from: ImageArtifact | None = None,
                reviewed_hashes: list[str] | None = None,
                generated_hashes: dict[str, str] | None = None,
+               refinement: dict | None = None,
+               queue_item: str | None = None,
                on_image: Callable[[int], None] | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     if project.budget_usd and not unit_usd:
@@ -166,7 +169,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
     count = 0
     for sc, needed in todo:
         enhanced = upgrade_from.enhanced_prompt if upgrade_from else ""
-        if not upgrade_from and project.settings.auto_enhance:
+        if not upgrade_from and not refinement and project.settings.auto_enhance:
             try:
                 enhanced = enhance_prompt(project, sc, profile=profile)
                 log(f"{sc.id}: prompt enhanced")
@@ -174,11 +177,15 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 raise
             except Exception as exc:
                 log(f"{sc.id}: enhance failed ({exc}), using original")
-        refs = scene_reference_images(project, sc, profile=profile)
+        refs = ([project.root / refinement["file"]] if refinement else
+                scene_reference_images(project, sc, profile=profile))
         cap = backend.max_reference_images
         skipped = [path.name for path in refs[cap:]]
         expected_hashes = reviewed_hashes
-        if upgrade_from:
+        if refinement:
+            context = refinement["context"]
+            prompt = with_direction(context, refinement["instruction"])
+        elif upgrade_from:
             # Replay the reviewed input, independent of the current scene and active shot.
             prompt = upgrade_from.prompt
             context = upgrade_from.meta.get("context") or {"layers": {}}
@@ -219,7 +226,9 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 "meta": {"context": context, "draft": draft, "aspect": project.settings.aspect, "references": names,
                          "reference_images": names, "reference_limit": cap, "skipped_references": skipped},
             })
-            if not upgrade_from:
+            if refinement:
+                attempt.snapshot["meta"].update(refined_from=refinement["file"], draft=refinement["instruction"])
+            elif not upgrade_from:
                 attempt.snapshot["meta"]["character_id"] = sc.character_id
                 if sc.character_id:
                     from .profile import resolve_character
@@ -228,6 +237,8 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             elif "character_id" in upgrade_from.meta:
                 attempt.snapshot["meta"]["character_id"] = upgrade_from.meta["character_id"]
                 attempt.snapshot["meta"]["character_name"] = upgrade_from.meta.get("character_name")
+            if queue_item:
+                attempt.snapshot["meta"]["queue_item"] = queue_item
             result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes)
             if result is None:
                 continue
@@ -336,9 +347,24 @@ def run_clips(project: Project, todo: list[Scene], model_key: str,
     return failures
 
 
+def take_prompt(project, scene, image_index, profile, prompt_override):
+    source = scene.images[image_index]
+    # The chosen image can belong to a different shot than the active one.
+    context = source.meta.get("context") or resolve(profile, project, scene)
+    if prompt_override:
+        prompt = with_direction(context, prompt_override)
+    elif source.meta.get("imported") or source.inpainted_from:
+        prompt = with_direction(context, "gentle motion")
+    elif source.meta.get("context") and source.prompt:
+        prompt = source.prompt
+    else:
+        prompt = compose_prompt(project, scene, profile=profile)
+    return context, prompt
+
+
 def run_takes(project: Project, scene: Scene, image_index: int, count: int,
               model_key: str, *, prompt_override: str | None = None,
-              log: Log = print, profile=None) -> list[str]:
+              log: Log = print, profile=None, reviewed=None) -> list[str]:
     """Generate `count` clip takes from one scene image. Every take is its
     own file under clips/<scene>/ — takes never overwrite each other, and
     failures are recorded while the batch continues."""
@@ -355,16 +381,7 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
 
     backend = get_video_backend(model_key, log)
     source = scene.images[image_index]
-    # The chosen image can belong to a different shot than the active one.
-    context = source.meta.get("context") or resolve(profile, project, scene)
-    if prompt_override:
-        prompt = with_direction(context, prompt_override)
-    elif source.meta.get("imported") or source.inpainted_from:
-        prompt = with_direction(context, "gentle motion")
-    elif source.meta.get("context") and source.prompt:
-        prompt = source.prompt
-    else:
-        prompt = compose_prompt(project, scene, profile=profile)
+    context, prompt = take_prompt(project, scene, image_index, profile, prompt_override)
     image = project.root / source.file if supports_i2v is not False else None
     takes_dir = project.clips_dir / scene.id
     next_take = max((c.take for c in scene.clips if c.take), default=0) + 1
@@ -387,12 +404,24 @@ def run_takes(project: Project, scene: Scene, image_index: int, count: int,
         project.save()
         token = take_attempt.set((project, scene.id, take))
         try:
-            result = backend.generate_clip(
-                prompt, pending,
-                image=image, seconds=config.default_seconds(model_key),
-                width=project.settings.width, height=project.settings.height,
-                timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
-            )
+            with TemporaryDirectory() as tmp:
+                frame = image
+                if reviewed:
+                    if reviewed["prompt"] != prompt or reviewed["seconds"] != config.default_seconds(model_key):
+                        raise ValueError("Take inputs changed. Review again.")
+                    if config.media_quote(model_key, "video") != reviewed["quote"]:
+                        raise ValueError("Take pricing changed. Review again.")
+                    if image:
+                        frame = Path(tmp) / image.name
+                        shutil.copyfile(image, frame)
+                        if reference_digest(frame) != reviewed["digest"]:
+                            raise ValueError("Starting image changed. Review again.")
+                result = backend.generate_clip(
+                    prompt, pending,
+                    image=frame, seconds=config.default_seconds(model_key),
+                    width=project.settings.width, height=project.settings.height,
+                    timeout_s=resolved.get("timeout_s", config.VIDEO_TIMEOUT_S),
+                )
             pending.rename(out)
             take_meta = {**result.meta, "context": context}
             if "cost_usd" not in take_meta:

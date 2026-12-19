@@ -96,6 +96,68 @@ export default function Storyboard({
     const main = !named.length || !s.active_shot || s.images.some((t) => !t.meta.context?.shot_id);
     return main ? [{ id: "", name: "Main shot" }, ...named] : named;
   };
+  const library = useQuery({
+    queryKey: ["visual-memory", profile, slug],
+    queryFn: () => api.memory(profile, slug),
+  });
+  const [memoryId, chooseMemory] = useState("");
+  const memory = library.data?.find(item => item.id === memoryId);
+  const [exceptions, exclude] = useState<string[]>([]);
+  const [skipped, skip] = useState<string[]>([]);
+  const [reviewing, showReview] = useState(false);
+  const stop = useRef(false);
+  const cancelRemaining = useRef(false);
+  const [position, progress] = useState(0);
+  useEffect(() => () => { stop.current = true; }, []);
+  const frames = p.scenes.flatMap((s, i) => shotsFor(s).map(shot => {
+    const key = JSON.stringify([s.id, shot.id]);
+    const index = shot.id === (s.active_shot ?? "") ? s.selected_image : s.shot_selections?.[shot.id];
+    const take = index != null ? s.images[index] : undefined;
+    const pins = s.memory_pins?.filter(pin => (pin.shot_id ?? "") === shot.id) ?? [];
+    const issue = take && changes.data?.changes[take.file];
+    return { key, scene: s.id, shot: shot.id || null, label: 'Scene ' + (i+1) + ' · ' + shot.name,
+      take, pins, reason: [issue, ...(take?.direction_changes ?? [])].filter(Boolean).join(", ") };
+  }));
+  const affected = frames.filter(frame => frame.take && frame.reason);
+  const included = affected.filter(frame => !skipped.includes(frame.key));
+  const regenerate = included.map(frame => ({ scene: frame.scene, shot: frame.shot, file: frame.take!.file }));
+  const batch = { model: choices.image, options: 1, regenerate };
+  const quote = useQuery({
+    queryKey: ["replacement-review", profile, slug, batch],
+    queryFn: () => api.imageBatchEstimate(profile, slug, batch),
+    enabled: reviewing && !!included.length && !busy,
+    retry: false, staleTime: 0, gcTime: 0, refetchOnWindowFocus: false,
+  });
+  const estimateRows = quote.data;
+  const assign = frames.filter(f => selected.includes(f.scene) && !exceptions.includes(f.key))
+    .map(f => ({ scene: f.scene, shot: f.shot, previous: f.pins.find(pin => pin.id === memoryId)?.version ?? null }));
+  async function regenerateShots() {
+    if (!estimateRows || !included.length || quote.isFetching || quote.error) return;
+    stop.current = false;
+    cancelRemaining.current = false;
+    let confirmation = estimateRows.confirmation;
+    try {
+      for (let i = 0; i < included.length && !stop.current; i++) {
+        progress(i + 1);
+        const result = await api.generateAllScenes(profile, slug, { ...batch, regenerate: regenerate.slice(i), confirmation });
+        if (cancelRemaining.current && result.queue_id) {
+          await api.cancelImageQueue(profile, slug, result.queue_id);
+          toastOk("Unsent shots canceled. Completed images are saved.");
+          break;
+        }
+        if (!result.next_confirmation) {
+          toastOk(result.note ?? "Generation started. Previous selections are kept.");
+          break;
+        }
+        confirmation = result.next_confirmation;
+      }
+    } finally {
+      progress(0);
+      showReview(false);
+      await refresh();
+      await changes.refetch();
+    }
+  }
   const counts = rows.length
     ? rows.map(() => (newScenes ? references(scene) - scene.refs.length : references(scene)))
     : p.scenes.flatMap((s) => shotsFor(s).map(() => references(s)));
@@ -255,6 +317,57 @@ export default function Storyboard({
           <p>Plan from {sceneName}. Select scenes below to share a character. Open a frame to work on its shot.</p>
           {changes.isFetching && <p role="status">Checking references…</p>}
           {changes.isError && <p role="alert">Could not verify reference changes.</p>}
+          <details className="board-memory">
+            <summary>Share visual memory · {assign.length} shots</summary>
+            <p>Use the scene checkboxes below, then exclude individual shots here. Other pinned memories stay in place.</p>
+            <select aria-label="Shared memory" disabled={blocked} value={memoryId} onChange={e => chooseMemory(e.target.value)}>
+              <option value="">Choose a saved memory</option>
+              {library.data?.map(item => <option key={item.id} value={item.id}>
+                {item.versions.at(-1)?.name} · v{item.versions.length} · {item.scope}
+              </option>)}
+            </select>
+            {library.isError && <p role="alert">Could not load saved memories.</p>}
+            {frames.filter(f => selected.includes(f.scene)).map(f =>
+              <label key={f.key}><input type="checkbox" checked={!exceptions.includes(f.key)} disabled={blocked}
+                onChange={e => exclude(e.target.checked ? exceptions.filter(k => k !== f.key) : [...exceptions, f.key])}/>
+                {f.label} {f.pins.map(pin => pin.name + " v" + pin.version).join(", ")}</label>)}
+            <button disabled={blocked || !assign.length || !memory} onClick={() => memory && save(async () => {
+              await api.applyMemory(profile, slug, scene.id, { action: "pin", targets: assign,
+                id: memory.id, scope: memory.scope, version: memory.versions.length, expected: memory.versions.length });
+              toastOk("Memory pinned to " + assign.length + " shots");
+            })}>Pin to {assign.length} shots</button>
+          </details>
+          <button disabled={blocked || changes.isFetching || changes.isError || (!affected.length && !reviewing)}
+            onClick={() => showReview(!reviewing)}>{reviewing ? "Close review" : "Review changed shots · " + affected.length}</button>
+          {reviewing && <section className="board-memory">
+            <p>One new image per checked shot using {modelName(choices.image)}. Current selections stay in place.</p>
+            {affected.map(f => {
+              const row = estimateRows?.rows[included.indexOf(f)];
+              return <article key={f.key}>
+                <label><input type="checkbox" disabled={blocked} checked={!skipped.includes(f.key)}
+                  onChange={e => skip(e.target.checked ? skipped.filter(k => k !== f.key) : [...skipped, f.key])}/>
+                  <img width="68" src={media(profile, slug, f.take!.file)} alt="Previous selection"/>
+                  {f.label} · {f.reason}</label>
+                {row && !quote.isFetching && !quote.error && <>
+                  <strong>Estimate {dollars(row.predicted_usd!)} · maximum {dollars(row.max_usd!)}</strong>
+                  <p>References · {row.references.join(", ") || "None"}</p>
+                  {!!row.omitted_references.length && <p>Excluded by model · {row.omitted_references.join(", ")}</p>}
+                  <details><summary>Prompt</summary>{row.prompt}</details>
+                </>}
+              </article>;
+            })}
+            {quote.isFetching && <p role="status">Checking prices…</p>}
+            {quote.error && <p role="alert">{String(quote.error)}</p>}
+            {!!position ? <button disabled={position >= included.length} onClick={e => {
+              cancelRemaining.current = true;
+              stop.current = true; e.currentTarget.disabled = true;
+            }}>Stop after shot {position} of {included.length}</button> :
+              !!included.length && estimateRows && !quote.isFetching && !quote.error && <>
+                <p>{estimateRows.enhancement && "Includes prompt enhancement. "}{estimateRows.budget_usd > 0 && "Project remaining " + dollars(estimateRows.budget_usd - estimateRows.spent_usd)}</p>
+                <button className="action" disabled={blocked || changes.isFetching || changes.isError}
+                  onClick={() => save(regenerateShots)}>Generate {included.length} · up to {dollars(estimateRows.cost_usd)}</button>
+              </>}
+          </section>}
           <div className="board-scenes">
             {p.scenes.map((s, i) => {
               const character = characters.find((c) => c.id === s.character_id);
@@ -286,9 +399,9 @@ export default function Storyboard({
                     const issue = take && changes.data?.changes[take.file];
                     const old = takes.filter((t) => t !== take && changes.data?.changes[t.file]).length;
                     return (
+                      <div key={shot.id}>
                       <button
                         className="board-frame"
-                        key={shot.id}
                         disabled={blocked}
                         onClick={() =>
                           save(async () => {
@@ -329,6 +442,23 @@ export default function Storyboard({
                           )}
                         </span>
                       </button>
+                      {take && index != null && <button disabled={blocked} onClick={() => save(async () => {
+                        const res = await fetch(media(profile, slug, take.file));
+                        if (!res.ok) throw new Error("Could not load this frame.");
+                        const body = new FormData();
+                        body.set("scope", "project");
+                        body.set("name", ("Scene " + (i+1) + " · " + shot.name).slice(0,80));
+                        body.set("kind", "Anchor");
+                        body.set("files", await res.blob(), take.file.split("/").at(-1)!);
+                        const saved = await api.saveMemory(profile, slug, body);
+                        await library.refetch();
+                        chooseMemory(saved.id);
+                        select(p.scenes.slice(i+1).map(scene => scene.id));
+                        exclude([]);
+                        const panel = dialog.current?.querySelector<HTMLDetailsElement>("details.board-memory");
+                        if (panel) { panel.open = true; panel.scrollIntoView({block:"center"}); }
+                      })}>Save as anchor</button>}
+                      </div>
                     );
                   })}
                 </article>

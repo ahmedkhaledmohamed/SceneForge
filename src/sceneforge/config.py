@@ -594,7 +594,10 @@ def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=Fa
             raise ValueError("Check the model price.")
         prices.append(round(price, 8))
         if not model.get("fallback"):
-            return {"models": candidates, "unit_usd": max(prices)}
+            quote = {"models": candidates, "unit_usd": max(prices)}
+            if model.get("route_revision"):
+                quote["route_revision"] = model["route_revision"]
+            return quote
         key = model["fallback"]
     raise ValueError("Circular fallback configuration.")
 

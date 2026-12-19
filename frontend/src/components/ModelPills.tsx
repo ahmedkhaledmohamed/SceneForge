@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { media } from "../api";
+import { useQuery } from "@tanstack/react-query";
+import { api, media } from "../api";
 import type { ModelInfo, Project } from "../types";
 import { useModels } from "../hooks";
 
@@ -91,33 +92,66 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   const [available, onlyAvailable] = useState(false);
   const [compare, setCompare] = useState<string[]>([]);
   const [opened, setOpened] = useState(false);
+  const [task, setTask] = useState("");
+  const [favoritesOnly, limitFavorites] = useState(false);
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const storageKey = "sf:favorite-models:" + project.profile;
+  const directory = useQuery({
+    queryKey: ["model-directory", project.profile], queryFn: () => api.directory(project.profile),
+    enabled: opened, staleTime: 60000, refetchInterval: opened ? 300000 : false, retry: false,
+  });
+  function toggleFavorite(key: string) {
+    const next = favorites.includes(key) ? favorites.filter(id => id !== key) : [...favorites, key];
+    setFavorites(next);
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Private browser session */ }
+  }
   const [sort, setSort] = useState("fit");
   const examples = opened ? [
     ...project.scenes.flatMap(scene => [...scene.images, ...scene.clips.filter(c => c.status === "completed")]),
     ...project.clips.filter(c => c.status === "completed"),
   ].sort((a,b) => b.created_at.localeCompare(a.created_at)) : [];
-  function row([key, model]: [string, ModelInfo]) {
+  function row([key, model]: [string, ModelInfo & {
+    supports_last_frame?: boolean; reference_only?: boolean; supports_text_video?: boolean;
+  }]) {
     const vendor = model.id?.split("/")[0] ?? "";
     const maker = model.backend === "fake" ? "Demo" : model.backend === "runpod" ? "RunPod" :
       makers[vendor] ?? vendor.replace(/^./, c => c.toUpperCase());
     const seconds = model.kind === "video" && duration && model.estimates[duration] != null
       ? duration : model.default_seconds ?? 5;
     const cost = model.estimates[seconds];
-    const preview = model.preview_reason || (model.price_unavailable || cost == null ? "No current price" : "");
+    const backend = model.backend ?? "";
+    const info = directory.data;
+    const catalog = info?.catalog[model.kind];
+    const listing = catalog?.[model.id ?? ""];
+    const configured = info?.configured[backend];
+    const preview = model.preview_reason ||
+      (model.price_unavailable || cost == null || (backend === "openrouter" && !model.priced_at) ? "No current price" :
+       info && !info.allowed ? "This profile hasn’t granted generation access" :
+       configured === false ? "Provider is not configured for this profile" :
+       backend === "openrouter" && catalog && !listing ? "No longer in the provider catalog" :
+       !info && backend !== "fake" ? directory.isError ? "Unable to check configuration" : "Checking configuration…" : "");
+    const route = [backend, model.id, backend === "openrouter" && listing?.revision !== model.id && listing?.revision].filter(Boolean).join(" · ");
+    const rate = model.priced_at ? "Price checked " + new Date(model.priced_at * 1000).toLocaleString() : "";
+    const roles = model.reference_only ? "Reference image" : model.supports_last_frame ? "Start + end frames" :
+      model.supports_i2v === true ? "Start frame" : "Text only";
     const price = model.backend === "fake" ? "Free" : cost == null || model.price_unavailable ||
       (model.backend === "openrouter" && !model.priced_at) ? "No price" :
       "~" + usd.format(plannedPrice(model, seconds, refs)) + (model.kind === "video" ? " / " + seconds + "s" : "");
     const reason = preview || (cost > 0 && remaining == null ? "Waiting for a verified budget" :
       cost > (remaining ?? Infinity) ? "Exceeds available budget" : "");
-    const sample = examples.find(t => t.model === key && t.file);
+    const samples = examples.filter(t => t.model === key && t.file);
+    const sample = samples[0];
+    const liked = samples.some(t => t.meta.favorite === true || ("kept" in t && t.kept));
     const time = sample?.meta.elapsed_seconds;
     const resolution = model.kind === "video" ? model.resolutions?.[0] : model.image_options?.resolution;
     const capacity = model.kind === "image" ? model.max_refs ?? 0 : 0;
     const fits = model.kind === "image" ? capacity >= refs : !duration || model.estimates[duration] != null;
     const detail = model.kind === "image" ? (fits ? capacity + " refs" : "Only " + capacity + " of " + refs + " refs")
-      : (fits ? "Start frame" : "Changes duration to " + seconds + "s");
+      : (fits ? roles : "Changes duration to " + seconds + "s");
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
-    return { key, model, maker, price, preview, name: displayName(key), reason, fits, cost, specs,
+    return { key, model, maker, price, preview, route, rate, liked,
+      evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : "No project result yet",
+      name: displayName(key), reason, fits, cost, specs,
       estimate: plannedPrice(model, seconds, refs), seconds,
       time: typeof time === "number" ? time : undefined,
       src: sample ? media(project.profile, project.slug, sample.file) : undefined };
@@ -127,17 +161,30 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     .map(row);
   const selected = rows.find(r => r.key === value && r.model.kind === kind);
   const terms = query.toLowerCase().trim().split(/\s+/);
+  const other = (["image","video"] as const).flatMap(type => Object.entries(directory.data?.catalog[type] ?? {})
+    .filter(([id]) => !rows.some(r => r.model.backend === "openrouter" && r.model.id === id))
+    .map(([id, entry]) => ({ id, type, label: entry.name, detail: [entry.inputs.join(", "), ...entry.roles].filter(Boolean).join(" · "),
+      reason: "Listed by OpenRouter · Studio has not verified the adapter and price." })))
+    .concat((directory.data?.retired ?? []).map(item => ({ id: item.id, type: item.kind, label: displayName(item.key),
+      detail: item.backend, reason: "Retired route · Choose another model." })))
+    .filter(item => terms.every(term => [item.id, item.label, item.type, item.detail].join(" ").toLowerCase().includes(term)));
+  const matchesTask = (r: typeof rows[number]) => !task ||
+    (task === "references" && r.model.kind === "image" && (r.model.max_refs ?? 0) >= Math.max(1, refs)) ||
+    (task === "animate" && r.model.supports_i2v === true) ||
+    (task === "frames" && r.model.supports_last_frame) ||
+    (task === "text" && r.model.kind === "video" && (r.model.supports_text_video || r.model.backend === "fake"));
   const results = rows.filter(r => (filter === "all" || filter === r.model.kind) &&
+    matchesTask(r) && (!favoritesOnly || favorites.includes(r.key)) &&
     (!compatible || (r.model.kind === "image" && r.fits)) &&
-    (!available || !r.reason) && terms.every(term =>
+    (!available || (!r.reason && r.fits)) && terms.every(term =>
       [r.maker, r.name, r.key, r.model.backend, r.model.id].join(" ").toLowerCase().includes(term)))
     .sort((a,b) => Number(!!a.reason) - Number(!!b.reason) ||
       (sort === "cost" ? a.estimate - b.estimate :
        sort === "speed" ? (a.time ?? Infinity) - (b.time ?? Infinity) :
        Number(b.model.kind === kind) - Number(a.model.kind === kind) || Number(b.fits) - Number(a.fits) ||
        Number(!!b.src) - Number(!!a.src)) || a.name.localeCompare(b.name));
-  const bestValue = rows.filter(r => r.fits && !r.reason && r.cost > 0 && r.model.kind === kind)
-    .sort((a,b) => a.estimate - b.estimate)[0];
+  const bestValue = results.filter(r => r.fits && !r.reason && r.cost > 0 && r.model.kind === kind)
+    .sort((a,b) => Number(b.liked) - Number(a.liked) || a.estimate - b.estimate || (a.time ?? Infinity) - (b.time ?? Infinity))[0];
   const pair = rows.filter(r => compare.includes(r.key));
   function choose(r: typeof rows[number]) {
     onChange(r.key, r.model.kind);
@@ -151,6 +198,11 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   return <>
     <button type="button" className="model-trigger" id="shot-model" aria-haspopup="dialog"
       onClick={() => {
+        try {
+          const saved = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+          setFavorites(Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []);
+        } catch { setFavorites([]); }
+        limitFavorites(false); setTask("");
         setOpened(true); setCompare([]); search(""); setFilter("all"); onlyAvailable(false); setCompatible(false); dialog.current?.showModal(); input.current?.focus();
       }}>
       <span><small>Browse models</small>{selected?.name ?? (models.isLoading ? "Checking prices…" : "Choose model")}</span>
@@ -163,13 +215,28 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         onChange={e => { if (pair.length === 2) setCompare([]); search(e.target.value); }} />
       <div className="catalog-filters">
         {(["all","image","video"] as const).map(k => <button type="button" key={k} aria-pressed={filter === k}
-          onClick={() => { if (pair.length === 2) setCompare([]); setFilter(k); if (k === "video") setCompatible(false); }}>{k === "all" ? "All" : k === "image" ? "Images" : "Video"}</button>)}
-        <button type="button" aria-pressed={available} onClick={() => { if (pair.length === 2) setCompare([]); onlyAvailable(!available); }}>Available only</button>
+          onClick={() => { if (pair.length === 2) setCompare([]); setFilter(k); setTask(""); if (k === "video") setCompatible(false); }}>{k === "all" ? "All" : k === "image" ? "Images" : "Video"}</button>)}
+        <button type="button" aria-pressed={available} onClick={() => { if (pair.length === 2) setCompare([]); onlyAvailable(!available); if (task === "other") setTask(""); }}>Available only</button>
+        <button type="button" aria-pressed={favoritesOnly} onClick={() => {
+          setCompare([]); limitFavorites(!favoritesOnly); if (task === "other") setTask("");
+        }}>Favorites</button>
         {refs > 0 && <button type="button" aria-pressed={compatible} onClick={() => {
-          setCompare([]); setFilter("image"); setCompatible(!compatible);
+          setCompare([]); setFilter("image"); setTask(""); setCompatible(!compatible);
         }}>Fits all {refs} refs</button>}
       </div>
-      <div className="catalog-order">
+      <div className="catalog-tasks">
+        <select aria-label="Generation task" value={task} onChange={e => {
+          setTask(e.target.value); setFilter("all"); setCompare([]); setCompatible(false);
+          if (e.target.value === "other") { limitFavorites(false); onlyAvailable(false); }
+        }}>
+          <option value="">All tasks</option><option value="references">Image with references</option>
+          <option value="animate">Animate a frame</option><option value="frames">Start and end frames</option>
+          <option value="text">Text to video</option><option value="other">Unverified and retired routes</option>
+        </select>
+        <button type="button" disabled={directory.isFetching || models.isFetching}
+          onClick={() => { directory.refetch(); models.refetch(); }}>Refresh</button>
+      </div>
+      {task !== "other" && <div className="catalog-order">
         <select aria-label="Model order" value={sort} onChange={e => { if (pair.length === 2) setCompare([]); setSort(e.target.value); }}>
           <option value="fit">Fit for this shot</option>
           <option value="cost">Lowest estimate</option>
@@ -177,11 +244,20 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         </select>
         <small>{pair.length === 2 ? "Comparison" : pair.length ? "Pick another" : "Compare two"}</small>
         {!!pair.length && <button onClick={() => setCompare([])}>Clear</button>}
-      </div>
-      {pair.length === 2 ? <div className="compare-models">
+      </div>}
+      {task === "other" ? <div className="catalog-rows">
+        {directory.isFetching && <p>Checking provider listings…</p>}
+        {(directory.error || (directory.data && Object.values(directory.data.catalog).some(c => !c))) &&
+          <p role="alert">Some provider listings are unavailable. Refresh to retry.</p>}
+        {!directory.isFetching && !other.length && <p>No matching listings.</p>}
+        {other.map(item => <article className="catalog-listing" key={item.type+item.id+item.detail}>
+          <strong>{item.label}</strong><small>{item.type} · {item.id} · {item.detail}</small><small>{item.reason}</small>
+        </article>)}
+      </div> : pair.length === 2 ? <div className="compare-models">
         {pair.map(r => <article key={r.key}>
           <div className="model-sample">{example(r,true)}</div>
           <strong>{r.name}</strong><small>{r.specs}</small>
+          <small>{r.route}</small><small>{r.evidence}</small><small>{r.rate}</small>
           <b>{r.price}</b>
           {r.model.planned_price != null && <small>{usd.format(r.cost)} reserved · token billing</small>}
           <small>{r.time == null ? "No timing yet" : r.time + "s for last take"}</small>
@@ -194,13 +270,18 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           <button type="button" aria-pressed={r.key === value && kind === r.model.kind} onClick={() => choose(r)}>
             <span className="model-sample">{example(r)}</span>
             <span><strong>{r.name}</strong><small>{r.specs}</small>
-              {r === bestValue && <small className="model-fit">Lowest estimate for this {kind === "video" ? "duration" : "reference count"}</small>}
+              {r === bestValue && <small className="model-fit">{r.liked ? "Lowest estimate among models with a favorite or kept take" : "Lowest estimate for this " + (kind === "video" ? "duration" : "reference count")}</small>}
+              <small>{r.evidence}{r.rate && " · " + r.rate}</small>
               {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
               {r.time != null && <small>Last take · {r.time}s</small>}</span>
             <span>{r.price}{r.model.planned_price != null && <small>Hold {usd.format(r.cost)}</small>}</span>
           </button>
+          <div className="catalog-actions">
+          <button type="button" className="catalog-star" aria-label={"Favorite " + r.name} aria-pressed={favorites.includes(r.key)}
+            onClick={() => toggleFavorite(r.key)}>{favorites.includes(r.key) ? "★" : "☆"}</button>
           <input type="checkbox" aria-label={"Compare " + r.name} checked={compare.includes(r.key)}
             onChange={e => setCompare(e.target.checked ? [...compare,r.key] : compare.filter(k => k !== r.key))} />
+          </div>
         </div>)}
       </div>}
       <small>USD per take · Examples and timings come from this project.</small>

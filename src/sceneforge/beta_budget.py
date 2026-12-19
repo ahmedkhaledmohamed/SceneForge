@@ -2,7 +2,7 @@
 
 import math
 import os
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 
@@ -87,7 +87,7 @@ def balance():
         return {"limit": cap, "remaining": 0, "unavailable": True}
 
 
-def reserve(model, seconds=None):
+def reserve(model, seconds=None, *, attempt=None):
     from .pricing import media_rate
 
     cap = limit()
@@ -102,16 +102,18 @@ def reserve(model, seconds=None):
             raise ValueError("Select a supported video duration.")
         from .config import video_charge
         amount = video_charge(rate, seconds, end_frame=model.get("end_frame") is True)
-    return reserve_amount(amount)
+    return reserve_amount(amount, attempt=attempt)
 
 
-def reserve_amount(amount):
+def reserve_amount(amount, *, attempt=None):
     cap = limit()
     if not cap:
         raise MissingCredential("Paid requests are disabled for this beta.")
     if not math.isfinite(amount) or amount <= 0:
         raise ValueError("No safe media estimate.")
-    reservation = uuid4()
+    # The durable project attempt and its shared hold have one identifier.
+    # The ledger primary key rejects a second submission for this output.
+    reservation = UUID(attempt) if attempt else uuid4()
     try:
         key = os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"]
         _ledger(cap, reservation=reservation, amount=amount, available=_provider_remaining(key, cap))
@@ -125,3 +127,26 @@ def reserve_amount(amount):
             raise RuntimeError("The beta charge needs verification.") from None
 
     return key, settle
+
+
+def recovery_key(profile, submission):
+    """Authorize a read only for an ID captured in this profile at submission time."""
+    import psycopg
+
+    if not limit():
+        raise MissingCredential("Beta recovery is unavailable.")
+    with psycopg.connect(os.environ["DATABASE_URL_UNPOOLED"], connect_timeout=5) as db:
+        matched = db.execute(
+            "SELECT 1 FROM sf_accepted_media WHERE attempt=%s AND profile=%s AND project=%s AND provider_job=%s",
+            (submission.get("attempt"), profile.root.name, submission.get("project"), submission["job_id"]),
+        ).fetchone()
+    if not matched:
+        raise MissingCredential("This job has no verified beta receipt.")
+    return os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"]
+
+
+def reconcile(submission, amount):
+    """Apply only provider-reported charges, once, to an existing shared hold."""
+    if not math.isfinite(amount) or amount < 0:
+        raise ValueError("Invalid provider charge.")
+    _ledger(limit(), reservation=UUID(submission["attempt"]), amount=amount, settle=True)
