@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -54,9 +55,19 @@ class Workspace:
             self.cache = None
 
     def restore(self, db):
-        self.close()
-        self.app = None
-        self.cache = tempfile.TemporaryDirectory()
+        # Keep the last committed snapshot alive only while rebuilding the index.
+        with ExitStack() as previous:
+            old_home, old_files = None, {}
+            if self.cache:
+                previous.callback(self.cache.cleanup)
+                self.app.state.auth_db.close()
+                old_home, old_files = self.home, self.files
+            self.app = None
+            self.cache = tempfile.TemporaryDirectory()
+            self._restore_files(db, old_home, old_files)
+        self.app = create_app(self.home, foreground_jobs=True)
+
+    def _restore_files(self, db, old_home, old_files):
         self.home = Path(self.cache.name).resolve()
         self.files = {}
         for name, stamp, data, blob in db.execute("SELECT path, stamp, data, blob FROM sf_files"):
@@ -65,16 +76,22 @@ class Workspace:
                 raise ValueError("Unsafe workspace path.")
             path.parent.mkdir(parents=True, exist_ok=True)
             if blob:
-                with stream_blob(blob, access="private") as chunks, path.open("xb") as out:
-                    for chunk in chunks:
-                        out.write(chunk)
+                # Blob IDs are unique per upload. Never trust a path or timestamp alone.
+                old = old_files.get(name)
+                source = old_home / name if old else None
+                if (old and old[1] == blob and source.is_file() and not source.is_symlink()
+                        and self.signature(source) == old[0]):
+                    shutil.copyfile(source, path)
+                else:
+                    with stream_blob(blob, access="private") as chunks, path.open("xb") as out:
+                        for chunk in chunks:
+                            out.write(chunk)
             elif data is None:
                 path.mkdir(exist_ok=True)
             else:
                 path.write_bytes(data)
             os.utime(path, ns=(stamp, stamp))
             self.files[name] = (self.signature(path), blob)
-        self.app = create_app(self.home, foreground_jobs=True)
 
     @staticmethod
     def signature(path):

@@ -177,7 +177,8 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
                 response.headers.get("content-type", "").startswith("text/html")
             )
             response.headers["Referrer-Policy"] = "strict-origin" if beta_google and studio_html else "no-referrer"
-            response.headers["Cache-Control"] = "no-store"
+            if response.headers.get("Cache-Control") != "private, no-cache, must-revalidate":
+                response.headers["Cache-Control"] = "no-store"
             return response
 
     router = make_router(home.resolve(), invite_only=invite_only, foreground_jobs=foreground_jobs)
