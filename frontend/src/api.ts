@@ -184,7 +184,7 @@ export const api = {
   // quick generate
   quickEstimate: (prof: string, form: FormData) =>
     request<{
-      aspect: string; images?: number; frame_role?: string;
+      aspect: string; images?: number; frame_role?: string; priced_at?: number;
       confirmation: string; cost_usd: number; planned_usd?: number; models?: string[];
       spent_usd: number; budget_usd: number; profile_remaining?: number;
       beta?: { remaining: number; unavailable?: boolean };
