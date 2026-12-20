@@ -49,7 +49,7 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
     <div className="section-line"><strong>Creative assistant</strong>
       <button disabled={busy} aria-label="Close assistant" onClick={close}><Icon name="close" /></button>
     </div>
-    {plan ? <p>Plan three shots from this scene and the project brief. Review the prompts before adding them.</p> : <>
+    {plan ? <p>Plan three views from this shot and the project brief. Review each prompt before adding it.</p> : <>
     <p>Get text suggestions for this {mode === "video" ? "motion" : "image"} prompt. You decide what to keep.</p>
     <div className="catalog-filters">
       {Object.entries({prompt:"Refine prompt", ideas:"Explore ideas", shots:"Plan shots"}).map(([key, label]) =>

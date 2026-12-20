@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { Picker } from "./Controls";
 import { api } from "../api";
 
 export default function SaveResult({ prof, file }: { prof: string; file: string }) {
@@ -46,22 +47,19 @@ export default function SaveResult({ prof, file }: { prof: string; file: string 
         This keeps the current selection and leaves other prompts unchanged.</p>
       {projects.isLoading ? <p>Loading projects…</p> : projects.isError ? <button onClick={() => projects.refetch()}>Reload projects</button> :
         !projects.data?.some(p => p.slug !== "_quick") ? <Link to={`/${prof}`}>Create a project first</Link> :
-        <label>Project<select aria-label="Project" value={slug} disabled={busy}
-          onChange={e => { choose(e.target.value); select(""); setShot(""); setError(""); }}>
-          <option value="">Choose a project</option>
-          {projects.data.filter(p => p.slug !== "_quick").map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}
-        </select></label>}
-      {slug && (project.isError ? <button onClick={() => project.refetch()}>Reload scenes</button> : project.data &&
-        <label>Scene<select aria-label="Scene" value={scene} disabled={busy} onChange={e => { select(e.target.value); setShot(""); }}>
-          <option value="">New scene · Quick Generate</option>
-          {scenes.map((s, i) => <option key={s.id} value={s.id}>{i+1} · {s.description}</option>)}
-        </select></label>)}
-      {!!shots.length && <label>Shot<select aria-label="Shot" value={shot} disabled={busy} onChange={e => setShot(e.target.value)}>
-        <option value="">Scene only</option>
-        {shots.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-      </select></label>}
+        <div className="save-field">Project<Picker label="Project" value={slug} disabled={busy}
+          onChange={value => { choose(value); select(""); setShot(""); setError(""); }}
+          options={[{value:"", label:"Choose a project"}, ...projects.data.filter(p => p.slug !== "_quick")
+            .map(p => ({value:p.slug, label:p.name}))]} /></div>}
+      {slug && (project.isError ? <button onClick={() => project.refetch()}>Reload shots</button> : project.data &&
+        <div className="save-field">Shot<Picker label="Shot" value={scene} disabled={busy}
+          onChange={value => { select(value); setShot(""); }}
+          options={[{value:"", label:"New shot · Quick Generate"}, ...scenes.map((s, i) =>
+            ({value:s.id, label:"Shot " + (i + 1), detail:s.description.slice(0, 120)}))]} /></div>)}
+      {!!shots.length && <div className="save-field">Angle<Picker label="Angle" value={shot} disabled={busy} onChange={setShot}
+        options={[{value:"", label:"Original angle"}, ...shots.map(s => ({value:s.id, label:s.name}))]} /></div>}
       {error && <p role="alert">{error}</p>}
-      <div className="row" style={{marginTop:16}}>
+      <div className="dialog-actions">
         <button className="ghost" disabled={busy} onClick={() => modal.current?.close()}>Cancel</button>
         <button disabled={busy || !slug || !project.data || project.isError} onClick={save}>{busy ? "Saving…" : "Save take"}</button>
       </div>

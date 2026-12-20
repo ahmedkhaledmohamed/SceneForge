@@ -42,7 +42,7 @@ export default function HarbourDemo() {
         <a className="btn" href="/app">Open Studio →</a>
       </header>
       <h1>Harbour at dusk</h1>
-      <p>Two scenes · 8 seconds · 16:9</p>
+      <p>Two shots · 8 seconds · 16:9</p>
       <div className="sample-layout">
         <section aria-label="Sequence preview">
           <div className="sample-frame">
@@ -71,12 +71,12 @@ export default function HarbourDemo() {
               <span>0:0{item.start}</span>
               <strong>{item.name}</strong>
               <span>{item.duration}s</span>
-              <small>Scene {index + 1} · {item.move}</small>
+              <small>Shot {index + 1} · {item.move}</small>
             </button>
           ))}
           <h2>Shared direction</h2>
           <p><b>Profile</b> Coastal stories in simple geometric shapes.</p>
-          <p><b>Project</b> Keep the same amber sky and indigo water across both scenes.</p>
+          <p><b>Project</b> Keep the same amber sky and indigo water across both shots.</p>
           <p><b>Shot</b> {shot.direction}</p>
         </section>
       </div>

@@ -6,6 +6,7 @@ import { api, media } from "../api";
 import { useAuth } from "../AuthProvider";
 import { toastError, toastOk } from "../components/toast";
 import { SkeletonGrid } from "../components/Skeleton";
+import type { PublishedWork } from "../types";
 import { timeAgo } from "../util";
 
 export function setLastProfile(slug: string) {
@@ -73,16 +74,23 @@ export default function ProfileList() {
   const client = useQueryClient();
 
   const [starter, setStarter] = useState({ name: "", audience: "", tone: "", anchor: "", direction: "" });
+  const [sources, setSources] = useState<PublishedWork>();
+  const [reading, setReading] = useState(false);
   async function readStarter(file: File) {
+    setReading(true);
     try {
-      if (file.size > 32768) throw new Error();
+      if (file.size > 3 * 1024 ** 2) throw new Error();
       const data = JSON.parse(await file.text());
       const fields = { name: 100, audience: 240, tone: 240, anchor: 1000, direction: 4000 };
       if (data?.format !== "sceneforge-profile-v1" || Object.entries(fields).some(([key, max]) =>
         typeof data[key] !== "string" || data[key].length > max)) throw new Error();
+      if (data.sources !== undefined && (!Array.isArray(data.sources?.channels) || !Array.isArray(data.sources.entries))) throw new Error();
+      setSources(data.sources);
       setStarter({ name: data.name, audience: data.audience, tone: data.tone, anchor: data.anchor, direction: data.direction });
     } catch {
-      toastError("Choose a valid SceneForge starter profile.");
+      toastError("Choose a valid starter profile up to 3 MB. Your draft is unchanged.");
+    } finally {
+      setReading(false);
     }
   }
   const create = useMutation({
@@ -141,7 +149,7 @@ export default function ProfileList() {
             });
           }}>
             <h2>New personal project</h2>
-            <p className="muted">Only you can open this project. Start with a first scene or import an image in Studio.</p>
+            <p className="muted">Only you can open this project. Start with a first shot or import an image in Studio.</p>
             <label htmlFor="project-name">Project name</label>
             <input id="project-name" name="name" required autoFocus maxLength={100} style={{ width: "100%" }} />
             {!!personal.data?.length && <>
@@ -154,18 +162,18 @@ export default function ProfileList() {
             </>}
             {personal.error && <p role="alert">Could not load personal templates.</p>}
             {selected ? <div style={{ overflowWrap: "anywhere" }}>
-              <p>{selected.scenes} scenes · {selected.shots} shots{selected.aspect && " · " + selected.aspect}</p>
+              <p>{selected.scenes} shots · {selected.shots} angles{selected.aspect && " · " + selected.aspect}</p>
               {selected.concept && <p>{selected.concept}</p>}
               <p className="muted">Reuses style and direction. Shots start unlocked, with no media or generation history.</p>
             </div> : <>
               <label htmlFor="project-brief">Brief (optional)</label>
               <textarea id="project-brief" name="concept" rows={3} maxLength={4000}
-                placeholder="Describe the story, audience or first scene." style={{ width: "100%" }} />
+                placeholder="Describe the story, audience or first shot." style={{ width: "100%" }} />
               <label style={{display:"flex",alignItems:"center",gap:8}}>
-                <input type="checkbox" name="first_scene" defaultChecked /> Use the brief as the first scene
+                <input type="checkbox" name="first_scene" defaultChecked /> Use this brief for the first shot
               </label>
               <details className="project-memory">
-                <summary>Shared direction for all scenes</summary>
+                <summary>Shared direction for all shots</summary>
                 <CreativeDetails scope="project" />
                 <label htmlFor="shared-direction">Shared direction (optional)</label>
                 <textarea id="shared-direction" name="shared_direction" rows={2} maxLength={4000}
@@ -188,7 +196,7 @@ export default function ProfileList() {
 
       {dash && !dash.projects && !starting && <div className="first-project">
         <h2>Create your first clip</h2>
-        <p>Choose New project and describe a scene. Generate a few frames, pick one and select Animate.</p>
+        <p>Choose New project and describe a shot. Generate a few frames, pick one and select Animate.</p>
         <small>Demo models are free. Review the estimated cost before submitting a paid request.</small>
       </div>}
       {dash && <div className="library-stats">{dash.projects} projects · {dash.profiles} profiles · ${dash.total_spend_usd.toFixed(4)} used or reserved</div>}
@@ -252,17 +260,22 @@ export default function ProfileList() {
           onSubmit={(e) => {
             e.preventDefault();
             const {name, anchor, direction, audience, tone} = starter;
-            if (name.trim()) create.mutate({name: name.trim(), anchor, direction: {text: direction, details: {audience, tone}}});
+            if (name.trim() && !reading) create.mutate({name: name.trim(), anchor, sources, direction: {text: direction, details: {audience, tone}}});
           }}
         >
           <label>Load a starter profile (optional)
-            <input type="file" accept=".json" disabled={create.isPending} onChange={e => {
+            <input type="file" accept=".json" disabled={reading || create.isPending} onChange={e => {
               const file = e.target.files?.[0];
               if (file) void readStarter(file);
               e.target.value = "";
             }} />
           </label>
           <p className="muted">Review the details before creating a new profile. Existing profiles stay unchanged.</p>
+          {sources && <div className="starter-sources">
+            <strong>{sources.entries.length} entries · {sources.channels.length} channels</strong>
+            <p>Members of this profile can browse the archive. It stays separate from generation prompts.</p>
+            <button type="button" className="ghost" onClick={() => setSources(undefined)}>Leave out published work</button>
+          </div>}
           <label>Profile name<input name="name" required maxLength={100} placeholder="e.g. Documentary series"
             value={starter.name} onChange={e => setStarter({...starter, name:e.target.value})} /></label>
           <CreativeDetails scope="profile" value={{audience: starter.audience, tone: starter.tone}} onChange={details => setStarter(current => ({...current, ...details}))} />
@@ -271,8 +284,8 @@ export default function ProfileList() {
           <label>Shared direction<textarea rows={6} maxLength={4000} value={starter.direction}
             onChange={e => setStarter({...starter, direction:e.target.value})} /></label>
           <div className="row" style={{ marginTop: 12 }}>
-            <button type="submit" disabled={create.isPending}>Create</button>
-            <button type="button" className="ghost" onClick={() => { setStarter({name: "", audience: "", tone: "", anchor: "", direction: ""}); create.reset(); setCreating(false); }}>Cancel</button>
+            <button type="submit" disabled={create.isPending || reading}>{reading ? "Loading…" : "Create profile"}</button>
+            <button type="button" disabled={reading || create.isPending} className="ghost" onClick={() => { setSources(undefined); setStarter({name: "", audience: "", tone: "", anchor: "", direction: ""}); create.reset(); setCreating(false); }}>Cancel</button>
             {create.isError && <span className="muted">{String(create.error)}</span>}
           </div>
         </form>

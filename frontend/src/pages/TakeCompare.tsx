@@ -15,7 +15,7 @@ export default function TakeCompare() {
   const { data: proj, isLoading, error } = useProject(prof, slug);
   const scene = proj?.scenes.find(s => s.id === sid);
   if (isLoading) return <p className="muted">Loading…</p>;
-  if (!proj || !scene) return <p role="alert">{error?.message ?? "Scene unavailable."}</p>;
+  if (!proj || !scene) return <p role="alert">{error?.message ?? "Shot unavailable."}</p>;
   return <TakeList key={`${prof}/${slug}/${sid}/${scene.active_shot ?? ""}`} {...{ prof, slug, sid, proj, scene }} />;
 }
 
@@ -108,7 +108,7 @@ function TakeList({ prof, slug, sid, proj, scene }: {
           ))}
         </div>
         <p className="muted" aria-live="polite">
-          {source ? `Source: ${source.meta.context?.shot_name ?? "Scene"} · image ${sourceIndex + 1}`
+          {source ? `Source · ${source.meta.context?.shot_name ?? "Original angle"} · image ${sourceIndex + 1}`
             : active ? `Choose an image. No source is selected for ${active.name}.` : "Choose a source image."}
         </p>
         {local && <p className="muted">Render one camera move over the still. Change the motion direction to compare another move.</p>}

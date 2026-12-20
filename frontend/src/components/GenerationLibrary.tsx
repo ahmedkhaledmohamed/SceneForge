@@ -1,3 +1,5 @@
+import { Picker } from "./Controls";
+import Icon from "./Icon";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, media, type LibraryItem } from "../api";
@@ -45,6 +47,8 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     [row.title, row.scene, row.project_name, row.prompt, row.model, reviewName(row.model), row.character, row.style]
       .some(text => text?.toLowerCase().includes(query.trim().toLowerCase())));
   const url = (row: LibraryItem) => media(profile, row.project, row.file);
+  const images = new Map(rows.filter(r => r.kind === "image" && r.available)
+    .map(r => [r.project + "/" + r.file, r]));
   function toggle(row: LibraryItem) {
     select(chosen.has(row.id) ? order.filter(r => r.id !== row.id) : [...order, row]);
   }
@@ -88,14 +92,18 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
   }
   function tile(row: LibraryItem) {
     const video = row.kind === "clip";
+    const poster = video && row.source ? images.get(row.project + "/" + row.source) : undefined;
     const relation = !current ? "" : row.file && row.file === current.source ? "Source" :
       row.source && row.source === current.file ? (video ? "Child clip" : "Variation") : "Related take";
     return <article key={row.id}>
       <button className="asset-preview" onClick={() => { preview(row.id); dialog.current?.scrollTo(0, 0); }}>
-        {!row.available ? <span>{row.status}</span> : video ?
+        {!row.available ? <span>{row.status}</span> : video && !poster ?
           <video preload="metadata" muted playsInline src={url(row) + "#t=0.001"} /> :
-          <img loading="lazy" src={url(row)} alt="" />}
-        <strong>{row.title}</strong>
+          <img loading="lazy" src={url(poster ?? row)} alt="" />}
+        {video && row.available && <b className="clip-badge" title={poster ? "Source image · open to play the clip" : "Play clip"}>
+          <Icon name="video" size={15} />Clip
+        </b>}
+        <strong>{video ? row.title.replace(/^clip-(\d+)$/, "Clip $1") : row.title}</strong>
         <small>{row.favorite && "★ "}{relation || row.kind} · {row.project_name}</small>
       </button>
       {video && <button disabled={!row.available || busy} aria-pressed={chosen.has(row.id)} onClick={() => toggle(row)}>
@@ -168,10 +176,11 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
         <div className="asset-filters">{filters.map(key => {
           const values = new Map(rows.map(row => [key === "project" ? row.project || "@profile" : row[key],
             key === "project" ? row.project ? row.project_name : "Profile references" : row[key]]));
-          return <select key={key} aria-label={key} value={filter[key] ?? ""} onChange={e => change({...filter,[key]:e.target.value})}>
-            <option value="">Any {key}</option>
-            {[...values].filter(([value]) => value).map(([value,label]) => <option key={value} value={value}>{key === "model" ? reviewName(label) : label}</option>)}
-          </select>;
+          const name = key === "scene" ? "shot" : key;
+          return <Picker key={key} label={"Filter by " + name} value={filter[key] ?? ""}
+            onChange={value => change({...filter,[key]:value})}
+            options={[{value:"", label:"Any " + name}, ...[...values].filter(([value]) => value)
+              .map(([value,label]) => ({value, label:key === "model" ? reviewName(label) : label}))]} />;
         })}
         <input type="date" aria-label="Created on" value={day} onChange={e => date(e.target.value)}/>
         <button onClick={() => { change({}); date(""); favorites(false); search(""); }}>Clear filters</button></div>

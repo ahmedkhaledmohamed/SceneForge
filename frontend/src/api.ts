@@ -1,4 +1,4 @@
-import type { VisualMemory, Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
+import type { VisualMemory, Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, PublishedWork, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
 
 type ProjectTemplate = {
   name: string; slug: string; scenes: number; shots: number; builtin: boolean;
@@ -215,8 +215,9 @@ export const api = {
 
   // profiles
   profiles: () => request<ProfileSummary[]>("/profiles"),
-  createProfile: (body: {name: string; anchor: string; direction: {text: string; details: {audience: string; tone: string}}}) => request<{ slug: string; name: string }>("/profiles", json(body)),
+  createProfile: (body: {name: string; anchor: string; sources?: PublishedWork; direction: {text: string; details: {audience: string; tone: string}}}) => request<{ slug: string; name: string }>("/profiles", json(body)),
   profile: (prof: string) => request<ProfileDoc>(`/profiles/${prof}`),
+  sources: (prof: string) => request<PublishedWork>(`/profiles/${prof}/sources`),
   patchProfile: (prof: string, body: unknown) => request<ProfileDoc>(`/profiles/${prof}`, patch(body)),
   deleteProfile: (prof: string) => request(`/profiles/${prof}`, { method: "DELETE" }),
   editors: (prof: string) =>

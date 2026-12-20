@@ -234,6 +234,7 @@ export interface ProjectSummary {
   clips: number;
   kept: number;
   thumbnail?: string | null;
+  covers?: string[];
   spent_usd?: number;
   created_at?: string;
   updated_at?: string;
@@ -249,7 +250,18 @@ export interface ProfileSummary {
   updated_at?: string | null;
 }
 
+export interface PublishedWork {
+  note?: string;
+  channels: { name: string; url: string }[];
+  entries: {
+    channel: string; title: string; url: string; date?: string; summary?: string; cover?: string;
+    items?: { name: string; url: string; image?: string }[];
+  }[];
+}
+
 export interface ProfileDoc {
+  has_sources?: boolean;
+  visual_memory?: { id: string; versions: MemoryVersion[]; archived?: boolean }[];
   owned?: boolean;
   can_generate?: boolean;
   direction?: Direction;

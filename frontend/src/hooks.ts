@@ -50,6 +50,7 @@ export function useProfileScope(prof: string) {
       client.removeQueries({ queryKey: ["projects", old] });
       client.removeQueries({ queryKey: ["profile", old] });
       client.removeQueries({ queryKey: ["stats", old] });
+      client.removeQueries({ queryKey: ["sources", old] });
       client.removeQueries({ queryKey: ["analytics", old] });
       client.removeQueries({ queryKey: ["settings", old] });
       client.removeQueries({ queryKey: ["balance", old] });

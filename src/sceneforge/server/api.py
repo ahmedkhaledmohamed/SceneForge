@@ -31,6 +31,7 @@ from ..backends.base import check_generation
 from .. import config, ops
 from ..context import Direction, Shot, resolve, with_direction
 from ..profile import PROFILE_FILE, Profile, create_profile
+from ..profile_sources import SOURCES_FILE, validate_sources
 from ..project import PROJECT_FILE, BudgetExceeded, Project, Scene, SceneRef, generation_key
 from .jobs import ImageQueue, Job, JobManager, claim_project
 from .uploads import save_upload
@@ -1003,7 +1004,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             anchor = payload.get("anchor", "")
             if not isinstance(anchor, str) or len(anchor) > 1000:
                 raise ValueError("Use up to 1,000 characters for visual style.")
+            sources = validate_sources(payload["sources"]) if "sources" in payload else None
             profile = create_profile(name, home, owner_id=user["id"])
+            if sources:
+                (profile.root / SOURCES_FILE).write_bytes(sources)
             profile.direction = direction
             profile.style.anchor = anchor.strip()
             if invite_only:
@@ -1013,6 +1017,16 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         except (ValueError, TypeError, FileExistsError) as exc:
             raise _err(400, "invalid", str(exc))
         return {"slug": profile.root.name, "name": profile.name}
+
+    @router.get("/profiles/{prof}/sources")
+    def published_work(prof: str):
+        # The router checks profile access on every request. Keep the larger
+        # browsing archive out of profile refreshes, generation and backups.
+        path = profile_root(prof) / SOURCES_FILE
+        if not path.is_file() or path.is_symlink():
+            raise _err(404, "not_found", "No published work for this profile.")
+        return Response(path.read_bytes(), media_type="application/json",
+                        headers={"Cache-Control": "private, no-store"})
 
     @router.get("/profiles/{prof}")
     def get_profile(prof: str, request: Request):
@@ -1026,6 +1040,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         doc.pop("provider_users", None)
         actor = get_user(request)["id"]
         doc["owned"] = actor == profile.owner_id
+        doc["has_sources"] = (profile.root / SOURCES_FILE).is_file()
         doc["can_generate"] = can_generate(profile, actor)
         doc.pop("keys", None)
         doc.pop("provider_revision", None)
@@ -1714,17 +1729,12 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         for pj in sorted(profile.projects_dir.glob(f"*/{PROJECT_FILE}")):
             slug = pj.parent.name
             p = Project.load(pj.parent)
-            # Find thumbnail: first selected image, or first image
-            thumbnail = None
-            for sc in p.scenes:
-                if sc.selected_image is not None and sc.selected_image < len(sc.images):
-                    thumbnail = sc.images[sc.selected_image].file
-                    break
-            if not thumbnail:
-                for sc in p.scenes:
-                    if sc.images:
-                        thumbnail = sc.images[0].file
-                        break
+            # Keep the first selected frame as the cover. The contact sheet
+            # can show up to two more approved frames without loading a project.
+            covers = [sc.images[sc.selected_image].file for sc in p.scenes
+                      if sc.selected_image is not None and 0 <= sc.selected_image < len(sc.images)][:3]
+            if not covers:
+                covers = [sc.images[0].file for sc in p.scenes if sc.images][:1]
 
             spent = p.spent_usd
 
@@ -1736,7 +1746,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 "refs": sum(len(sc.refs) for sc in p.scenes),
                 "clips": sum(1 for c in p.clips if c.status == "completed"),
                 "kept": sum(1 for c in p.clips if c.kept),
-                "thumbnail": thumbnail,
+                "thumbnail": covers[0] if covers else None,
+                "covers": covers,
                 "spent_usd": round(spent, 4),
                 "created_at": p.created_at,
                 "updated_at": p.updated_at,
