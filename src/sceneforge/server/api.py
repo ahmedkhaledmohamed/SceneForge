@@ -353,6 +353,20 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             return {"cost_usd": None, "reserved_usd": charge.usd}
         return {"cost_usd": charge.usd if charge else meta.get("cost_usd")}
 
+    def guide_chapters(guide: Path) -> list[dict]:
+        try:
+            chapters = json.loads((guide / "chapters.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(chapters, list):
+            return []
+        return [
+            {"start": item["start"], "title": item["title"]}
+            for item in chapters if isinstance(item, dict)
+            and type(item.get("start")) in (float, int) and 0 <= item["start"] < 86400
+            and isinstance(item.get("title"), str) and item["title"].strip()
+        ]
+
     def project_doc(project: Project, prof: str, slug: str,
                     profile: Profile | None = None) -> dict:
         from ..prompts import compose_prompt
@@ -360,6 +374,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         doc = project_state(project)
         doc["slug"] = slug
         doc["profile"] = prof
+        # Guide files are optional project media. Only the existing authenticated
+        # media routes serve them, and deleting the project removes them too.
+        guide = project.root / "guide"
+        if (guide / "reel.mp4").is_file() and (guide / "walkthrough.mp4").is_file():
+            doc["guide"] = {"chapters": guide_chapters(guide)}
         shared = project.saved_profile_direction or (profile.direction if profile else None)
         doc["profile_direction"] = asdict(shared) if shared else None
 

@@ -175,6 +175,7 @@ export interface CaptionResult {
 }
 
 export interface Project {
+  guide?: { chapters: { start: number; title: string }[] };
   profile_direction?: Direction;
   saved_profile_direction?: Direction | null;
   direction?: Direction;

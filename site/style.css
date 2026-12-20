@@ -93,6 +93,18 @@ nav a[aria-current] { color:var(--accent); }
 .doc-title { padding:clamp(32px,6vw,90px) 0 clamp(32px,5vw,72px); border-top:1px solid var(--line); }
 .doc-title h1 { font-size:clamp(46px,7vw,100px); max-width:16ch; text-wrap:balance; }
 .doc-title p { margin-top:20px; color:var(--taupe); max-width:58ch; font-size:clamp(17px,1.4vw,22px); text-wrap:pretty; }
+.guide-intro { display:grid; grid-template-columns:1.65fr 1fr; align-items:center; gap:32px; padding-block:clamp(32px,4vw,64px); }
+.guide-intro p { max-width:48ch; }
+.guide-intro video { display:block; width:min(100%,clamp(238px,34svh,392px)); height:auto; justify-self:center; border-radius:16px; background:#080808; }
+.guide-actions { display:flex; flex-wrap:wrap; align-items:center; gap:18px 26px; margin-top:28px; font-size:15px; }
+.guide-actions .primary::before { content:""; border-block:6px solid transparent; border-left:10px solid currentColor; }
+.guide-actions .primary.playing::before { width:5px; height:12px; border-block:0; border-inline:3px solid currentColor; }
+@media(max-width:700px) {
+  .guide-intro { grid-template-columns:1fr; gap:24px; }
+  .guide-intro video { width:min(100%,clamp(220px,29svh,290px)); }
+  .guide-actions { margin-top:18px; gap:14px; font-size:14px; }
+  .guide-actions .primary { min-height:46px; padding-inline:14px; font-size:14px; gap:8px; }
+}
 .guide { display:grid; grid-template-columns:minmax(215px,25%) minmax(0,1fr); gap:7%; padding-bottom:80px; }
 .guide nav { display:grid; gap:0; font-size:15px; position:sticky; top:16px; align-self:start; max-height:calc(100vh - 36px); overflow:auto; }
 .guide nav a { padding:11px 0; border-bottom:1px solid var(--line); }

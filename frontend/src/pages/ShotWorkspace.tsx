@@ -500,6 +500,10 @@ export default function ShotWorkspace(props: Props) {
           </Link>
         </nav>
         <div className="head-tools">
+          {p.guide && <Link to={path + "/watch"} title="Watch the project guide" aria-label="Watch the project guide">
+            <Icon name="play" />
+            <span>Guide</span>
+          </Link>}
           <Link to={path + "/history"} title="Generation history">
             <Icon name="clock" />
             <span>History</span>

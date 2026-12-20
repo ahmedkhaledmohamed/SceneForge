@@ -76,9 +76,9 @@ export default function Login() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
   const { state } = useLocation();
-  // Only resume a Studio project or Quick Generate, without query strings or invite fragments.
+  // Only resume a project, its guide or Quick Generate, without queries or invite fragments.
   const from = state?.from;
-  const destination = typeof from === "string" && /^\/[a-z0-9-]+\/(?:p\/[a-z0-9-]+|generate)$/.test(from)
+  const destination = typeof from === "string" && /^\/[a-z0-9-]+\/(?:p\/[a-z0-9-]+(?:\/watch)?|generate)$/.test(from)
     ? from : "/app";
   const [invite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite"));
   const [tab, setMode] = useState<"login" | "signup">(invite ? "signup" : "login");

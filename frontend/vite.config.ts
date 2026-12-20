@@ -17,6 +17,7 @@ export default defineConfig({
           "images/mark.svg", "images/favicon.png", "images/icon.png", "images/og-image.png",
           "images/harbour.svg", "images/screenshot.png", "images/tide.mp4", "images/tide.webp",
           "images/tide-24.webp", "images/tide-105.webp", "images/tide-210.webp",
+          "images/reveal.mp4", "images/reveal.webp",
         ]) {
           const source = readFileSync(new URL(`../site/${file}`, import.meta.url));
           this.emitFile({ type: "asset", fileName: `landing/${file}`, source });
