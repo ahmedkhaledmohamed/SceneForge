@@ -263,12 +263,20 @@ def refresh_media(models):
 
 
 def media_rate(key):
-    rate = _media_rate(key)
     if os.getenv("SCENEFORGE_PRIVATE_BETA") != "1":
-        return rate
+        return _media_rate(key)
+    from .beta_budget import limit
     from .config import MODELS
 
     model = MODELS.get(key, {})
+    enabled = os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split()
+    # A quote or confirmation can reach a different worker than the model picker.
+    # Fetch public rates only for configured routes, then check the exact revision below.
+    if (model.get("backend") == "openrouter" and not model.get("retired")
+            and time.time() >= _next_refresh and limit()
+            and any(re.fullmatch(rf"{re.escape(key)}@[^@#]+#[1-9][0-9]*", entry) for entry in enabled)):
+        refresh_media(MODELS)
+    rate = _media_rate(key)
     if model.get("backend") == "fake" or rate.get("price_unavailable") or rate.get("preview_reason"):
         return rate
     if model.get("backend") != "openrouter":
@@ -278,7 +286,6 @@ def media_rate(key):
     # Each entry is the Studio key, canonical provider slug and creation timestamp.
     # A replaced listing must be reviewed again even if the price stays the same.
     revision, created = rate.get("route_revision") or (None, None)
-    enabled = os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split()
     if (not revision or type(created) is not int or created <= 0
             or f"{key}@{revision}#{created}" not in enabled):
         return dict(rate, preview_reason="This model version isn’t enabled for paid beta generation.")

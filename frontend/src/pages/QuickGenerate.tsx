@@ -129,7 +129,7 @@ function QuickComposer({ prof }: { prof: string }) {
           {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
           {quote.beta && quote.cost_usd > 0 && <BetaMediaNotice models={quote.models ?? row.models ?? []} />}
           {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining $${quote.beta.remaining.toFixed(4)}`}</p>}
-          {models?.[model]?.priced_at && <p className="muted">Price checked {new Date(models[model].priced_at! * 1000).toLocaleString()}</p>}
+          {quote.priced_at && <p className="muted">Price checked {new Date(quote.priced_at * 1000).toLocaleString()}</p>}
           <div className="row" style={{ marginTop: 16 }}>
             <button disabled={generating || review?.profile !== prof} onClick={confirm}>Confirm generation</button>
             <button className="ghost" onClick={() => dialog.current?.close()}>Cancel</button>

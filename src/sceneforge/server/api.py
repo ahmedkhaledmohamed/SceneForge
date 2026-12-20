@@ -542,12 +542,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.get("/models")
     def models(refresh: bool = False):
-        from ..pricing import TTL, refresh_media, media_rate
         if refresh:
+            from ..pricing import refresh_media
             refresh_media(config.MODELS)
+        return model_catalog(config.MODELS)
+
+    def model_catalog(keys):
+        from ..pricing import TTL, media_rate
+
         result = {}
-        for key, model in config.MODELS.items():
-            if model.get("retired"):
+        for key in keys:
+            model = config.MODELS.get(key)
+            if not model or model.get("retired"):
                 continue
             prices = {}
             for seconds in model.get("durations", [5]):
@@ -652,7 +658,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", "Choose image or video.")
         if mode == "video" and not (file and file.filename):
             raise _err(400, "invalid", "Video mode requires a start image")
-        catalog = models() if invite_only else {}
+        catalog = model_catalog([model]) if invite_only else {}
         if not model or (invite_only and (model not in catalog or catalog[model].get("preview_reason"))):
             raise _err(400, "invalid", "Choose an available model with verified pricing.")
         if aspect not in config.ASPECTS or not 1 <= options <= (4 if mode == "image" else 1):
@@ -722,9 +728,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
             estimate["confirmation"] = f"{issued}.{digest}"
             if preview:
-                from ..pricing import profile_total
-                if profile.budget_usd:
-                    estimate["profile_remaining"] = max(0, profile.budget_usd - profile_total(profile))
+                if mode == "image":
+                    review_balances(profile, estimate)
+                    if "media_priced_at" in estimate:
+                        estimate["priced_at"] = estimate.pop("media_priced_at")
                 if beta_limit():
                     estimate["beta"] = beta_budget()
                 return estimate
@@ -2520,7 +2527,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         demo = not cost and quote["models"] in (["fake-image"], ["fake-video"])
         if demo and not preview and token is None:
             return None
-        catalog = models() if invite_only else {}
+        catalog = model_catalog(quote["models"]) if invite_only else {}
         stamps = []
         for key in quote["models"]:
             if invite_only and catalog[key].get("preview_reason"):
