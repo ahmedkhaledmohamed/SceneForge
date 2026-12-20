@@ -255,10 +255,19 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                generated_hashes: dict[str, str] | None = None,
                refinement: dict | None = None, mask: str | None = None,
                queue_item: str | None = None,
-               on_image: Callable[[int], None] | None = None) -> int:
+               on_image: Callable[[int], None] | None = None,
+               reviewed_quote: dict | None = None) -> int:
     gen_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    if project.budget_usd and not unit_usd:
+    if reviewed_quote is not None:
+        unit_usd = reviewed_quote["unit_usd"]
+    elif project.budget_usd and not unit_usd:
         unit_usd = config.media_quote(model_key, "image")["unit_usd"]
+
+    def check_quote():
+        if reviewed_quote is not None and config.media_quote(model_key, "image") != reviewed_quote:
+            raise ValueError("Image price or route changed. Review the current inputs and cost again.")
+
+    check_quote()
     backend = get_image_backend(model_key, log)
     count = 0
     for sc, needed in todo:
@@ -316,6 +325,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
         else:
             draft = sc.description
         for _ in range(needed):
+            check_quote()
             project.check_budget(unit_usd)
             opt_num = len(sc.images) + 1
             out = project.images_dir(sc) / f"opt-{opt_num}.png"

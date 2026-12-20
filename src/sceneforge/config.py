@@ -610,6 +610,11 @@ def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=Fa
     raise ValueError("Circular fallback configuration.")
 
 
+def media_terms(review: dict) -> dict:
+    """Keep the same price, route order and provider revision across review and dispatch."""
+    return {key: review[key] for key in ("models", "unit_usd", "route_revision") if review.get(key) is not None}
+
+
 def resolve_model(key: str, kind: str) -> dict:
     """Look up a model by registry key, enforcing kind ('image' or 'video')."""
     model = MODELS.get(key)
