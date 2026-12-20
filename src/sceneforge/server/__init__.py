@@ -8,6 +8,7 @@ create_app(home) serves:
   /*             — the built React SPA (requires auth via frontend)
 """
 
+import mimetypes
 import os
 import re
 import shutil
@@ -124,6 +125,8 @@ def _prepare_credentials(home: Path) -> None:
 def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     from fastapi.middleware.cors import CORSMiddleware
 
+    # Slim hosts can lack the WebP mapping used by both private media and public posters.
+    mimetypes.add_type("image/webp", ".webp")
     base_url = os.environ.get("SCENEFORGE_BASE_URL", "").rstrip("/")
     marker = home / ".private-beta"
     private = os.environ.get("SCENEFORGE_PRIVATE_BETA", "0")
