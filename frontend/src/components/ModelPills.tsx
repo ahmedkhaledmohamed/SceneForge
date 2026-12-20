@@ -111,12 +111,17 @@ export function withAudioPrice(model: ModelInfo, audio?: boolean) {
   return estimates ? { ...model, estimates } : model;
 }
 
-export function ModelCatalog({ kind, value, duration, remaining, onChange, project, refs, quantity, textOnly, endFrame, audio }: {
-  project: Project; refs: number; quantity: number; textOnly: boolean; endFrame: boolean; audio?: boolean;
+export function ModelCatalog({ kind, value, duration, remaining, onChange, project, quick, refs, quantity, textOnly, endFrame, audio }: (
+  { project: Project; quick?: never } | { quick: { profile: string; aspect: string }; project?: never }
+) & {
+  refs: number; quantity: number; textOnly: boolean; endFrame: boolean; audio?: boolean;
   kind: MediaKind; value: string; duration?: number; remaining?: number;
   onChange: (id: string, kind: MediaKind) => void;
 }) {
+  const profile = project ? project.profile : quick.profile;
+  const aspect = project ? project.settings.aspect : quick.aspect;
   const models = useModels();
+  const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [query, search] = useState("");
@@ -128,9 +133,9 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   const [task, setTask] = useState("");
   const [favoritesOnly, limitFavorites] = useState(false);
   const [favorites, setFavorites] = useState<string[]>([]);
-  const storageKey = "sf:favorite-models:" + project.profile;
+  const storageKey = "sf:favorite-models:" + profile;
   const directory = useQuery({
-    queryKey: ["model-directory", project.profile], queryFn: () => api.directory(project.profile),
+    queryKey: ["model-directory", profile], queryFn: () => api.directory(profile),
     enabled: opened, staleTime: 60000, refetchInterval: opened ? 300000 : false, retry: false,
   });
   function toggleFavorite(key: string) {
@@ -139,7 +144,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Private browser session */ }
   }
   const [sort, setSort] = useState("fit");
-  const examples = opened ? [
+  const examples = opened && project ? [
     ...project.scenes.flatMap(scene => [...scene.images, ...scene.clips.filter(c => c.status === "completed")]),
     ...project.clips.filter(c => c.status === "completed"),
   ].sort((a,b) => b.created_at.localeCompare(a.created_at)) : [];
@@ -181,8 +186,8 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const price = model.backend === "fake" ? "Free" : noPrice || changed ? "No price" :
       "~" + usd.format(estimate) + (video ? " / " + seconds + "s" : count > 1 ? " / " + count + " images" : "");
     const capacity = model.max_refs ?? 0;
-    const mismatch = model.aspect_ratios?.length && !model.aspect_ratios.includes(project.settings.aspect)
-      ? "Doesn’t support " + project.settings.aspect :
+    const mismatch = model.aspect_ratios?.length && !model.aspect_ratios.includes(aspect)
+      ? "Doesn’t support " + aspect :
       !video ? (capacity < refs ? "Only " + capacity + " of " + refs + " references fit" : "") :
       endFrame && !model.supports_last_frame ? "Doesn’t support an ending frame" :
       audio != null && !model.supports_audio ? "Can’t apply the selected audio setting" :
@@ -201,11 +206,11 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const detail = video ? roles + (extra ? " · Ending frame included" : "") : capacity + " refs";
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
     return { key, model, maker, price, preview, route, rate, trial, liked, showHold: !noPrice && !changed && model.planned_price != null,
-      evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : "No project result yet",
+      evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : project ? "No project result yet" : "",
       name: reviewName(key), reason, fits, cost, specs,
       estimate, seconds,
       time: typeof time === "number" ? time : undefined,
-      src: sample ? media(project.profile, project.slug, sample.file) : undefined };
+      src: sample && project ? media(profile, project.slug, sample.file) : undefined };
   }
   const rows = Object.entries(models.data ?? {})
     .filter(([, m]) => m.kind === "image" || (m.kind === "video" && (m.supports_i2v !== false || m.backend === "fake")))
@@ -249,17 +254,21 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       <video muted playsInline controls={full} preload="metadata" src={r.src} />;
   }
   return <>
-    <button type="button" className="model-trigger" id="shot-model" aria-haspopup="dialog"
+    <button ref={trigger} type="button" className="model-trigger" id="shot-model" aria-haspopup="dialog"
       onClick={() => {
         try {
           const saved = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
           setFavorites(Array.isArray(saved) ? saved.filter(id => typeof id === "string") : []);
         } catch { setFavorites([]); }
         limitFavorites(false); setTask("");
-        setOpened(true); setCompare([]); search(""); setFilter("all"); onlyAvailable(false); setCompatible(false); dialog.current?.showModal(); input.current?.focus();
+        setOpened(true); setCompare([]); search(""); setFilter(quick ? kind : "all"); onlyAvailable(false); setCompatible(false);
+        dialog.current?.showModal();
+        if (window.matchMedia("(pointer: fine)").matches) input.current?.focus();
       }}>
       <span><small>Browse models</small>{selected?.name ?? (models.isLoading ? "Checking prices…" : "Choose model")}</span>
-      <span>{selected?.price}<Icon name="down" size={14} /></span>
+      <span>{quick ? (kind === "image" ? selected?.model.image_options?.resolution :
+        selected && [selected.model.resolutions?.[0], selected.seconds + "s"].filter(Boolean).join(" · ")) :
+        selected?.price}<Icon name="down" size={14} /></span>
     </button>
     <dialog className="model-browser" ref={dialog} onClick={event => {
       if (event.target === event.currentTarget && event.clientX !== 0) {
@@ -268,7 +277,13 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           event.currentTarget.close();
       }
     }} onCancel={event => event.stopPropagation()}
-      onClose={event => { event.stopPropagation(); if (event.target === event.currentTarget) { setOpened(false); setCompare([]); } }}
+      onClose={event => {
+        event.stopPropagation();
+        if (event.target !== event.currentTarget) return;
+        setOpened(false);
+        setCompare([]);
+        trigger.current?.focus({ preventScroll: true });
+      }}
       aria-label="Model catalog">
       <div className="section-line"><strong>{comparing ? "Compare models" : "Model catalog"}</strong>
         <button className="icon-close" type="button" aria-label="Close catalog" onClick={() => dialog.current?.close()}><Icon name="close" /></button></div>
@@ -303,8 +318,8 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       </div>
       {!comparing && task !== "other" && <div className="catalog-order">
         <Picker label="Model order" value={sort} onChange={setSort}
-          options={[{value:"fit", label:"Fit for this shot"}, {value:"cost", label:"Lowest estimate"},
-            {value:"speed", label:"Fastest last take"}]} />
+          options={[{value:"fit", label:quick ? "Best match" : "Fit for this shot"}, {value:"cost", label:"Lowest estimate"},
+            ...(project ? [{value:"speed", label:"Fastest last take"}] : [])]} />
         <small>{pair.length ? "Pick another" : "Compare two"}</small>
         {!!pair.length && <button onClick={() => setCompare([])}>Clear</button>}
       </div>}
@@ -326,7 +341,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
           {r.trial && r.model.studio_trial?.observation && <small>{r.model.studio_trial.observation}</small>}
           {r.rate && <small>{r.rate}</small>}
-          <small>{r.evidence}{r.time != null && " · " + r.time + "s for last take"}</small>
+          {r.evidence && <small>{r.evidence}{r.time != null && " · " + r.time + "s for last take"}</small>}
           <details><summary>Model ID</summary><small>{r.route}</small></details>
           <button className="action" onClick={() => choose(r)}>{r.preview ? "Preview model" : "Use model"}</button>
         </article>)}
@@ -351,7 +366,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           </div>
         </div>)}
       </div>}
-      <small>Estimates in USD. Compare models to see trial details and project examples.</small>
+      <small>Estimates in USD. Compare models to see trial details{project && " and project examples"}.</small>
     </dialog>
   </>;
 }

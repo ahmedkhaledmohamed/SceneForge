@@ -2,13 +2,15 @@ import { BetaMediaNotice, ReviewCost, ReviewPrompt } from "../components/Generat
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
 import { formatUsd, resultCost } from "../util";
-import { ModelPills, plannedPrice, reviewName } from "../components/ModelPills";
+import { ModelCatalog, plannedPrice, reviewName } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
 import SaveResult from "../components/SaveResult";
+import { Picker } from "../components/Controls";
+import Icon from "../components/Icon";
 import { useModels } from "../hooks";
 
 export default function QuickGenerate() {
@@ -26,16 +28,25 @@ function QuickComposer({ prof }: { prof: string }) {
   const [useDirection, setDirection] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [library, setLibrary] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const reviewButton = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{
     profile: string; form: FormData; estimate: Awaited<ReturnType<typeof api.quickEstimate>>;
   } | null>(null);
   const quote = review?.estimate;
   const row = quote?.rows[0];
   const fileRef = useRef<HTMLInputElement>(null);
-  const { data: models } = useModels();
+  const { data: models, isError: modelsFailed } = useModels();
+  const [thumbnail, setThumbnail] = useState("");
+  useEffect(() => {
+    if (!file) { setThumbnail(""); return; }
+    const url = URL.createObjectURL(file);
+    setThumbnail(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
 
   const { data: profile } = useQuery({ queryKey: ["profile", prof], queryFn: () => api.profile(prof) });
   const model = choices[mode] ?? (mode === "image" ? profile?.defaults.image_model : profile?.defaults.video_model) ?? "";
@@ -44,10 +55,11 @@ function QuickComposer({ prof }: { prof: string }) {
   const count = mode === "image" ? options : 1;
   const entry = models?.[model];
   const refs = Number(!!file) + (mode === "image" && useCharacter ? character?.reference_images.length ?? 0 : 0);
-  const price = entry && !entry.price_unavailable ?
-    plannedPrice(entry, entry.default_seconds ?? 5, Math.min(refs, entry.max_refs ?? 0)) : undefined;
-  const available = models?.[model]?.kind === mode && !models[model].preview_reason;
-
+  const seconds = entry?.default_seconds ?? 5;
+  const estimated = entry && plannedPrice(entry, seconds, Math.min(refs, entry.max_refs ?? 0));
+  const stale = entry?.expires_at != null && entry.expires_at * 1000 <= Date.now();
+  const total = estimated != null && Number.isFinite(estimated) && !entry?.price_unavailable && !stale &&
+    !(entry?.backend === "openrouter" && (modelsFailed || !entry.priced_at)) ? estimated * count : undefined;
   const resultsQuery = useQuery({
     queryKey: ["quick-results", prof],
     queryFn: () => api.quickResults(prof),
@@ -56,7 +68,34 @@ function QuickComposer({ prof }: { prof: string }) {
 
   const results = resultsQuery.data;
 
-  const generating = submitting || results?.job?.status === "running";
+  const running = results?.job?.status === "running";
+  const generating = submitting || checking || running;
+  const recent = [...(results?.images ?? []), ...(results?.clips ?? [])]
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const newest = recent[0]?.file;
+  const previousFile = useRef<string>();
+  const gallery = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (previousFile.current == null || generating) return;
+    if (newest && newest !== previousFile.current) gallery.current?.scrollIntoView({ block: "start" });
+    previousFile.current = undefined;
+  }, [generating, newest]);
+  const { data: budget, isError: budgetError, refetch: refreshBudget } = useQuery({
+    queryKey: ["beta-budget", "quick", prof, results?.job?.status],
+    queryFn: api.betaBudget, refetchInterval: query => query.state.data === null ? false : 30000, retry: false,
+  });
+  // A local Studio returns null because it has no shared beta allowance.
+  const remaining = budgetError || budget?.unavailable ? undefined : budget === null ? Infinity : budget?.remaining;
+  const problem = profile?.can_generate === false ? "The profile owner needs to allow generation in Settings." :
+    !models ? (modelsFailed ? "Couldn’t load models. Open the catalog to refresh." : "Checking prices…") :
+    entry?.kind !== mode ? "Choose an available model." :
+    entry.preview_reason || (total == null ? "Price unavailable. Refresh the model catalog." :
+      entry.aspect_ratios?.length && !entry.aspect_ratios.includes(format) ? "Choose a format supported by this model." :
+      total > 0 && remaining == null ? (budgetError || budget?.unavailable ?
+        "Shared budget unavailable. Try again in a moment." : "Waiting for the shared budget.") :
+      total > (remaining ?? Infinity) + 1e-9 ? "This estimate exceeds the shared budget." : "");
+  const available = !problem && !!entry;
+  const ready = mode === "image" ? !!prompt.trim() : !!file;
 
   const handleGenerate = async () => {
     if (generating || review || !available || !profile) return;
@@ -68,7 +107,7 @@ function QuickComposer({ prof }: { prof: string }) {
       toastError("Upload a start image for video");
       return;
     }
-    setSubmitting(true);
+    setChecking(true);
     try {
       const form = new FormData();
       form.set("prompt", prompt);
@@ -88,7 +127,7 @@ function QuickComposer({ prof }: { prof: string }) {
     } catch (e) {
       toastError(String(e));
     } finally {
-      setSubmitting(false);
+      setChecking(false);
     }
   };
 
@@ -99,11 +138,12 @@ function QuickComposer({ prof }: { prof: string }) {
     try {
       review.form.set("confirmation", review.estimate.confirmation);
       await api.quickGenerate(prof, review.form);
+      previousFile.current = newest ?? "";
       toastOk("Generation submitted");
     } catch (e) {
       toastError(String(e));
     } finally {
-      await resultsQuery.refetch();
+      await Promise.all([resultsQuery.refetch(), review.estimate.beta && refreshBudget()]);
       setSubmitting(false);
     }
   };
@@ -116,9 +156,12 @@ function QuickComposer({ prof }: { prof: string }) {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 80px)" }}>
+    <div className="quick-create">
       <JobBanner job={results?.job ?? null} />
-      <dialog className="generation-review" ref={dialog} aria-label="Review generation" onClose={() => setReview(null)}>
+      <dialog className="generation-review" ref={dialog} aria-label="Review generation" onClose={() => {
+        setReview(null);
+        reviewButton.current?.focus({ preventScroll: true });
+      }}>
         {quote && row && <>
           <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
           <div className="review-body">
@@ -143,189 +186,99 @@ function QuickComposer({ prof }: { prof: string }) {
           </div>
         </>}
       </dialog>
-      {/* Results area */}
-      <div style={{ flex: 1, overflowY: "auto", paddingBottom: 24 }}>
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <h1>Quick Generate</h1>
-          <button className="ghost" style={{ minHeight: 44 }} onClick={() => setLibrary(true)}>Library</button>
-        </div>
-        {library && <GenerationLibrary profile={prof} close={() => setLibrary(false)} />}
-        <p className="muted" style={{ marginBottom: 20 }}>
-          You can start without a project. Results appear here for up to 24 hours and stay in this profile’s Library.
-        </p>
-
-        {/* Image results */}
-        {results && results.images.length > 0 && (
-          <>
-            <h2>Images</h2>
-            <div className="gallery">
-              {results.images.map((img, i) => (
-                <div key={`${prof}-${img.scene_id}-${i}`} className="thumb">
-                  <img
-                    src={media(prof, "_quick", img.file)}
-                    style={{aspectRatio: img.aspect === "16:9" ? "16 / 9" : "9 / 16", objectFit: "contain"}}
-                    alt={img.prompt}
-                    loading="lazy"
-                  />
-                  <div className="cap">
-                    {reviewName(img.model)} · {resultCost(img.cost_usd, img.reserved_usd)}
-                  </div>
-                  <SaveResult prof={prof} file={img.file} />
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* Video results */}
-        {results && results.clips.length > 0 && (
-          <>
-            <h2>Videos</h2>
-            <div className="takes">
-              {results.clips.map((clip) => (
-                <div key={prof + clip.id} className="take">
-                  <video
-                    controls
-                    preload="metadata"
-                    src={media(prof, "_quick", clip.file)}
-                    style={{ width: "100%", borderRadius: 10 }}
-                  />
-                  <div className="cap" style={{ fontSize: "0.68rem", color: "var(--taupe)", padding: 4 }}>
-                    {reviewName(clip.model)}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · {resultCost(clip.cost_usd, clip.reserved_usd)}
-                  </div>
-                  <SaveResult prof={prof} file={clip.file} />
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {results && results.images.length === 0 && results.clips.length === 0 && !generating && (
-          <div className="quick-empty">
-            <h2>{mode === "image" ? "What should the image show?" : "How should the clip move?"}</h2>
-            <p>{mode === "image" ? "Describe the subject, setting and light. Add a reference if you have one." :
-              "Choose a frame and describe the motion. Review how the model uses the frame before generating."}</p>
-          </div>
-        )}
-
-        {generating && (
-          <div style={{ textAlign: "center", padding: "40px 0", color: "var(--gold)" }}>
-            <div className="skeleton" style={{ width: 190, height: 280, margin: "0 auto", borderRadius: 10 }} />
-            <p className="mono" style={{ marginTop: 12, fontSize: "0.78rem" }}>Generating...</p>
-          </div>
-        )}
+      <div className="quick-heading">
+        <h1>Quick Generate</h1>
+        <button className="ghost" onClick={() => setLibrary(true)}><Icon name="grid" /> Library</button>
       </div>
-
-      <div className="quick-composer" style={{
-        background: "rgba(10, 10, 15, 0.85)",
-        backdropFilter: "blur(20px)",
-        WebkitBackdropFilter: "blur(20px)",
-        borderTop: "1px solid var(--glass-border)",
-        padding: "16px 0 20px",
-        zIndex: 20,
-      }}>
-        <div style={{ maxWidth: 1160, margin: "0 auto" }}>
-          {/* Mode toggle + model pills */}
-          <div className="row" style={{ marginBottom: 10, justifyContent: "space-between" }}>
-            <div className="row" style={{ gap: 0 }}>
-              <button
-                className={mode === "image" ? "" : "ghost"}
-                style={{ borderRadius: "20px 0 0 20px", fontSize: "0.72rem" }}
-                onClick={() => setMode("image")}
-              >
-                Image
-              </button>
-              <button
-                className={mode === "video" ? "" : "ghost"}
-                style={{ borderRadius: "0 20px 20px 0", fontSize: "0.72rem" }}
-                onClick={() => setMode("video")}
-              >
-                Video
-              </button>
-            </div>
-
-            <ModelPills kind={mode} value={model} onChange={key => setChoices({ ...choices, [mode]: key })} />
+      {library && <GenerationLibrary profile={prof} close={() => setLibrary(false)} />}
+      <section className="quick-composer" aria-label="Quick generation">
+        <div className="quick-idea">
+          <div className="quick-tabs" role="group" aria-label="Create">
+            <button aria-pressed={mode === "image"} onClick={() => setMode("image")}><Icon name="photo" /> Image</button>
+            <button aria-pressed={mode === "video"} onClick={() => setMode("video")}><Icon name="video" /> Video</button>
+            <small>⌘ / Ctrl + Enter to review</small>
           </div>
-
-          {/* Upload area + prompt + generate */}
-          <div className="quick-defaults">
-            <select aria-label="Format" value={format} onChange={e => setAspect(e.target.value)}>
-              <option value="9:16">9:16 portrait</option>
-              <option value="16:9">16:9 landscape</option>
-            </select>
-            {file && <button className="ghost" onClick={() => setFile(null)}>Remove image</button>}
-            {mode === "image" && <>
-              <select aria-label="Variations" value={options} onChange={e => setOptions(Number(e.target.value))}>
-                {[1,2,3,4].map(n => <option key={n} value={n}>{n} {n === 1 ? "image" : "images"}</option>)}
-              </select>
-              {character && <label><input type="checkbox" checked={useCharacter && !!character.reference_images.length}
-                disabled={!character.reference_images.length} onChange={e => setCharacter(e.target.checked)} /> {character.name}{!character.reference_images.length && " · no views"}</label>}
-              {(profile?.style.anchor || profile?.style.suffix) && <label><input type="checkbox" checked={useStyle}
-                onChange={e => setStyle(e.target.checked)} /> Profile style</label>}
-              {profile?.direction?.mode !== "exclude" && (profile?.direction?.text || Object.keys(profile?.direction?.details ?? {}).length > 0) &&
-                <label><input type="checkbox" checked={useDirection}
-                  onChange={e => setDirection(e.target.checked)} /> Profile direction</label>}
-              {!!refs && entry && <small>{Math.min(refs, entry.max_refs ?? 0)} of {refs} references included</small>}
-            </>}
-          </div>
-          <div className="row quick-prompt" style={{ gap: 10 }}>
-            {/* File upload */}
-            <button
-              className="ghost"
-              onClick={() => fileRef.current?.click()}
-              style={{ flexShrink: 0, fontSize: "0.72rem", padding: "8px 12px" }}
-              title={mode === "image" ? "Add reference image (optional)" : "Start image (required)"}
-            >
-              {file ? file.name.slice(0, 15) : (mode === "image" ? "+ ref" : "+ image")}
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              style={{ display: "none" }}
-              onChange={(e) => {
-                setFile(e.target.files?.[0] ?? null);
-                e.target.value = "";
-              }}
-            />
-
-            {/* Prompt */}
+          <div className="quick-input">
             <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={mode === "image"
-                ? "Describe the image you want to generate…"
-                : "Describe the motion (e.g. gentle wind, camera pan)..."}
-              rows={1}
-              style={{
-                flex: 1,
-                resize: "none",
-                fontSize: "0.88rem",
-                padding: "10px 14px",
-                minHeight: 40,
-                maxHeight: 80,
-              }}
+              value={prompt} onChange={e => setPrompt(e.target.value)} onKeyDown={handleKeyDown}
+              aria-label={mode === "image" ? "Image prompt" : "Motion prompt"}
+              placeholder={mode === "image" ? "Describe the subject, setting and light…" : "Describe how the subject or camera should move…"}
+              rows={4}
             />
-
-            {/* Generate button */}
-            <button
-              onClick={handleGenerate}
-              disabled={generating || !available || !profile}
-              style={{ flexShrink: 0, padding: "10px 20px", fontSize: "0.85rem" }}
-            >
-              {generating ? "..." : "Review"}
-              {!generating && (
-                <span style={{ marginLeft: 6, fontWeight: 400 }}> · {price == null ? "Price unavailable" : price === 0 ? "Free" : "~" + formatUsd(price * count)}
-                </span>
-              )}
-            </button>
+            <div className="quick-reference">
+              <button className="ghost" onClick={() => fileRef.current?.click()} title={file?.name}>
+                {file && thumbnail ? <img src={thumbnail} alt="" /> : <Icon name="plus" />}
+                <span>{file ? file.name : mode === "image" ? "Add reference" : "Choose a starting image"}</span>
+              </button>
+              {file && <button className="icon-close" aria-label="Remove image" onClick={() => setFile(null)}><Icon name="close" /></button>}
+              <input aria-label="Upload image" ref={fileRef} type="file" accept="image/*" hidden onChange={e => {
+                if (e.target.files?.[0]) setFile(e.target.files[0]);
+                e.target.value = "";
+              }} />
+            </div>
           </div>
-
-          <div className="mono muted" style={{ fontSize: "0.62rem", marginTop: 6, textAlign: "right" }}>
-            Cmd+Enter to review
+          {mode === "image" && <div className="quick-context">
+            {character && <label><input type="checkbox" checked={useCharacter && !!character.reference_images.length}
+              disabled={!character.reference_images.length} onChange={e => setCharacter(e.target.checked)} /> {character.name}{!character.reference_images.length && " · no views"}</label>}
+            {(profile?.style.anchor || profile?.style.suffix) && <label><input type="checkbox" checked={useStyle}
+              onChange={e => setStyle(e.target.checked)} /> Profile style</label>}
+            {profile?.direction?.mode !== "exclude" && (profile?.direction?.text || Object.keys(profile?.direction?.details ?? {}).length > 0) &&
+              <label><input type="checkbox" checked={useDirection}
+                onChange={e => setDirection(e.target.checked)} /> Profile direction</label>}
+            {!!refs && entry && <small>{Math.min(refs, entry.max_refs ?? 0)} of {refs} references included</small>}
+          </div>}
+        </div>
+        <div className="quick-controls">
+          <div className="studio quick-catalog">
+            <ModelCatalog quick={{profile: prof, aspect: format}} kind={mode} value={model} quantity={options}
+              refs={refs} textOnly={false} endFrame={false} remaining={remaining}
+              onChange={(key, kind) => { setMode(kind); setChoices({ ...choices, [kind]: key }); }} />
+          </div>
+          <div className="quick-settings">
+            <Picker label="Format" value={format} onChange={setAspect} options={[
+              {value:"9:16", label:"9:16 portrait"}, {value:"16:9", label:"16:9 landscape"},
+            ]} />
+            {mode === "image" && <Picker label="Variations" value={String(options)} onChange={v => setOptions(Number(v))}
+              options={[1,2,3,4].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images")}))} />}
+          </div>
+          {problem ? <p className="quick-note" role="status">{problem}</p> :
+            entry?.backend === "fake" ? <small>{mode === "image"
+              ? "Preview a sample landscape. Your prompt won’t change the picture."
+              : "Preview camera movement over your image. The subject stays still."}</small> :
+            !!entry?.priced_at && <small>Price checked {new Date(entry.priced_at * 1000).toLocaleString()}</small>}
+          {!problem && entry?.variable && <small>Usage can change the final charge. Check the reservation before you confirm.</small>}
+          <div className="quick-submit">
+            {budget && !budgetError && !budget.unavailable && <small>Shared budget remaining <b>{formatUsd(budget.remaining)}</b></small>}
+            <button ref={reviewButton} aria-live="polite" onClick={handleGenerate} disabled={generating || !available || !profile || !ready}>
+              {running || submitting ? "Generating…" : checking ? "Checking price…" : "Review"}
+              {!generating && total != null && !entry?.preview_reason &&
+                <span> · {total === 0 ? "Free" : "~" + formatUsd(total)}</span>}
+            </button>
           </div>
         </div>
+      </section>
+      <div className="quick-recent" ref={gallery}>
+        <small>Results appear here for up to 24 hours. Find older generations in this profile’s Library.</small>
+        {!!recent.length && <div className="quick-gallery">
+          {recent.map(item => (
+            <article key={item.file}>
+              {"scene_id" in item ?
+                <img src={media(prof, "_quick", item.file)} alt={item.prompt} loading="lazy"
+                  style={{aspectRatio: item.aspect === "16:9" ? "16 / 9" : "9 / 16"}} /> :
+                <video controls playsInline preload="metadata" aria-label={item.prompt || "Generated clip"}
+                  src={media(prof, "_quick", item.file) + "#t=0.001"} />}
+              <div>
+                <strong>{reviewName(item.model)}</strong>
+                <small>
+                  {"camera" in item && item.camera && item.camera + " · "}
+                  {"duration_s" in item && item.duration_s != null && item.duration_s.toFixed(1) + "s · "}
+                  {resultCost(item.cost_usd, item.reserved_usd)}
+                </small>
+              </div>
+              <SaveResult prof={prof} file={item.file} />
+            </article>
+          ))}
+        </div>}
       </div>
     </div>
   );

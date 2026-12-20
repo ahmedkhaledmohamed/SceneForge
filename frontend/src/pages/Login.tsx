@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { setAuthToken } from "../api";
 import { useAuth } from "../AuthProvider";
 
@@ -14,7 +14,7 @@ type GoogleIdentity = {
   renderButton(target: HTMLElement, options: { theme: string; size: string }): void;
 };
 
-function InvitedGoogle({ clientId }: { clientId: string }) {
+function InvitedGoogle({ clientId, destination }: { clientId: string; destination: string }) {
   const button = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -48,7 +48,7 @@ function InvitedGoogle({ clientId }: { clientId: string }) {
               const { token } = await response.json();
               if (active && token) {
                 setAuthToken(token);
-                window.location.replace("/app");
+                window.location.replace(destination);
               }
             } catch {
               if (active) setFailed(true);
@@ -62,7 +62,7 @@ function InvitedGoogle({ clientId }: { clientId: string }) {
     };
     document.head.appendChild(script);
     return () => { active = false; target.replaceChildren(); script.remove(); };
-  }, [clientId, retry]);
+  }, [clientId, destination, retry]);
   return <>
     <div hidden={failed} ref={button} />
     {failed && <p role="alert">Google sign-in failed. Use your invited Google account.{" "}
@@ -74,6 +74,11 @@ function InvitedGoogle({ clientId }: { clientId: string }) {
 export default function Login() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
+  const { state } = useLocation();
+  // Only resume a Studio project or Quick Generate, without query strings or invite fragments.
+  const from = state?.from;
+  const destination = typeof from === "string" && /^\/[a-z0-9-]+\/(?:p\/[a-z0-9-]+|generate)$/.test(from)
+    ? from : "/app";
   const [invite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite"));
   const [tab, setMode] = useState<"login" | "signup">(invite ? "signup" : "login");
   const [email, setEmail] = useState("");
@@ -90,8 +95,8 @@ export default function Login() {
 
   useEffect(() => {
     if (invite) window.history.replaceState(null, "", window.location.pathname);
-    if (!loading && user) navigate("/app");
-  }, [loading, user, navigate, invite]);
+    if (!loading && user) navigate(destination, { replace: true });
+  }, [loading, user, navigate, invite, destination]);
 
   useEffect(() => {
     fetch(`${API_BASE}/auth/providers`)
@@ -120,7 +125,7 @@ export default function Login() {
         return;
       }
       setAuthToken(data.token);
-      window.location.href = "/app";
+      window.location.replace(destination);
     } catch {
       setError("Network error");
     } finally {
@@ -182,7 +187,7 @@ export default function Login() {
         </div>
       )}
 
-      {providers.google_client_id && <InvitedGoogle clientId={providers.google_client_id} />}
+      {providers.google_client_id && <InvitedGoogle clientId={providers.google_client_id} destination={destination} />}
       {providers.invite_only && (
         <p className="muted">
           {providers.google_client_id ? "Use your invited Google account or sign in with email." : invite ? "Use your invited email to create a private workspace." : "Use your invitation link to create an account."}
