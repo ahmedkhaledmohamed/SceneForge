@@ -299,6 +299,7 @@ class Project:
                 # A saved result can precede its invoice. Count the hold only
                 # on the original attempt so a later status check can settle it.
                 meta.pop("cost_usd", None)
+                meta["cost_attempt"] = attempt
                 return
             self.prior_costs.remove(cost)
             meta.setdefault("cost_usd", cost.usd)
@@ -317,7 +318,8 @@ class Project:
 
     @staticmethod
     def _clear_cost(asset: ImageArtifact | Clip | ClipArtifact):
-        for key in ("cost_usd", "cost_model", "cost_at", "cost_confirmed", "original_usd", "provider_reported"):
+        for key in ("cost_usd", "cost_model", "cost_at", "cost_attempt", "cost_confirmed",
+                    "original_usd", "provider_reported"):
             asset.meta.pop(key, None)
 
     def generation_costs(self):

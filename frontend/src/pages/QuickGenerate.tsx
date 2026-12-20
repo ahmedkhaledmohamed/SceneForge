@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
+import { formatUsd, resultCost } from "../util";
 import { ModelPills, plannedPrice, reviewName } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
 import SaveResult from "../components/SaveResult";
@@ -127,8 +128,8 @@ function QuickComposer({ prof }: { prof: string }) {
           {row.source && <p>{quote.frame_role === "skipped" ? "Image omitted" : quote.frame_role === "reference" ? "Visual reference" : "Starting image"} · {row.source.split("/").pop()}</p>}
           {!!row.references?.length && <p>Included references · {row.references.join(", ")}</p>}
           {!!row.omitted_references?.length && <p>Skipped by this model · {row.omitted_references.join(", ")}</p>}
-          {quote.planned_usd != null && <p>Estimated charge ${quote.planned_usd.toFixed(6)}</p>}
-          <strong>{quote.cost_usd ? `Budget reservation $${quote.cost_usd.toFixed(6)}` : "Free"}</strong>
+          {quote.planned_usd != null && <p>Estimated charge {formatUsd(quote.planned_usd)}</p>}
+          <strong>{quote.cost_usd === 0 ? "Free" : `Budget reservation ${formatUsd(quote.cost_usd)}`}</strong>
           {quote.budget_usd > 0 && <p>Project remaining ${(quote.budget_usd - quote.spent_usd).toFixed(4)}</p>}
           {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
           {quote.beta && quote.cost_usd > 0 && <BetaMediaNotice models={quote.models ?? row.models ?? []} />}
@@ -165,7 +166,7 @@ function QuickComposer({ prof }: { prof: string }) {
                     loading="lazy"
                   />
                   <div className="cap">
-                    {reviewName(img.model)} · ${(img.cost_usd ?? 0).toFixed(3)}
+                    {reviewName(img.model)} · {resultCost(img.cost_usd, img.reserved_usd)}
                   </div>
                   <SaveResult prof={prof} file={img.file} />
                 </div>
@@ -188,7 +189,7 @@ function QuickComposer({ prof }: { prof: string }) {
                     style={{ width: "100%", borderRadius: 10 }}
                   />
                   <div className="cap" style={{ fontSize: "0.68rem", color: "var(--taupe)", padding: 4 }}>
-                    {reviewName(clip.model)}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · ${(clip.cost_usd ?? 0).toFixed(2)}
+                    {reviewName(clip.model)}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · {resultCost(clip.cost_usd, clip.reserved_usd)}
                   </div>
                   <SaveResult prof={prof} file={clip.file} />
                 </div>
@@ -313,7 +314,7 @@ function QuickComposer({ prof }: { prof: string }) {
             >
               {generating ? "..." : "Review"}
               {!generating && (
-                <span style={{ marginLeft: 6, fontWeight: 400 }}> · {price == null ? "Price unavailable" : price === 0 ? "Free" : "~$" + (price * count).toFixed(4)}
+                <span style={{ marginLeft: 6, fontWeight: 400 }}> · {price == null ? "Price unavailable" : price === 0 ? "Free" : "~" + formatUsd(price * count)}
                 </span>
               )}
             </button>

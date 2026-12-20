@@ -10,6 +10,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { type SavedImageBatch, RequestRejected, api, exportForPlatform, media, type SuggestedItem } from "../api";
 import EmptyState from "../components/EmptyState";
 import JobBanner from "../components/JobBanner";
+import { resultCost } from "../util";
 import Lightbox from "../components/Lightbox";
 import MaskEditor from "../components/MaskEditor";
 import { SkeletonProjectBoard } from "../components/Skeleton";
@@ -2385,8 +2386,8 @@ export default function ProjectBoard() {
                 {clip.upgraded_from && (
                   <span className="pill gold" style={{ fontSize: "0.65rem" }}>↑ from {clip.upgraded_from}</span>
                 )}
-                {typeof clip.meta?.cost_usd === "number" && (
-                  <span className="mono muted" style={{ fontSize: "0.72rem" }}>${(clip.meta.cost_usd as number).toFixed(2)}</span>
+                {clip.file && (
+                  <span className="mono muted" style={{ fontSize: "0.72rem" }}>{resultCost(clip.meta.cost_usd, clip.meta.reserved_usd)}</span>
                 )}
               </div>
 
