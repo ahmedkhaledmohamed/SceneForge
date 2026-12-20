@@ -153,7 +153,7 @@ function mediaAction(path: string, body: object) {
       confirmation: string; cost_usd: number; text_usd: number; models: string[]; priced_at?: number;
       budget_usd: number; spent_usd: number; profile_remaining?: number;
       beta?: { remaining: number; unavailable?: boolean };
-      rows: { scene: string; prompt: string; count: number; seconds?: number;
+      rows: { scene: string; prompt: string; count: number; seconds?: number; saved_aspect?: string;
         references: string[]; omitted_references: string[] }[];
     }>(path, json({ ...body, review_only: true })),
     submit: (confirmation: string) => request(path, json({ ...body, confirmation })),

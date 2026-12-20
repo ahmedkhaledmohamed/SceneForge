@@ -549,6 +549,8 @@ class Project:
                 yield ref.file
             for image in scene.images:
                 yield image.file
+                if image.meta.get("quick_reference"):
+                    yield image.meta["quick_reference"]
             for take in scene.clips:
                 if take.status == "completed":
                     yield take.file

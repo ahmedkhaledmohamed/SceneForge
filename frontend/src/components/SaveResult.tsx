@@ -42,7 +42,8 @@ export default function SaveResult({ prof, file }: { prof: string; file: string 
     {saved && <Link to={saved}>Open project</Link>}
     <dialog className="save-result" ref={modal} aria-label="Save to project" onClose={() => setOpen(false)}>
       <h2>Save to project</h2>
-      <p>Add a take with its original prompt and settings. Existing selections stay in place.</p>
+      <p>Save the take with its prompt, settings and any available upload used to make it.
+        This keeps the current selection and leaves other prompts unchanged.</p>
       {projects.isLoading ? <p>Loading projects…</p> : projects.isError ? <button onClick={() => projects.refetch()}>Reload projects</button> :
         !projects.data?.some(p => p.slug !== "_quick") ? <Link to={`/${prof}`}>Create a project first</Link> :
         <label>Project<select aria-label="Project" value={slug} disabled={busy}

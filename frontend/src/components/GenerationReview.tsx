@@ -72,6 +72,8 @@ export function useGenerationReview(onStarted: () => void) {
         {quote.rows.map((row, i) => (
           <details key={i} open={quote.rows.length === 1}>
             <summary>{row.scene} · {row.count} × {row.seconds ? row.seconds + "s video" : "image"}</summary>
+            {row.saved_aspect && <p>Saved inputs · {row.saved_aspect}. This creates a new take using the original
+              prompt and references. Changes to memory won’t apply.</p>}
             <p style={{ whiteSpace: "pre-wrap" }}>{row.prompt}</p>
             {row.references.length > 0 && <p>Included · {row.references.join(", ")}</p>}
             {row.omitted_references.length > 0 && <p>Skipped · {row.omitted_references.join(", ")}</p>}

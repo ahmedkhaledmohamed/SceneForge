@@ -206,6 +206,10 @@ def _validate(project):
                 raise ValueError("Invalid image metadata.")
             if "reference_images" in image.meta:
                 image.meta["reference_images"] = [Path(name).name for name in image.meta["reference_images"]]
+            if "quick_reference" in image.meta:
+                upload = _media(image.meta["quick_reference"])
+                if upload.parent != Path(image.file).parent / "inputs":
+                    raise ValueError("Invalid Quick Generate reference.")
         for take in scene.clips:
             take.job_id = None
             take.meta.pop("attempt", None)
