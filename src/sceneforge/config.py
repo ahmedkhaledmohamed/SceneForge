@@ -281,6 +281,21 @@ for _name, _rate, _limit in [
     )
 
 
+# Completed Studio trials, scoped to the provider, requested model and
+# published revision. They describe past results and never authorize a route.
+MEDIA_TRIALS = {
+    ("openrouter", "bytedance-seed/seedream-5-0-flash"): {
+        "revision": ["bytedance-seed/seedream-5-0-flash", 1790889880],
+        "verified_at": "2026-12-20T01:55:53Z", "input": "text", "resolution": "1K", "aspect": "9:16",
+    },
+    ("openrouter", "x-ai/grok-imagine-video-1.5-lite"): {
+        "revision": ["x-ai/grok-imagine-video-1.5-lite-20261001", 1791309778],
+        "verified_at": "2026-12-20T01:58:24Z", "input": "first_frame", "resolution": "720p",
+        "aspect": "9:16", "seconds": 3, "audio": False,
+    },
+}
+
+
 def default_seconds(key):
     return MODELS.get(key, {}).get("default_seconds", 5) if isinstance(key, str) else 5
 

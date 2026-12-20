@@ -584,6 +584,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             result[key] = {**model, **rate, "estimates": prices}
             if model["backend"] == "openrouter" and rate.get("priced_at"):
                 result[key]["expires_at"] = rate["priced_at"] + TTL
+                trial = config.MEDIA_TRIALS.get((model["backend"], model["id"]))
+                if trial and trial["revision"] == rate.get("route_revision"):
+                    result[key]["studio_trial"] = trial
             if rate.get("audio_rates") and not model.get("fallback"):
                 result[key]["audio_estimates"] = {
                     label: {s: config.video_charge(rate, s, generate_audio=label == "on") for s in prices}
