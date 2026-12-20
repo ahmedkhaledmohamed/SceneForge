@@ -707,7 +707,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
                 def job(log, _job=None):
                     ops.run_images(project, todo, model, log=log, profile=profile,
-                                   unit_usd=estimate["unit_usd"], reviewed_hashes=hashes[0])
+                                   reviewed_quote=config.media_terms(estimate), reviewed_hashes=hashes[0])
             else:
                 clip = project.add_clip([source], prompt or "gentle motion", model=model)
                 # Keep the draft revision stable across estimate and submit.
@@ -2636,10 +2636,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             return review
 
         def job(log, _job):
-            if config.media_quote(upgrade_model, "image") != quote:
-                raise ValueError("Image pricing changed. Review again.")
             ops.run_images(project, [(scene, 1)], upgrade_model, log=log, profile=profile,
-                           unit_usd=quote["unit_usd"], upgrade_from=source, repeat_refs=repeat_refs)
+                           reviewed_quote=quote, upgrade_from=source, repeat_refs=repeat_refs)
 
         action = "repeat" if repeat else "upgrade"
         return start_job(f"{action} {sid} img {img_idx} → {upgrade_model}", job)
@@ -2780,7 +2778,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     def submit_scene_images(request, profile, project, payload, model_key, todo, start_job):
         estimate, _, hashes = image_batch_plan(profile, project, {"model": model_key}, prepared=todo)
         rows = [{**row, "count": row["images"]} for row in estimate["rows"]]
-        quote = {key: estimate[key] for key in ("models", "unit_usd")}
+        quote = config.media_terms(estimate)
         review = review_action(request, profile, project, payload, quote, rows, estimate["confirmation"],
                                estimate["cost_usd"], estimate["text_usd"])
         if review:
@@ -2788,10 +2786,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         def job(log, _job):
             for item, digests in zip(todo, hashes):
-                if config.media_quote(model_key, "image") != quote:
-                    raise ValueError("Image pricing changed. Review again.")
                 ops.run_images(project, [item], model_key, log=log, profile=profile,
-                               reviewed_hashes=digests, unit_usd=quote["unit_usd"])
+                               reviewed_hashes=digests, reviewed_quote=quote)
 
         return start_job(f"generate images ({model_key})", job, stoppable=True)
 
@@ -3052,7 +3048,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 log(f"--- {label} ({i + 1}/{len(todo)}) ---")
                 try:
                     count = ops.run_images(project, [(sc, needed)], model_key,
-                                           log=log, profile=profile, unit_usd=estimate["unit_usd"],
+                                           log=log, profile=profile, reviewed_quote=config.media_terms(estimate),
                                            reviewed_hashes=hashes[i], queue_item=item["id"] if serial else None,
                                            refinement=estimate["rows"][i].get("refinement"),
                                            mask=payload.get("refine", {}).get("mask"),
@@ -4021,7 +4017,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 quote = config.media_quote(clip.model, "video", clip.seconds,
                                            end_frame=bool(row["settings"].get("end_frame")),
                                            generate_audio=row["settings"].get("generate_audio"))
-                if any(quote[key] != row[key] for key in ("unit_usd", "models")):
+                if quote != config.media_terms(row):
                     raise ValueError("Video price or route changed. Review the batch again.")
                 backend = get_video_backend(clip.model, log)
                 with TemporaryDirectory() as tmp:
@@ -4471,11 +4467,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             for (scene, needed), refs in zip(todo, hashes):
                 check_generation()
                 key = image["models"][0]
-                quote = config.media_quote(key, "image")
-                if any(quote[k] != image[k] for k in ("models", "unit_usd")):
-                    raise ValueError("Image price or route changed. Review production again.")
                 created = ops.run_images(project, [(scene, needed)], key, log=log, profile=profile,
-                                         unit_usd=image["unit_usd"], reviewed_hashes=refs,
+                                         reviewed_quote=config.media_terms(image), reviewed_hashes=refs,
                                          generated_hashes=digests)
                 if created != needed:
                     raise RuntimeError(f"Received {created} of {needed} images for {scene.id}.")
@@ -4667,7 +4660,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 total_images = sum(n for _, n in todo)
                 log(f"  {len(todo)} scene(s), {total_images} image(s) to generate")
                 ops.run_images(project, todo, image_model, log=log,
-                               profile=profile, unit_usd=estimate["image"]["unit_usd"],
+                               profile=profile, reviewed_quote=config.media_terms(estimate["image"]),
                                reviewed_hashes=hashes)
             else:
                 log("  all scenes already have images")
@@ -4705,6 +4698,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 if project.budget_usd and round(project.spent_usd + estimate["video"]["unit_usd"], 8) > project.budget_usd:
                     raise ValueError("Remaining budget is too low for another clip.")
                 clip_model = clip.model
+                if config.media_quote(clip_model, "video", clip.seconds) != config.media_terms(estimate["video"]):
+                    raise ValueError("Video price or route changed. Review the remaining clips again.")
                 resolved = config.resolve_model(clip_model, "video")
                 backend = get_video_backend(clip_model, log)
                 image = (
