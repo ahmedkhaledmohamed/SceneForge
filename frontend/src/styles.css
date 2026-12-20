@@ -1126,6 +1126,33 @@ dialog.picker-panel {
 }
 @media(forced-colors:active) { select { appearance:auto; } }
 
+/* Project guide */
+.project-guide { margin:clamp(24px,4vw,52px) auto; max-width:1100px; }
+.project-guide header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:18px; }
+.project-guide header div { min-width:0; }
+.project-guide header div span { color:var(--accent); font:500 12px var(--font-mono); letter-spacing:.08em; text-transform:uppercase; }
+.project-guide h1 { margin:8px 0 0; font-size:clamp(32px,4vw,56px); line-height:1.08; letter-spacing:-.055em; font-weight:560; overflow-wrap:anywhere; }
+.project-guide .open-project { display:inline-flex; align-items:center; gap:12px; min-height:46px; background:var(--accent); color:var(--room); border-radius:36px; padding:0 20px; font-weight:600; }
+.project-guide .open-project:hover { background:#ecffa5; text-decoration:none; }
+.project-guide .skip-reel { display:none; }
+.guide-players { display:grid; grid-template-columns:minmax(0,81fr) minmax(0,256fr); gap:clamp(18px,3vw,38px); margin-top:30px; }
+.guide-players h2 { font-weight:570; letter-spacing:-.025em; font-size:19px; margin:0 0 14px; }
+.guide-players video { display:block; width:100%; aspect-ratio:16/9; background:#070708; border-radius:14px; scroll-margin-top:100px; }
+.guide-players section:first-child video { aspect-ratio:9/16; }
+.guide-chapters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:8px; margin:16px 0 0; }
+.guide-chapters button.ghost { text-align:left; min-height:44px; font-size:14px; font-weight:500; padding:8px 12px; }
+.guide-chapters span { color:var(--accent); margin-right:10px; font:13px var(--font-mono); }
+.project-guide p { font-size:14px; margin:28px 0 0; }
+@media(max-width:800px) {
+  .project-guide header { justify-content:flex-start; gap:16px; font-size:14px; }
+  .project-guide header div { flex-basis:100%; }
+  .project-guide .skip-reel { display:inline-block; color:var(--cream); padding:10px 0; }
+  .project-guide #walkthrough { scroll-margin-top:100px; }
+  .guide-players { grid-template-columns:minmax(0,1fr); gap:28px; }
+  .guide-players section:first-child video { width:min(100%,clamp(224px,32svh,330px)); margin:auto; }
+  .guide-players video { scroll-margin-top:148px; }
+}
+
 /* Profile overview and published work */
 .shell { max-width:1280px; padding-inline:clamp(16px,4vw,54px); padding-top:0; }
 .topbar { display:flex; align-items:center; justify-content:space-between; position:sticky; top:0; z-index:30; border-bottom:1px solid var(--line); gap:24px; margin:0; padding:18px 0; flex-wrap:wrap; background:#101012f5; }

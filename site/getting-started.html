@@ -30,9 +30,20 @@
   <a class="sign-in" data-studio href="/login">Sign in <span aria-hidden="true">↗</span></a>
 </header>
 <main id="content">
-<section class="doc-title">
-    <h1>Your first video</h1>
-    <p>Make a nine-second product film in three shots. You can try the workflow with free previews and come back to generate the final images later.</p>
+  <section class="doc-title guide-intro" id="overview">
+    <div>
+      <h1>Your first video</h1>
+      <p>Follow a red sphere through three shots. Then try it with your own subject, from the first reference image to clips ready for CapCut.</p>
+      <div class="guide-actions">
+        <button type="button" class="primary" id="play-overview" aria-controls="overview-video" hidden>Play overview · 0:18</button>
+        <a href="#signup">Read the steps ↓</a>
+      </div>
+    </div>
+    <video id="overview-video" controls playsinline preload="metadata" width="720" height="1280"
+           src="images/reveal.mp4" poster="images/reveal.webp"
+           aria-label="Amesroom Studio overview. Save a reference, compare three shots, animate a still and download the clips in order. Music only.">
+      <a href="images/reveal.mp4">Watch the 18-second overview</a>
+    </video>
   </section>
   <div class="guide">
     <nav aria-label="On this page">

@@ -20,6 +20,7 @@ build/
 !docs/**/*.png
 !site/images/*.png
 !site/images/tide.mp4
+!site/images/reveal.mp4
 !Mac/Mark.png
 
 # Frontend

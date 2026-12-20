@@ -1,7 +1,7 @@
 import { Picker } from "./components/Controls";
 import Icon, { Brand } from "./components/Icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Navigate, NavLink, Route, Routes, useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { api } from "./api";
 import { useAuth } from "./AuthProvider";
 import { Toaster } from "./components/toast";
@@ -10,6 +10,7 @@ import HistoryView from "./pages/HistoryView";
 import Login from "./pages/Login";
 import ProfileList from "./pages/ProfileList";
 import ProjectBoard from "./pages/ProjectBoard";
+import ProjectGuide from "./pages/ProjectGuide";
 import ProjectList from "./pages/ProjectList";
 import QuickGenerate from "./pages/QuickGenerate";
 import Settings from "./pages/Settings";
@@ -63,8 +64,11 @@ function ProfileSwitcher({ currentProf }: { currentProf?: string }) {
   );
 }
 
+const guidePath = "/:prof/p/:slug/watch";
+
 function TopBar() {
   const { prof, slug } = useParams();
+  const watching = useMatch(guidePath);
   const { user, logout } = useAuth();
   const personal = prof?.startsWith("_personal-");
   return (
@@ -73,8 +77,8 @@ function TopBar() {
         <Brand />
       </NavLink>
       <nav>
-        {personal ? <NavLink to="/app">Projects</NavLink> : <ProfileSwitcher currentProf={prof} />}
-        {prof && <div className="app-links">
+        {!watching && (personal ? <NavLink to="/app">Projects</NavLink> : <ProfileSwitcher currentProf={prof} />)}
+        {prof && !watching && <div className="app-links">
           {personal && <NavLink to={`/${prof}/settings`}>Provider settings</NavLink>}
           {prof && !personal && <NavLink to={`/${prof}`} end>Profile</NavLink>}
           {prof && !personal && (
@@ -145,6 +149,7 @@ export default function App() {
       <Route path="/:prof/settings" element={<AuthRoute><Settings /></AuthRoute>} />
       <Route path="/:prof/analytics" element={<AuthRoute profileOnly><Analytics /></AuthRoute>} />
       <Route path="/:prof/p/:slug" element={<AuthRoute><ProjectBoard /></AuthRoute>} />
+      <Route path={guidePath} element={<AuthRoute><ProjectGuide /></AuthRoute>} />
       <Route path="/:prof/p/:slug/scenes/:sid/takes" element={<AuthRoute><TakeCompare /></AuthRoute>} />
       <Route path="/:prof/p/:slug/history" element={<AuthRoute><HistoryView /></AuthRoute>} />
     </Routes>

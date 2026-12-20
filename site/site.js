@@ -5,6 +5,24 @@ if (!location.pathname.startsWith("/landing/")) {
   }
 }
 
+const overview = document.querySelector("#overview-video");
+if (overview) {
+  const control = document.querySelector("#play-overview");
+  control.hidden = false;
+  function updateOverview() {
+    control.classList.toggle("playing", !overview.paused);
+    control.textContent = overview.paused
+      ? (overview.ended ? "Replay overview" : overview.currentTime ? "Resume overview" : "Play overview · 0:18")
+      : "Pause overview";
+  }
+  for (const event of ["play", "pause", "ended"]) overview.addEventListener(event, updateOverview);
+  control.addEventListener("click", () => {
+    if (!overview.paused) return overview.pause();
+    overview.scrollIntoView({ block: "nearest" });
+    overview.play().catch(() => overview.focus());
+  });
+}
+
 const film = document.querySelector("#film");
 if (film) {
   const stage = document.querySelector(".stage");
