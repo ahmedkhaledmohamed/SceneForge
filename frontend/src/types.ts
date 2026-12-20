@@ -92,6 +92,7 @@ export interface ClipTarget {
 }
 
 export interface VideoSettings {
+  preview_move?: string;
   end_frame?: string;
   generate_audio?: boolean;
   frame_role: "none" | "start" | "reference" | "skipped";

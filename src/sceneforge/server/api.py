@@ -2830,7 +2830,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         model_key = payload.get("model") or project.settings.image_model
         try:
             quote = config.media_quote(model_key, "image")
-            enhancement = config.text_settings(profile) if project.settings.auto_enhance and "refine" not in payload else None
+            enhance = ops.auto_enhance_images(project, model_key) and "refine" not in payload
+            enhancement = config.text_settings(profile) if enhance else None
         except (ValueError, TypeError, KeyError, config.TextGenerationError) as exc:
             raise _err(400, "invalid", str(exc)) from exc
         additional = payload.get("additional") is True
@@ -3931,6 +3932,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 if clip.context.get("basis") == "current":
                     motion_context(profile, project, None, clip.context)
             settings = video_settings(project, quote["models"][0], source)
+            prompt = motion_prompt(clip)
+            if model == "fake-video":
+                from ..backends.fake import preview_move
+                settings["preview_move"] = preview_move(prompt)
             controls = clip.context.get("controls", {})
             if "end_frame" in controls and controls["end_frame"] is not True:
                 raise _err(400, "invalid", "Review the ending frame choice.")
@@ -3959,7 +3964,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 "basis": clip.context.get("basis"), "layers": clip.context.get("layers", {}),
                 "previous_attempt": bool(clip.meta.get("previous_attempt")),
                 "original": clip.upgraded_from or clip.meta.get("refined_from"),
-                "prompt": motion_prompt(clip),
+                "prompt": prompt,
                 "seconds": clip.seconds, **quote,
             })
         if rows:
@@ -4568,7 +4573,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             **references,
             "num_scenes": num_scenes, "images": num_scenes * options, "clips": num_scenes,
             "seconds": seconds, "cost_usd": cost, "media_usd": cost, "spent_usd": spent, "budget_usd": budget,
-            "character_id": character_id, "auto_enhance": project.settings.auto_enhance,
+            "character_id": character_id, "auto_enhance": ops.auto_enhance_images(project, image_model),
             "planner": config.text_settings(profile)["model"],
             "text_provider": profile.text_provider, **models,
             "brief": with_direction(resolve(profile, project), project.concept),
@@ -4577,7 +4582,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         from ..pricing import planning_allowance
         brief = " ".join([estimate["brief"], estimate["style"], character_desc])
         text = planning_allowance(profile, [brief], director=True)
-        if project.settings.auto_enhance:
+        if estimate["auto_enhance"]:
             text += planning_allowance(profile, [brief] * num_scenes)
         estimate.update(text_usd=round(text, 8), cost_usd=round(cost + text, 8))
         if check_funds:

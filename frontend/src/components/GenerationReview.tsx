@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type MediaAction, type ReviewBalances } from "../api";
 import type { Project } from "../types";
 import { toastError } from "./toast";
+import { reviewName } from "./ModelPills";
 
 export function useBatchBalance(project: Project, quote?: ReviewBalances) {
   const paid = !!project.beta_media && !!quote?.cost_usd;
@@ -68,7 +69,7 @@ export function useGenerationReview(onStarted: () => void) {
       <dialog ref={ref} aria-label="Review generation" style={{ overflowWrap: "anywhere" }}
         onCancel={event => { event.preventDefault(); if (!busy) setAction(null); }}>
         <h2>Review generation</h2>
-        <p>{quote.models.join(" → ")}</p>
+        <p>{quote.models.map(reviewName).join(" → ")}</p>
         {quote.rows.map((row, i) => (
           <details key={i} open={quote.rows.length === 1}>
             <summary>{row.scene} · {row.count} × {row.seconds ? row.seconds + "s video" : "image"}</summary>

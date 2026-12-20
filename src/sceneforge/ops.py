@@ -242,6 +242,11 @@ def _generate_image(backend, prompt, out, settings, refs, attempt, expected_hash
             image_attempt.reset(token)
 
 
+def auto_enhance_images(project, model_key):
+    # A free layout preview must never invoke a paid text model.
+    return project.settings.auto_enhance and model_key != "fake-image"
+
+
 def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                log: Log = print, profile=None, unit_usd: float = 0,
                upgrade_from: ImageArtifact | None = None,
@@ -258,7 +263,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
     count = 0
     for sc, needed in todo:
         enhanced = upgrade_from.enhanced_prompt if upgrade_from else ""
-        if not upgrade_from and not refinement and project.settings.auto_enhance:
+        if not upgrade_from and not refinement and auto_enhance_images(project, model_key):
             try:
                 enhanced = enhance_prompt(project, sc, profile=profile)
                 log(f"{sc.id}: prompt enhanced")

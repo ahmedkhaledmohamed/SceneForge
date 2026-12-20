@@ -52,6 +52,9 @@ def camera_filter(move, width, height, frames):
 
 
 class LocalCameraBackend(VideoBackend):
+    def plan_move(self, prompt):
+        return camera_move(self.model["id"], prompt)
+
     def generate_clip(self, prompt, out_path, *, image, width, height, seconds=None, timeout_s=600):
         seconds = self.model["default_seconds"] if seconds is None else seconds
         if not image:
@@ -70,7 +73,7 @@ class LocalCameraBackend(VideoBackend):
                 # Oversample before integer crop offsets to reduce visible stepping.
                 rgb = ImageOps.exif_transpose(source).convert("RGB")
                 ImageOps.fit(rgb, (width * 3, height * 3)).save(still)
-            move = camera_move(self.model["id"], prompt)
+            move = self.plan_move(prompt)
             check_generation()
             frames = seconds * 30
             run_ffmpeg([

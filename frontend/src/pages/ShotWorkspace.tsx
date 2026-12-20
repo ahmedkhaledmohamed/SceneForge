@@ -9,7 +9,7 @@ import GenerationLibrary from "../components/GenerationLibrary";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
 import { useGenerationReview } from "../components/GenerationReview";
-import { ModelCatalog, plannedPrice, withAudioPrice } from "../components/ModelPills";
+import { ModelCatalog, plannedPrice, reviewName, withAudioPrice } from "../components/ModelPills";
 import { useModels } from "../hooks";
 import type { Direction, Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
@@ -20,9 +20,7 @@ const number = (i: number) => String(i + 1).padStart(2, "0");
 const money = (v: number) =>
   v.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
 const label = (key: string) =>
-  key
-    .replace("fake-image", "Demo image")
-    .replace("fake-video", "Demo video")
+  key.startsWith("fake-") ? reviewName(key) : key
     .replace(/-/g, " ")
     .replace(/\b\w/g, (c) => c.toUpperCase())
     .replace("Gpt ", "GPT ");
@@ -48,6 +46,7 @@ type Props = {
 };
 type MotionControls = { subject?: string; camera?: string; end?: string; audio?: boolean };
 const cameraMoves = ["Locked camera", "Slow push in", "Pull back", "Pan left", "Pan right", "Orbit subject"];
+const previewMoves = [...cameraMoves.slice(0, -1), "Tilt up", "Tilt down"];
 type MotionDraft = { basis: "frame" | "current" | "custom" | "clip"; custom?: string };
 type Draft = { text: string; base: string };
 
@@ -972,7 +971,7 @@ export default function ShotWorkspace(props: Props) {
                     value={movement.subject ?? ""} onChange={e => adjust({subject:e.target.value})} /></label>
                   <label>Camera movement<input maxLength={1000} disabled={locked} placeholder="Describe a camera move"
                     value={movement.camera ?? ""} onChange={e => adjust({camera:e.target.value})} /></label>
-                  <div>{cameraMoves.map(move => <button key={move} disabled={locked} aria-pressed={movement.camera === move}
+                  <div>{(info?.backend === "fake" ? previewMoves : cameraMoves).map(move => <button key={move} disabled={locked} aria-pressed={movement.camera === move}
                     onClick={() => adjust({camera: movement.camera === move ? "" : move})}>{move}</button>)}</div>
                 </div>}
                 {assistant === key && sc && <CreativeAssistant key={key} prof={prof} slug={slug}
@@ -1067,7 +1066,9 @@ export default function ShotWorkspace(props: Props) {
                     )}
                   </div>
                   {info?.backend === "fake" && (
-                    <small>Free test pattern. Choose a creative model for real output.</small>
+                    <small>{video
+                      ? "Free non-AI preview. Only the camera moves. Choose a preset or try the default slow push in."
+                      : "Free non-AI preview. Compare sample landscapes to try the workflow. They won’t depict your subject."}</small>
                   )}
                   {info?.backend === "local" && (
                     <small>Local camera movement over this still via Ollama and FFmpeg.</small>
@@ -1355,7 +1356,7 @@ export default function ShotWorkspace(props: Props) {
                     {!noPrice && <b>{price === 0 ? "Free" : "~" + money(quantity * (plannedPrice(priced!, seconds, refCount) + endFee))}</b>}
                   </button>
                   <small>
-                    {!video && settings.auto_enhance
+                    {!video && settings.auto_enhance && info?.backend !== "fake"
                       ? "Image only. Text added at review"
                       : "Review before submitting"}
                     {info?.priced_at &&

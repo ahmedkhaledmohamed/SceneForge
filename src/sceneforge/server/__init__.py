@@ -286,7 +286,8 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     def auth_providers():
         if invite_only:
             return {"google": False, "github": False, "email": True, "invite_only": True,
-                    "chunk_uploads": foreground_jobs, "paid_media": bool(beta_limit()), "google_client_id": beta_google}
+                    "chunk_uploads": foreground_jobs, "google_client_id": beta_google,
+                    "paid_media": bool(beta_limit() and os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").strip())}
         return {
             "google": bool(google_client_id),
             "github": bool(github_client_id),
