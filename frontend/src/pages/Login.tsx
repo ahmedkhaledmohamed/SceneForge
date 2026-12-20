@@ -184,7 +184,7 @@ export default function Login() {
       {providers.invite_only && (
         <p className="muted">
           {providers.google_client_id ? "Use your invited Google account or sign in with email." : invite ? "Use your invited email to create a private workspace." : "Use your invitation link to create an account."}
-          {" "}{providers.paid_media ? "Paid media uses the shared beta budget." : "This preview uses free test patterns. Paid generation is disabled."}
+          {" "}{providers.paid_media ? "Paid media uses the shared beta budget." : "Try free, non-AI image and camera previews. Paid image and video generation is off."}
         </p>
       )}
       <div className="row" style={{ gap: 0, marginBottom: 16 }}>

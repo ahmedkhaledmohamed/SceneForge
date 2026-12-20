@@ -14,7 +14,7 @@ import Lightbox from "../components/Lightbox";
 import MaskEditor from "../components/MaskEditor";
 import { SkeletonProjectBoard } from "../components/Skeleton";
 import { toastError, toastOk } from "../components/toast";
-import { ModelPills, CostBadge } from "../components/ModelPills";
+import { ModelPills, CostBadge, reviewName } from "../components/ModelPills";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
 import type { CaptionResult, Character, ClipTarget, PlatformSpec, Project, ProjectClip, SavedPrompt, Scene, ShotListItem } from "../types";
 
@@ -975,8 +975,9 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       {quote.isFetching ? <p role="status">Checking the batch…</p> : quote.error ? (
         <p role="alert">{quote.error.message}</p>
       ) : estimate && <>
-        <p>{estimate.images} {estimate.images === 1 ? "image" : "images"} with {estimate.models.join(" or ")}.
+        <p>{estimate.images} {estimate.images === 1 ? "image" : "images"} with {estimate.models.map(reviewName).join(" or ")}.
           Existing images and selections stay in place.</p>
+        {estimate.models.includes("fake-image") && <p>These sample landscapes show different layouts. They won’t depict your subject.</p>}
         {"refine" in batch && batch.refine && (batch.refine.mask ? <>
           <RegionMask source={media(profile, slug, batch.refine.file)} mask={batch.refine.mask} />
           <p>Region edit · Inverted colors show the area sent for editing. The original stays in place.</p>
@@ -1113,11 +1114,13 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             </div>}
             <div style={{ minWidth: 0 }}>
               <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
-              <div>{row.seconds}s · {row.models.join(" or ")} · {row.planned_usd != null &&
+              <div>{row.seconds}s · {row.models.map(reviewName).join(" or ")} · {row.planned_usd != null &&
                 <>Est. ${row.planned_usd.toFixed(4)} · Max </>}${row.unit_usd.toFixed(4)}</div>
               <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
-              {!row.source && <p>Text to video · no frame will be sent.</p>}
-              {row.source && !row.settings.end_frame && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
+              {row.settings.preview_move && <p>Camera move · {row.settings.preview_move} over {row.source
+                ? "your selected frame" : "a sample landscape"}. The subject stays still.</p>}
+              {!row.source && !row.settings.preview_move && <p>Text to video · no frame will be sent.</p>}
+              {row.source && !row.settings.preview_move && !row.settings.end_frame && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
                 row.settings.frame_role === "reference" ? "Sent as a visual reference. The first frame may differ." :
                 "Sent as the starting frame."} No separate image references will be sent.</p>}
               {row.settings.end_frame && <p>The model receives both frames in this order.</p>}
@@ -1192,14 +1195,14 @@ function ProductionDialog({ project, onClose, refresh }: {
         <p role="alert">{quote.error.message}</p>
       ) : plan && <>
         {!changes && <p>No new requests are needed. Review existing clips and job history.</p>}
-        {plan.images > 0 && <p>{plan.images} new {plan.images === 1 ? "image" : "images"} with {plan.image.models.join(" or ")}
+        {plan.images > 0 && <p>{plan.images} new {plan.images === 1 ? "image" : "images"} with {plan.image.models.map(reviewName).join(" or ")}
           {" "}at ${plan.image.unit_usd.toFixed(4)} each.</p>}
         {plan.images > 0 && plan.image.enhancement && <p>
           {plan.image.enhancement.provider} ({plan.image.enhancement.model}) will expand the base prompts.
           {plan.image.enhancement.provider !== "ollama" && " Text estimates are included."}
         </p>}
         {plan.clips > 0 && <p>{plan.clips} new {plan.clips === 1 ? "clip" : "clips"} of {plan.seconds} seconds
-          {" "}with {plan.video.models.join(" or ")} at ${plan.video.unit_usd.toFixed(4)} each.</p>}
+          {" "}with {plan.video.models.map(reviewName).join(" or ")} at ${plan.video.unit_usd.toFixed(4)} each.</p>}
         {plan.clips > 0 && plan.video.models.includes("local-camera") && <LocalCameraNote />}
         {plan.rows.map(row => {
           const image = plan.image.rows.find(item => item.scene === row.scene_id);
@@ -1293,9 +1296,9 @@ function DirectorDialog({ project, character, onClose, refresh }: {
         {estimate.omitted_references.length > 0 && <p style={{ overflowWrap: "anywhere" }}>
           The selected model will skip {estimate.omitted_references.join(", ")} because of its reference limit.
         </p>}
-        <p>Generate up to {estimate.images} images with {estimate.image.models.join(" or ")}.
+        <p>Generate up to {estimate.images} images with {estimate.image.models.map(reviewName).join(" or ")}.
           Use the first image in each scene for up to {estimate.clips} clips of {estimate.seconds} seconds
-          each with {estimate.video.models.join(" or ")}.</p>
+          each with {estimate.video.models.map(reviewName).join(" or ")}.</p>
         {estimate.video.models.includes("local-camera") && <LocalCameraNote />}
         <b>{project.beta_media ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for text generation.</p>}

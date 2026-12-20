@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
-import { ModelPills, plannedPrice } from "../components/ModelPills";
+import { ModelPills, plannedPrice, reviewName } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
 import SaveResult from "../components/SaveResult";
 import { useModels } from "../hooks";
@@ -118,7 +118,9 @@ function QuickComposer({ prof }: { prof: string }) {
       <dialog ref={dialog} aria-label="Review generation" onClose={() => setReview(null)}>
         {quote && row && <>
           <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
-          <p>{(quote.models ?? row.models)?.join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
+          <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
+          {row.settings?.preview_move && <p>Camera move · {row.settings.preview_move}. The subject stays still.</p>}
+          {quote.models?.includes("fake-image") && <p>This creates sample landscapes to try the layout. It won’t depict your subject.</p>}
           <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.prompt}</p>
           {row.source && <p>{quote.frame_role === "skipped" ? "Image omitted" : quote.frame_role === "reference" ? "Visual reference" : "Starting image"} · {row.source.split("/").pop()}</p>}
           {!!row.references?.length && <p>Included references · {row.references.join(", ")}</p>}
@@ -157,7 +159,7 @@ function QuickComposer({ prof }: { prof: string }) {
                     loading="lazy"
                   />
                   <div className="cap">
-                    {img.model} · ${(img.cost_usd ?? 0).toFixed(3)}
+                    {reviewName(img.model)} · ${(img.cost_usd ?? 0).toFixed(3)}
                   </div>
                   <SaveResult prof={prof} file={img.file} />
                 </div>
@@ -180,7 +182,7 @@ function QuickComposer({ prof }: { prof: string }) {
                     style={{ width: "100%", borderRadius: 10 }}
                   />
                   <div className="cap" style={{ fontSize: "0.68rem", color: "var(--taupe)", padding: 4 }}>
-                    {clip.model}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · ${(clip.cost_usd ?? 0).toFixed(2)}
+                    {reviewName(clip.model)}{clip.camera && " · " + clip.camera} · {clip.duration_s?.toFixed(1)}s · ${(clip.cost_usd ?? 0).toFixed(2)}
                   </div>
                   <SaveResult prof={prof} file={clip.file} />
                 </div>

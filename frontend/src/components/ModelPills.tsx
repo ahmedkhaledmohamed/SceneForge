@@ -23,13 +23,13 @@ export function ModelPills({ kind, value, onChange, duration }: {
         style={{ width: "100%", maxWidth: "100%" }} onChange={e => onChange(e.target.value)}>
         {!selected && <option disabled value={value}>{models ? (kind === "video" && value === "auto" ? "Automatic selection" : value + " unavailable · choose a model") : "Loading models…"}</option>}
         {providers.map(provider => (
-          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider === "local" ? "On this server" : provider}>
+          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider === "local" ? "On this server" : provider === "fake" ? "Free previews" : provider}>
             {entries.filter(([, m]) => (m.backend ?? "Demo") === provider).map(([key, m]) => {
               const seconds = duration && m.estimates?.[duration] !== undefined
                 ? duration : m.default_seconds ?? 5;
               const price = m.estimates?.[seconds] ?? m.price;
               return <option key={key} value={key} disabled={!!m.preview_reason}>
-                {key}{m.preview_reason && " · Preview only"} · {m.price_unavailable ? "Price unavailable" : `~${usd.format(price)}`}{kind === "video" ? " / " + seconds + "s" : ""}
+                {reviewName(key)}{m.preview_reason && " · Preview only"} · {m.backend === "fake" ? "Free" : m.price_unavailable ? "Price unavailable" : `~${usd.format(price)}`}{kind === "video" ? " / " + seconds + "s" : ""}
                 {m.max_refs ? " · " + m.max_refs + " refs" : ""}
               </option>;
             })}
@@ -65,7 +65,13 @@ const makers: Record<string, string> = {
   google: "Google", openai: "OpenAI", bytedance: "ByteDance", "bytedance-seed": "ByteDance",
   "black-forest-labs": "Black Forest Labs", "x-ai": "xAI", minimax: "MiniMax",
 };
+export function reviewName(key: string) {
+  if (key === "fake-image") return "Layout preview (non-AI)";
+  if (key === "fake-video") return "Camera preview (non-AI)";
+  return key;
+}
 function displayName(key: string) {
+  if (key.startsWith("fake-")) return reviewName(key);
   return key.replace(/-or$/, "").replace(/^fake-/, "demo-").replace(/-/g, " ")
     .replace(/\b\w/g, c => c.toUpperCase()).replace("Gpt ", "GPT ").replace("Nano Banana", "Gemini Nano Banana");
 }

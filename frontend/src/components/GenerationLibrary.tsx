@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, media, profileMedia, type LibraryItem } from "../api";
 import type { Project, Scene } from "../types";
 import { toastOk } from "./toast";
+import { reviewName } from "./ModelPills";
 
 const filters = ["project", "kind", "scene", "character", "style", "model", "status"] as const;
 const filename = (row: LibraryItem, index: number) =>
@@ -38,7 +39,7 @@ export default function GenerationLibrary({ project, scene, locked, refresh, clo
   const visible = rows.filter(row =>
     (!favorite || row.favorite) && (!day || row.created.startsWith(day)) &&
     filters.every(key => !filter[key] || filter[key] === (key === "project" ? row.project || "@profile" : row[key])) &&
-    [row.title, row.scene, row.project_name, row.prompt, row.model, row.character, row.style]
+    [row.title, row.scene, row.project_name, row.prompt, row.model, reviewName(row.model), row.character, row.style]
       .some(text => text?.toLowerCase().includes(query.trim().toLowerCase())));
   const url = (row: LibraryItem) => row.project ? media(profile, row.project, row.file) : profileMedia(profile, row.file);
   function toggle(row: LibraryItem) {
@@ -129,7 +130,7 @@ export default function GenerationLibrary({ project, scene, locked, refresh, clo
           <img src={url(current)} alt={current.title}/> : <p>{current.status}</p>}
         <div>
           <h2>{current.title}</h2>
-          <small>{[current.project_name, current.kind, current.model, current.created.slice(0,10)].filter(Boolean).join(" · ")}</small>
+          <small>{[current.project_name, current.kind, reviewName(current.model), current.created.slice(0,10)].filter(Boolean).join(" · ")}</small>
           <p>{current.prompt}</p>
           {current.available && <>
             <a href={url(current)} download={current.file.split("/").at(-1)}>Download original</a>
@@ -155,7 +156,7 @@ export default function GenerationLibrary({ project, scene, locked, refresh, clo
             key === "project" ? row.project ? row.project_name : "Profile references" : row[key]]));
           return <select key={key} aria-label={key} value={filter[key] ?? ""} onChange={e => change({...filter,[key]:e.target.value})}>
             <option value="">Any {key}</option>
-            {[...values].filter(([value]) => value).map(([value,label]) => <option key={value} value={value}>{label}</option>)}
+            {[...values].filter(([value]) => value).map(([value,label]) => <option key={value} value={value}>{key === "model" ? reviewName(label) : label}</option>)}
           </select>;
         })}
         <input type="date" aria-label="Created on" value={day} onChange={e => date(e.target.value)}/>

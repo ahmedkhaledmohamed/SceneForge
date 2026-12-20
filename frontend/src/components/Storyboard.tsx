@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, media, profileMedia, type AssistantReply } from "../api";
 import type { ModelInfo, Project, Scene } from "../types";
 import CreativeAssistant from "./CreativeAssistant";
-import { plannedPrice } from "./ModelPills";
+import { plannedPrice, reviewName as modelName } from "./ModelPills";
 import { toastOk } from "./toast";
 
 const formats = ["wide", "hero", "detail", "overhead", "transition", "broll"];
@@ -37,7 +37,6 @@ export default function Storyboard({
 }) {
   const { profile, slug } = p;
   const sceneName = "Scene " + (p.scenes.indexOf(scene) + 1);
-  const modelName = (id: string) => id.replace("fake-image", "Demo Image").replace("fake-video", "Demo Video");
   const dialog = useRef<HTMLDialogElement>(null);
   const cache = useQueryClient();
   const [busy, wait] = useState(false);

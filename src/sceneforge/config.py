@@ -152,25 +152,26 @@ MODELS = {
     "fake-image": {
         "kind": "image",
         "backend": "fake",
-        "id": "lavfi/color",
+        "id": "preview/landscape",
         "supports_mask": True,
         "price": 0.0,
         "max_refs": 14,
-        "resolutions": ["720x1280"],
+        "resolutions": ["720x1280", "1280x720"],
         "params": [],
-        "notes": "test backend (ffmpeg)",
+        "notes": "Free non-AI layouts. Each option shows a different sample landscape.",
     },
     "fake-video": {
         "kind": "video",
         "backend": "fake",
-        "id": "lavfi/testsrc",
+        "id": "preview/camera",
         "price": 0.0,
-        "supports_i2v": False,
+        "supports_i2v": True,
         "supports_text_video": True,
-        "resolutions": ["720x1280"],
-        "durations": [5],
+        "resolutions": ["720x1280", "1280x720"],
+        "default_seconds": 4,
+        "durations": [3, 4, 5, 6, 7, 8],
         "params": [],
-        "notes": "test backend (ffmpeg)",
+        "notes": "Free non-AI camera preview over a still. Subject motion is unavailable.",
     },
 }
 
@@ -591,11 +592,10 @@ def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=Fa
         if kind == "video":
             if type(seconds) is not int or seconds <= 0:
                 raise ValueError("Choose a positive whole number of seconds.")
-            if model["backend"] != "fake":
-                if seconds not in model.get("durations", [5]):
-                    raise ValueError(f"{key} does not support {seconds}-second clips.")
-                if seconds != 5 and "price_per_s" not in model:
-                    raise ValueError(f"Only five-second pricing is available for {key}.")
+            if seconds not in model.get("durations", [5]):
+                raise ValueError(f"{key} does not support {seconds}-second clips.")
+            if model["backend"] != "fake" and seconds != 5 and "price_per_s" not in model:
+                raise ValueError(f"Only five-second pricing is available for {key}.")
             if "price_per_s" in model:
                 price = video_charge(model, seconds, end_frame=end_frame, generate_audio=generate_audio)
         if not math.isfinite(price) or price < 0:

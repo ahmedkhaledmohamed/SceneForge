@@ -188,7 +188,7 @@ export const api = {
       confirmation: string; cost_usd: number; planned_usd?: number; models?: string[];
       spent_usd: number; budget_usd: number; profile_remaining?: number;
       beta?: { remaining: number; unavailable?: boolean };
-      rows: { prompt: string; models?: string[]; seconds?: number; source?: string;
+      rows: { prompt: string; models?: string[]; seconds?: number; source?: string; settings?: { preview_move?: string };
         references?: string[]; omitted_references?: string[] }[];
     }>(`/profiles/${prof}/quick-generate/estimate`, { method: "POST", body: form }),
   quickGenerate: (prof: string, form: FormData) =>
