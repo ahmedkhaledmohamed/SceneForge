@@ -1,3 +1,4 @@
+import { Picker, useDecision } from "../components/Controls";
 import { RegionMask } from "../components/MaskEditor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -18,11 +19,8 @@ import JobBanner, { hasPendingCharge } from "../components/JobBanner";
 import { toastError, toastOk } from "../components/toast";
 
 const number = (i: number) => String(i + 1).padStart(2, "0");
-const label = (key: string) =>
-  key.startsWith("fake-") ? reviewName(key) : key
-    .replace(/-/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase())
-    .replace("Gpt ", "GPT ");
+const label = reviewName;
+const layerName = (scope: string) => scope === "scene" ? "Shot" : scope === "shot" ? "Angle" : label(scope);
 type Props = {
   project: Project;
   profile?: ProfileDoc;
@@ -60,6 +58,7 @@ export default function ShotWorkspace(props: Props) {
   const file = (f: string) => media(prof, slug, f);
   const namedProfile = !prof.startsWith("_personal-");
   const cache = useQueryClient();
+  const decision = useDecision();
   const [collection, setCollection] = useState("");
   const [library, openAssets] = useState(false);
   const [board, showBoard] = useState(false);
@@ -116,7 +115,12 @@ export default function ShotWorkspace(props: Props) {
   });
   const model = choices[mode];
   const info = models.data?.[model];
-  const seconds = video ? length ?? info?.default_seconds ?? 5 : 5;
+  const kept = p.clips.filter(c => c.kept && c.status === "completed" && c.model === choices.video);
+  const firstDuration = kept[0]?.seconds;
+  const projectDuration = firstDuration && kept.every(c => c.seconds === firstDuration) &&
+    models.data?.[choices.video]?.estimates[firstDuration] != null ? firstDuration : undefined;
+  const duration = length ?? projectDuration;
+  const seconds = video ? duration ?? info?.default_seconds ?? 5 : 5;
   const [assistant, openAssistant] = useState("");
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [textModes, setTextModes] = useState<Record<string, boolean>>({});
@@ -163,6 +167,7 @@ export default function ShotWorkspace(props: Props) {
     ),
   ];
   const takes = [...stills, ...clips];
+  const takeName = (i: number) => i < stills.length ? "Image " + (i + 1) : "Clip " + (i - stills.length + 1);
   const lastCount = useRef({ scene: sc?.id, shotId, count: takes.length });
   useEffect(() => {
     const last = lastCount.current;
@@ -223,7 +228,7 @@ export default function ShotWorkspace(props: Props) {
   const basePrice = priced?.estimates[seconds];
   const price = basePrice == null ? undefined : basePrice + endFee;
   const endChoices = scenes.flatMap((scene, i) => scene.images.map((image, j) => ({
-    file: image.file, name: "Scene " + (i+1) + " · Image " + (j+1),
+    file: image.file, name: "Shot " + (i+1) + " · Image " + (j+1),
   })));
   const [unreadableEnd, setUnreadableEnd] = useState("");
   const absentEnd = movement.end && !endChoices.some(item => item.file === movement.end);
@@ -343,14 +348,14 @@ export default function ShotWorkspace(props: Props) {
         shots: source.map((s) => (s.id === shotId ? { ...s, direction: { ...s.direction, text } } : s)),
       });
     } else {
-      if (!text.trim()) throw new Error("Describe the scene first.");
+      if (!text.trim()) throw new Error("Describe the shot first.");
       await patch({ description: text });
     }
     await refresh();
     const refreshed = cache.getQueryData<Project>(["project", prof, slug])?.scenes.find(s => s.id === sc.id);
     const current = shot ? refreshed?.shots?.find(s => s.id === shotId)?.direction.text : refreshed?.description;
     if (current !== text)
-      throw new Error("Couldn’t verify the saved prompt. Check the scene before generating.");
+      throw new Error("Couldn’t verify the saved prompt. Check the shot before generating.");
     reset();
   }
   function reset() {
@@ -380,14 +385,23 @@ export default function ShotWorkspace(props: Props) {
       props.reviewVideo(clip.id);
     }
   }
-  function remix() {
+  function remix(confirmed = false) {
     if (!view) return;
     const kind = playing ? "video" : "image";
     const id = draftKey(kind);
     const original = !playing && typeof view.meta.draft === "string" ? view.meta.draft : view.prompt;
-    if (drafts[id] && drafts[id].text !== original && !window.confirm("Replace the current draft with this take’s prompt?")) return;
-    if (!playing && typeof view.meta.draft !== "string" &&
-        !window.confirm("This older take only has the full prompt. Check for repeated context before generating.")) return;
+    const replaceDraft = drafts[id] && drafts[id].text !== original;
+    const fullPrompt = !playing && typeof view.meta.draft !== "string";
+    if (!confirmed && (replaceDraft || fullPrompt)) {
+      decision.ask({
+        title: replaceDraft ? "Replace your draft?" : "Use the full prompt?",
+        detail: (replaceDraft ? "Your unsaved draft will be replaced. " : "") +
+          (fullPrompt ? "This older image has the full prompt. Check for repeated direction before generating."
+            : "The existing result will stay in this shot."),
+        accept: replaceDraft ? "Replace draft" : "Use prompt", apply: () => remix(true),
+      });
+      return;
+    }
     setMode(kind);
     if (playing) setTextModes(all => ({...all, [id]: !playing.source_images.length}));
     if (playing) setControls(all => ({ ...all, [id]: originalMotion }));
@@ -416,6 +430,11 @@ export default function ShotWorkspace(props: Props) {
   const sequenceUrl = path + "?tab=sequence" + (sc ? "&scene=" + encodeURIComponent(sc.id) : "");
   const noPrice = models.isError || info?.kind !== mode || info.price_unavailable || price == null ||
     (info.expires_at != null && info.expires_at * 1000 <= Date.now());
+  function estimateFor(duration: number, count: number) {
+    if (noPrice || !priced || priced.estimates[duration] == null) return "Price unavailable";
+    const estimate = count * (plannedPrice(priced, duration, refCount) + endFee);
+    return estimate === 0 ? "Free" : "~" + money(estimate);
+  }
   const needsProvider =
     providers &&
     ((info?.backend === "runpod" && !providers.has_runpod) ||
@@ -444,9 +463,10 @@ export default function ShotWorkspace(props: Props) {
         }
       }}
     >
+      {decision.dialog}
       {repeat.dialog}
       {board && sc && <Storyboard project={p} scene={sc} locked={locked} canPlan={!denied}
-        models={models.data} choices={choices} seconds={length} remaining={budgetPending ? undefined : remaining}
+        models={models.data} choices={choices} seconds={duration} remaining={budgetPending ? undefined : remaining}
         refresh={refresh} close={() => showBoard(false)}
         open={id => { focusScene(id); showBoard(false); }} />}
       {library && <GenerationLibrary project={p} scene={sc} locked={locked} refresh={refresh} close={() => openAssets(false)} />}
@@ -456,10 +476,13 @@ export default function ShotWorkspace(props: Props) {
             <Brand />
           </Link>
           <span>/</span>
-          <button onClick={props.openSettings}>
-            {p.name}
-            <Icon name="down" size={14} />
-          </button>
+          <div className="project-crumb">
+            {namedProfile && <Link to={home}>{profile?.name ?? prof}</Link>}
+            <button onClick={props.openSettings} title="Project settings and costs">
+              <span>{p.name}</span>
+              <Icon name="down" size={14} />
+            </button>
+          </div>
         </div>
         <nav>
           <Link
@@ -483,7 +506,7 @@ export default function ShotWorkspace(props: Props) {
           </Link>
           <Link to={path + "?tab=scenes"} title="Production tools, batch jobs and spending">
             <Icon name="grid" />
-            <span>Production</span>
+            <span>Tools</span>
           </Link>
           <Link className="avatar" title="Provider settings" to={"/" + prof + "/settings"}>
             {(profile?.name || p.name).slice(0, 1).toUpperCase()}
@@ -499,43 +522,39 @@ export default function ShotWorkspace(props: Props) {
         <section className="studio-sequence">{props.children}</section>
       ) : (
         <main className="work-grid">
-          <aside className="scene-list" data-project={p.name}>
+          <aside className="scene-list" aria-label="Shots">
             <div className="section-line">
-              <strong>
-                Scenes <small>{scenes.length}</small>
-              </strong>
-              <button aria-label="Add scene" disabled={locked} onClick={() => add("scene")}>
+              <strong>Shots <small>{scenes.length}</small></strong>
+              <button aria-label="New shot" title="New shot" disabled={locked} onClick={() => add("scene")}>
                 <Icon name="plus" />
               </button>
             </div>
             <div className="scene-items">
               {scenes.map((s, i) => {
                 const thumb = s.images[s.selected_image ?? -1] ?? s.images[0];
+                const count = (s.clips ?? []).filter(c => c.status === "completed").length +
+                  p.clips.filter(c => c.status === "completed" && !c.meta.take_source &&
+                    (c.source_images.length ? s.images.some(image => c.source_images[0] === image.file)
+                      : c.context?.scene_id === s.id)).length;
+                const images = s.images.length;
                 return (
-                  <button
-                    key={s.id}
-                    className="scene-item"
-                    aria-pressed={s === sc}
-                    onClick={() => {
-                      if (sc !== s) focusScene(s.id);
-                    }}
-                  >
+                  <button key={s.id} className="scene-item" aria-pressed={s === sc} title={s.description}
+                    aria-label={"Shot " + number(i)} onClick={() => { if (sc !== s) focusScene(s.id); }}>
                     <span className="scene-thumb">
-                      {thumb ? <img src={file(thumb.file)} alt="" /> : <Icon name="photo" />}
+                      {thumb ? <img loading="lazy" src={file(thumb.file)} alt="" /> : <Icon name="photo" />}
                       <b>{number(i)}</b>
                     </span>
-                    <span>Scene {number(i)}</span>
+                    <span className="shot-info">
+                      <strong>Shot {number(i)}</strong>
+                      <small>{images ? images + (images === 1 ? " image" : " images") : "No images"}</small>
+                      {count > 0 && <small><Icon name="play" size={12} />{count} {count === 1 ? "clip" : "clips"}</small>}
+                    </span>
                   </button>
                 );
               })}
-              <button className="add-scene" disabled={locked} onClick={() => add("scene")}>
-                <Icon name="plus" />
-                New scene
-              </button>
             </div>
             <Link className="all-projects" to={home}>
-              <Icon name="back" />
-              Projects
+              <Icon name="back" /> Projects
             </Link>
           </aside>
           {!sc ? (
@@ -543,40 +562,30 @@ export default function ShotWorkspace(props: Props) {
               <Icon name="frame" size={36} />
               <h1>What’s the opening shot?</h1>
               <button className="action" onClick={() => add("scene")}>
-                Create first scene
+                Create first shot
               </button>
-              {!p.private_beta && <Link to={path + "?tab=scenes"}>Plan scenes with AI Director</Link>}
+              {!p.private_beta && <Link to={path + "?tab=scenes"}>Plan shots with AI Director</Link>}
             </div>
           ) : (
             <>
               <section className="screen">
                 <div className="section-line">
                   <div className="shot-title">
-                    <strong>Scene {number(scenes.indexOf(sc))}</strong>
-                    <Icon name="right" size={14} />
-                    <select
-                      aria-label="Current shot"
-                      value={shotId ?? ""}
-                      disabled={locked}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        run(async () => {
-                          await patch({ active_shot: id || null });
-                          focusScene(sc.id);
-                        });
-                      }}
-                    >
-                      <option value="">Main shot</option>
-                      {source.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                    <button title="Add shot" aria-label="Add shot" disabled={locked} onClick={() => add("shot")}>
-                      <Icon name="plus" />
+                    <strong>Shot {number(scenes.indexOf(sc))}</strong>
+                    {!!source.length && <Picker label="Current angle" value={shotId ?? ""} disabled={locked}
+                      options={[{value: "", label: "Original angle"}, ...source.map(s => ({value:s.id, label:s.name}))]}
+                      onChange={id => run(async () => {
+                        await patch({ active_shot: id || null });
+                        focusScene(sc.id);
+                      })} />}
+                    <button className="new-angle" title="Try a new angle with the same shot direction"
+                      aria-label="Add angle" disabled={locked} onClick={() => add("shot")}>
+                      <Icon name="plus" size={15} /><span>Angle</span>
                     </button>
                   </div>
+                  <button className="jump-prompt" onClick={() => document.getElementById("shot-prompt")?.focus()}>
+                    Prompt
+                  </button>
                   <button disabled={locked} onClick={() => props.openDirection(sc.id)}>
                     <Icon name="layers" />
                     Context
@@ -589,7 +598,7 @@ export default function ShotWorkspace(props: Props) {
                       {renderTake(view)}
                       {compare && other && <div className="compare-labels">
                         <span>Pinned · {takes.indexOf(other) + 1}</span>
-                        <span>Take {takes.indexOf(view) + 1}</span>
+                        <span>{takeName(takes.indexOf(view))}</span>
                       </div>}
                       <div className="view-actions">
                         {expanded && other && <>
@@ -622,13 +631,13 @@ export default function ShotWorkspace(props: Props) {
                 {compare && other && view && <details className="take-differences">
                   <summary>{other.prompt === view.prompt ? "Same prompt" : "Compare prompts"} · {takeCost(other)} / {takeCost(view)}</summary>
                   <div>{[other, view].map(t => <section key={t.file}>
-                    <b>Take {takes.indexOf(t)+1} · {label(t.model)}</b>
+                    <b>{takeName(takes.indexOf(t))} · {label(t.model)}</b>
                     <p>{t.prompt}</p>
                   </section>)}</div>
                 </details>}
                 <div className="under-screen">
                   <span>
-                    {view && label(view.model)}{" "}
+                    {view && takeName(takes.indexOf(view)) + " · " + label(view.model)}{" "}
                     {view &&
                       (playing
                         ? " · " + (playing.duration_s ?? seconds).toFixed(1) + "s"
@@ -638,11 +647,11 @@ export default function ShotWorkspace(props: Props) {
                     <button disabled={locked || denied}
                       onClick={() => repeat.open(() => api.upgradeImage(prof, slug, sc.id, frame.index,
                         { model: frame.model, repeat_from: frame.file }))}
-                      title="Review the saved prompt, references, format and model for a new take">Use saved inputs</button>}
-                  {(view?.prompt || clipInput) && <button onClick={remix}
+                      aria-label="Use saved inputs" title="Review the saved prompt, references, format and model">Repeat</button>}
+                  {(view?.prompt || clipInput) && <button onClick={() => remix()}
                     disabled={pending || (playing ? !frame && !priorClip?.context?.scene_id : shot?.direction.mode === "exclude")}
                     title={playing ? "Reuse the motion and available model settings" :
-                      "Edit the prompt with current memory and references"}>{playing ? "Remix" : "Remix with current memory"}</button>}
+                      "Edit the prompt with current memory and references"}>{playing ? "Remix clip" : "Remix"}</button>}
                   {priorClip && <>
                     <button disabled={locked} aria-pressed={priorClip.kept}
                       onClick={() => run(() => api.keepClip(prof, slug, priorClip.id, !priorClip.kept))}>
@@ -709,7 +718,7 @@ export default function ShotWorkspace(props: Props) {
                           <Icon name="check" />
                           {selected === frame ? "Selected" : "Select frame"}
                         </button>
-                        <button
+                        <button className="animate-frame"
                           onClick={() => {
                             setMode("video");
                             document.getElementById("shot-prompt")?.focus();
@@ -740,7 +749,7 @@ export default function ShotWorkspace(props: Props) {
                 </div>}
                 <div className="section-line take-controls">
                   <strong>
-                    Takes <small>{takes.length}</small>
+                    {stills.length} {stills.length === 1 ? "image" : "images"} · {clips.length} {clips.length === 1 ? "clip" : "clips"}
                   </strong>
                   {view && <button onClick={() => historyDialog.current?.showModal()}>Details</button>}
                   {other && (
@@ -797,7 +806,7 @@ export default function ShotWorkspace(props: Props) {
                   {takes.map((t,i) => <article key={t.file}>
                     <div className="section-line">
                       <button disabled={t === anchor} onClick={() => { pick(t.file); historyDialog.current?.close(); }}>
-                        Take {i+1} · {label(t.model)}
+                        {takeName(i)} · {label(t.model)}
                       </button>
                       <a download href={file(t.file)}>Download</a>
                     </div>
@@ -822,9 +831,12 @@ export default function ShotWorkspace(props: Props) {
                         if ("source_images" in t) { e.preventDefault(); return; }
                         e.dataTransfer.setData("application/x-sceneforge-take", t.file);
                       }}
-                      aria-label={"View take " + (i + 1)}
+                      aria-label={"View " + takeName(i).toLowerCase()}
                       aria-pressed={t === view}
-                      onClick={() => pick(t.file)}
+                      onClick={() => {
+                        pick(t.file);
+                        setMode("source_images" in t ? "video" : "image");
+                      }}
                     >
                       {"source_images" in t ? (
                         <>
@@ -834,7 +846,7 @@ export default function ShotWorkspace(props: Props) {
                       ) : (
                         <img src={file(t.file)} draggable={false} alt="" />
                       )}
-                      <span className="take-number">{t.meta.favorite ? "★ " : ""}{t === anchor ? "Pinned" : number(i)}</span>
+                      <span className="take-number">{t.meta.favorite ? "★ " : ""}{t === anchor ? "Pinned" : takeName(i)}</span>
                       {t === selected && (
                         <b>
                           <Icon name="check" size={13} />
@@ -886,6 +898,7 @@ export default function ShotWorkspace(props: Props) {
                   } else attach(e.dataTransfer.files);
                 }}
               >
+                <div className="composer-fields">
                 <div className="mode">
                   <button aria-pressed={!video} onClick={() => setMode("image")}>
                     <Icon name="photo" />
@@ -904,7 +917,7 @@ export default function ShotWorkspace(props: Props) {
                   {incompatibleAspect && <span role="alert">Choose a supported project format · {info?.aspect_ratios?.join(" or ")}</span>}
                   {textOnly && <small>{!info?.supports_text_video ? "Choose a text-to-video model or select an image." :
                     movement.end ? "Remove the ending frame to use text only." :
-                    "No images will be sent. Describe your scene in the motion prompt."}</small>}
+                    "No images will be sent. Describe your shot in the motion prompt."}</small>}
                   {frame && !textOnly && <div className="motion-source">
                     <img key={frame.file} src={file(frame.file)} alt="Source frame"
                       onLoad={() => setMissingFrame("")} onError={() => setMissingFrame(frame.file)} />
@@ -962,7 +975,7 @@ export default function ShotWorkspace(props: Props) {
                     {JSON.stringify(originalLayers) !== JSON.stringify(context.layers) &&
                       <p><b>Before</b> · {Object.values(originalLayers).join("\n") || "Motion only"}</p>}
                     {Object.entries(context.layers).map(([scope, value]) => value &&
-                      <p key={scope}><b>{label(scope)}</b> · {value}</p>)}
+                      <p key={scope}><b>{layerName(scope)}</b> · {value}</p>)}
                     <p><b>Proposed prompt</b> · {[...Object.values(context.layers), motionText].filter(Boolean).join("\n")}</p>
                     {!textOnly && !!references.length && <p>Used to create the image · {references.join(", ")}. These files are not sent separately.</p>}
                     {!textOnly && !!skipped.length && <p>Skipped when creating the image · {skipped.join(", ")}</p>}
@@ -992,7 +1005,7 @@ export default function ShotWorkspace(props: Props) {
                 <div className="prompt">
                   <div className="section-line">
                     <label htmlFor="shot-prompt">
-                      {video ? "Motion prompt" : shot ? "Shot direction" : "Prompt"}
+                      {video ? "Motion prompt" : shot ? "Angle direction" : "Prompt"}
                     </label>
                     {canAssist && <button disabled={locked || denied || (!video && (!!direction || shot?.direction.mode === "exclude"))}
                       onClick={() => openAssistant(key)}>Assistant</button>}
@@ -1011,8 +1024,8 @@ export default function ShotWorkspace(props: Props) {
                       video
                         ? "Describe the action and camera movement…"
                         : shot
-                          ? "Add direction for this shot…"
-                          : "Describe the scene…"
+                          ? "Describe how this angle differs…"
+                          : "Describe the shot…"
                     }
                     value={text}
                     onChange={(e) =>
@@ -1025,7 +1038,7 @@ export default function ShotWorkspace(props: Props) {
                   {shot && !video && (
                     <small>
                       {shot.direction.mode === "exclude"
-                        ? "Shot direction excluded. Change it in Context."
+                        ? "Angle direction excluded. Change it in Context."
                         : sc.description}
                     </small>
                   )}
@@ -1043,31 +1056,24 @@ export default function ShotWorkspace(props: Props) {
                       }
                     }} />
                   <div className="format">
-                    <select aria-label="Project aspect ratio" title="Format for future generations" disabled={locked}
-                      value={settings.aspect} onChange={event => {
-                        const aspect = event.target.value;
-                        if (window.confirm("Change the project to " + aspect + " for future generations? Existing files keep their dimensions."))
-                          run(() => api.patchProject(prof, slug, { aspect, previous_aspect: settings.aspect }));
-                      }}>
-                      <option>16:9</option><option>9:16</option>
-                    </select>
+                    <Picker label="Project aspect ratio" disabled={locked} value={settings.aspect}
+                      options={[{value:"9:16", label:"9:16", detail:"Portrait"}, {value:"16:9", label:"16:9", detail:"Landscape"}]}
+                      onChange={aspect => decision.ask({
+                        title: "Switch to " + aspect + "?",
+                        detail: "New images and clips in this project will use the new format. Existing files keep their dimensions.",
+                        accept: "Change format",
+                        apply: () => run(() => api.patchProject(prof, slug, { aspect, previous_aspect: settings.aspect })),
+                      })} />
                     {video ? (
-                      <select
-                        aria-label="Duration"
-                        value={seconds}
-                        onChange={(e) => setLength(Number(e.target.value))}
-                      >
-                        {Object.keys(info?.estimates ?? {}).map((s) => (
-                          <option key={s} value={s}>
-                            {s} seconds
-                          </option>
-                        ))}
-                      </select>
+                      <Picker label="Duration" value={String(seconds)} disabled={locked}
+                        options={Object.keys(info?.estimates ?? {}).map(s => ({
+                          value:s, label:s + (s === "1" ? " second" : " seconds"),
+                          detail: estimateFor(Number(s), 1),
+                        }))} onChange={s => setLength(Number(s))} />
                     ) : (
-                      <select aria-label="Image variations" value={variations} disabled={locked}
-                        onChange={e => setVariations(Number(e.target.value))}>
-                        {[1,2,3,4].map(n => <option key={n} value={n}>{n} {n === 1 ? "image" : "images"}</option>)}
-                      </select>
+                      <Picker label="Image variations" value={String(variations)} disabled={locked}
+                        options={[1,2,3,4].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images"),
+                          detail:estimateFor(seconds, n)}))} onChange={n => setVariations(Number(n))} />
                     )}
                   </div>
                   {info?.backend === "fake" && (
@@ -1081,10 +1087,10 @@ export default function ShotWorkspace(props: Props) {
                 </div>
                 {!video && (
                   <details className="memory" open={showMemory} onToggle={e => setShowMemory(e.currentTarget.open)}>
-                    <summary>Saved context{character ? " · " + character.name : layers.length ? " · " + layers.map(([scope]) => label(scope)).join(", ") : ""}</summary>
+                    <summary>Saved context{character ? " · " + character.name : layers.length ? " · " + layers.map(([scope]) => layerName(scope)).join(", ") : ""}</summary>
                     <p>Changes apply to future images. Review the final prompt and references before generating.</p>
                     {characters.length > 0 && (
-                      <label>Character for this scene
+                      <label>Character for this shot
                         <select disabled={locked} value={sc.character_id ?? ""} onChange={event => {
                           const id = event.target.value;
                           run(() => patch({ character_id: id || null, previous_character_id: sc.character_id }));
@@ -1099,18 +1105,18 @@ export default function ShotWorkspace(props: Props) {
                     {namedProfile && <Link to={home + "#characters"}>Manage profile characters</Link>}
                     {p.saved_profile_direction && shot?.locked_layers == null && <p>This restored project keeps the profile direction from its backup.</p>}
                     {shot?.locked_layers != null && <strong>This shot uses a saved copy of shared direction.</strong>}
-                    {layers.map(([scope, value]) => <div key={scope}><strong>{label(scope)}</strong><p>{value}</p></div>)}
+                    {layers.map(([scope, value]) => <div key={scope}><strong>{layerName(scope)}</strong><p>{value}</p></div>)}
                     {style && <div><strong>Visual style</strong><p>{style}</p></div>}
                     {!layers.length && !style && <p>No shared direction applied.</p>}
-                    <button disabled={locked} onClick={() => props.openDirection(sc.id)}>Edit scene and shot context</button>
+                    <button disabled={locked} onClick={() => props.openDirection(sc.id)}>Edit shot and angle context</button>
                     {p.direction && p.direction.mode !== "exclude" && (
                       <div className="shared-direction">
                         <CreativeDetails scope="project" value={direction?.details ?? p.direction.details}
                           onChange={details => setDirection({ text: direction?.text ?? p.direction!.text, details,
                             base: direction?.base ?? p.direction })} />
-                        <label htmlFor="studio-direction">Direction for all scenes</label>
+                        <label htmlFor="studio-direction">Direction for all shots</label>
                         <textarea id="studio-direction" maxLength={4000} disabled={locked}
-                          placeholder="Lighting, location, palette or details to keep across scenes"
+                          placeholder="Lighting, location, palette or details to keep across shots"
                           value={direction?.text ?? p.direction.text}
                           onChange={e => setDirection({ ...direction, text: e.target.value, base: direction?.base ?? p.direction })} />
                         <button disabled={locked || !projectText.trim() || memories.isLoading ||
@@ -1123,7 +1129,7 @@ export default function ShotWorkspace(props: Props) {
                         {memories.isError && <p>Could not load saved direction.</p>}
                         {!!memories.data?.length && <details>
                           <summary>Reusable direction · {memories.data.length}</summary>
-                          <p>Append text to your draft, then save direction to apply it to all scenes.</p>
+                          <p>Append text to your draft, then save direction to apply it to all shots.</p>
                           {memories.data.map(entry => {
                             const next = [projectText.trim(), entry.text].filter(Boolean).join("\n");
                             return <div className="memory-entry" key={entry.id}>
@@ -1134,11 +1140,13 @@ export default function ShotWorkspace(props: Props) {
                                   {next.length > 4000 ? "Over 4,000 characters" : projectText.includes(entry.text) ? "Already included" : "Append to draft"}
                                 </button>
                                 <button disabled={locked} onClick={() => {
-                                  if (window.confirm("Remove this text from the profile library? Existing projects keep their copies."))
-                                    run(async () => {
+                                  decision.ask({
+                                    title: "Remove saved direction?", detail: "Existing projects will keep their copies.",
+                                    accept: "Remove", destructive: true, apply: () => run(async () => {
                                       await api.deletePrompt(prof, entry.id);
                                       await cache.invalidateQueries({ queryKey: ["prompts", prof] });
-                                    });
+                                    }),
+                                  });
                                 }}>Remove</button>
                               </div>
                             </div>;
@@ -1192,11 +1200,15 @@ export default function ShotWorkspace(props: Props) {
                           </button>
                         ))}
                         {p.refs.map((r, i) => (
-                          <button key={r.file} disabled={locked} title={"All scenes · " + r.label}
+                          <button key={r.file} disabled={locked} title={"All shots · " + r.label}
                             aria-label={"Remove project reference " + r.label}
                             onClick={() => {
-                              if (window.confirm(`Remove “${r.label}” from all scenes in this project?`))
-                                run(() => api.deleteProjectRef(prof, slug, i, r.file));
+                              decision.ask({
+                                title: "Remove " + (r.label || "this reference") + "?",
+                                detail: "This will remove it from every shot in this project.",
+                                accept: "Remove reference", destructive: true,
+                                apply: () => run(() => api.deleteProjectRef(prof, slug, i, r.file)),
+                              });
                             }}>
                             <img src={file(r.file)} alt={r.label} />
                             <Icon name="close" size={14} />
@@ -1273,8 +1285,8 @@ export default function ShotWorkspace(props: Props) {
                       {!!assets.data?.length && <>
                         <label>Apply the next reference to</label>
                         <div className="scope-switch">
-                          <button aria-pressed={!allScenes} onClick={() => setAllScenes(false)}>This scene</button>
-                          <button aria-pressed={allScenes} onClick={() => setAllScenes(true)}>All scenes</button>
+                          <button aria-pressed={!allScenes} onClick={() => setAllScenes(false)}>This shot</button>
+                          <button aria-pressed={allScenes} onClick={() => setAllScenes(true)}>All shots</button>
                         </div>
                         {!!collections.length && <select value={collection} aria-label="Reference collection"
                           onChange={e => { setCollection(e.target.value); setFilter(""); }}>
@@ -1284,10 +1296,10 @@ export default function ShotWorkspace(props: Props) {
                         {!!members.length && <div className="memory-entry">
                           <button disabled={locked || members.length > 32} onClick={() => run(async () => {
                             await api.applyCollection(prof, slug, allScenes ? null : sc.id, members.map(a => a.id));
-                            toastOk("Added " + members.length + " references to " + (allScenes ? "all scenes" : "this scene"));
-                          })}>Add entire collection ({members.length}) to {allScenes ? "all scenes" : "this scene"}</button>
+                            toastOk("Added " + members.length + " references to " + (allScenes ? "all shots" : "this shot"));
+                          })}>Add entire collection ({members.length}) to {allScenes ? "all shots" : "this shot"}</button>
                           {members.length > 32 ? <p>Add up to 32 at once. Select individual images below.</p> :
-                            info && <p>This scene will use {Math.min(refCount + members.length, info.max_refs ?? 0)} of {refCount + members.length} references
+                            info && <p>This shot will use {Math.min(refCount + members.length, info.max_refs ?? 0)} of {refCount + members.length} references
                               {!noPrice && " · ~" + money(plannedPrice(info, seconds, refCount + members.length)) + " per image"}.</p>}
                         </div>}
                         <input type="search" aria-label="Search visual library" placeholder="Search by name or category"
@@ -1300,7 +1312,7 @@ export default function ShotWorkspace(props: Props) {
                             onClick={() => run(async () => {
                               if (allScenes) await api.projectRefFromAsset(prof, slug, asset.id);
                               else await api.refFromAsset(prof, slug, sc.id, asset.id);
-                              toastOk(allScenes ? "Added to all scenes" : "Added to this scene");
+                              toastOk(allScenes ? "Added to all shots" : "Added to this shot");
                             })}>
                             <img loading="lazy" src={profileMedia(prof, asset.file)} alt="" />
                             {asset.label}
@@ -1317,16 +1329,12 @@ export default function ShotWorkspace(props: Props) {
                     </small>
                   )}
                 </div>
-                <div className="submit-area cost-review">
+                <div className="submit-area generation-notes">
                   {video && <small>A clip draft is saved when you open review.</small>}
                   {!!p.unresolved_usd && (
                     <Link to={path + "?tab=scenes"}>{money(p.unresolved_usd)} pending verification</Link>
                   )}
                   {models.isError && <button onClick={() => models.refetch()}>Retry price lookup</button>}
-                  {p.beta_media && (budget && !budget.unavailable ? (
-                    <small>Shared {budget.monthly ? "monthly budget (UTC)" : "beta budget"} · {money(budget.remaining)} of {money(budget.limit)} left
-                      {budget.pending > 0 && ` · ${money(budget.pending)} reserved`}</small>
-                  ) : <small>{budget?.unavailable ? "Couldn’t verify the shared budget." : "Checking shared beta credit."} Paid generation is paused.</small>)}
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
                   {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
                   {info?.planned_price != null && price != null &&
@@ -1344,10 +1352,18 @@ export default function ShotWorkspace(props: Props) {
                       Connect {info?.backend === "runpod" ? "RunPod" : info?.backend === "openrouter" ? "OpenRouter" : "Together"} in Settings <Icon name="right" size={14} />
                     </Link>
                   )}
+                </div>
+                </div>
+                <div className="submit-area cost-review">
+                  {p.beta_media && (budget && !budget.unavailable ? (
+                    <small className="monthly-left">Shared {budget.monthly ? "monthly (UTC)" : "budget"} · {money(budget.remaining)} of {money(budget.limit)} left
+                      {budget.pending > 0 && ` · ${money(budget.pending)} reserved`}</small>
+                  ) : <small>{budget?.unavailable ? "Couldn’t verify the shared budget." : "Checking shared beta credit."} Paid generation is paused.</small>)}
                   <button className="ledger" onClick={props.openSettings}>
                     <Icon name="coin" />
-                    {money(p.spent_usd)} used or reserved
-                    {Number.isFinite(remaining) && <span>{money(remaining)} left</span>}
+                    {money(p.spent_usd)} used or reserved in project
+                    {Number.isFinite(remaining) && (!p.beta_media || remaining !== budget?.remaining) &&
+                      <span>{money(remaining)} left</span>}
                   </button>
                 </div>
                 <div className="submit-area review-action">
@@ -1378,29 +1394,31 @@ export default function ShotWorkspace(props: Props) {
         </main>
       )}
 
-      <dialog ref={dialog} className="new-item" onClose={() => setAdding(null)}>
+      <dialog ref={dialog} className="new-item" aria-labelledby="add-shot-heading" onClose={() => setAdding(null)}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             run(create);
           }}
         >
-          <div className="section-line">
-            <strong>New {adding}</strong>
+          <div className="section-line sheet-head">
+            <strong id="add-shot-heading">{adding === "shot" ? "New angle" : "New shot"}</strong>
             <button type="button" aria-label="Cancel" onClick={() => dialog.current?.close()}>
               <Icon name="close" />
             </button>
           </div>
+          <p>{adding === "shot" ? "Try another view of this shot. It shares the main prompt and has its own images and clips." :
+            "Describe the opening frame. You can generate images and turn them into clips here."}</p>
           <textarea
             autoFocus
             value={entry}
-            maxLength={adding === "shot" ? 100 : undefined}
+            maxLength={adding === "shot" ? 100 : 4000}
             onChange={(e) => setEntry(e.target.value)}
-            placeholder={adding === "shot" ? "Name this shot" : "Describe the scene"}
-            aria-label={adding === "shot" ? "Shot name" : "Scene description"}
+            placeholder={adding === "shot" ? "e.g. Low angle" : "Describe the shot"}
+            aria-label={adding === "shot" ? "Angle name" : "Shot description"}
           />
           <button className="action" disabled={locked || !entry.trim()}>
-            Add {adding}
+            {adding === "shot" ? "Add angle" : "Add shot"}
           </button>
         </form>
       </dialog>

@@ -11,10 +11,15 @@ import { useProfileScope } from "../hooks";
 import { ImportZipButton, setLastProfile } from "./ProfileList";
 import { toastError, toastOk } from "../components/toast";
 import type { ProfileDoc } from "../types";
-import { timeAgo } from "../util";
+import { timeAgo, formatUsd } from "../util";
+import { useDecision } from "../components/Controls";
+import Icon from "../components/Icon";
+import PublishedArchive from "../components/PublishedArchive";
 
 function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc }) {
   const client = useQueryClient();
+  const decision = useDecision();
+  const memories = profile.visual_memory?.filter(item => !item.archived && item.versions.length) ?? [];
   const refresh = () => client.invalidateQueries({ queryKey: ["profile", prof] });
   const [editingStyle, setEditingStyle] = useState(false);
   const [common, setCommon] = useState(profile.direction?.text ?? "");
@@ -44,31 +49,34 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
   });
 
   return (
-    <div className="card" style={{ marginBottom: 16 }}>
+    <div className="profile-brief">
+      {decision.dialog}
+      <h2>Creative direction</h2>
       <div className="row" style={{ justifyContent: "space-between" }}>
         {editingStyle ? (
-          <div className="row" style={{ flex: 1 }}>
+          <div className="brief-editor">
             <CreativeDetails scope="profile" value={details} onChange={setDetails} />
-            <textarea style={{ width: "100%" }} rows={2} maxLength={4000}
+            <label>Shared direction<textarea style={{ width: "100%" }} rows={4} maxLength={4000}
               placeholder="Shared instructions for all projects in this profile"
-              aria-label="Profile direction" value={common} onChange={e => setCommon(e.target.value)} />
-            <input value={anchor} onChange={(e) => setAnchor(e.target.value)}
-                   style={{ flex: 1 }} placeholder="style anchor" />
-            <button onClick={() => patchStyle.mutate()} disabled={patchStyle.isPending}>save</button>
-            <button className="ghost" onClick={() => setEditingStyle(false)}>cancel</button>
+              aria-label="Profile direction" value={common} onChange={e => setCommon(e.target.value)} /></label>
+            <label>Visual style<textarea value={anchor} rows={3} maxLength={1000}
+              onChange={e => setAnchor(e.target.value)} /></label>
+            <div className="row">
+              <button onClick={() => patchStyle.mutate()} disabled={patchStyle.isPending}>Save direction</button>
+              <button className="ghost" onClick={() => setEditingStyle(false)}>Cancel</button>
+            </div>
           </div>
         ) : (
           <>
-            <div>
+            <dl className="brief-details">
               {Object.entries(profile.direction?.details ?? {}).map(([field,text]) =>
-                <div key={field}><b>{field}</b> · {text}</div>)}
-              {profile.direction?.text && <div>{profile.direction.text}</div>}
-              <span className="mono muted">style: </span>
-              {profile.style.anchor || <em className="muted">none set</em>}
-            </div>
-            <div className="row">
+                <div key={field}><dt>{field}</dt><dd>{text}</dd></div>)}
+              {profile.direction?.text && <div><dt>Shared direction</dt><dd>{profile.direction.text}</dd></div>}
+              <div><dt>Visual style</dt><dd>{profile.style.anchor || "No shared style yet"}</dd></div>
+            </dl>
+            <div className="brief-models">
               <button className="ghost" onClick={() => { setDetails(profile.direction?.details); setCommon(profile.direction?.text ?? ""); setAnchor(profile.style.anchor); setEditingStyle(true); }}>
-                edit profile direction
+                Edit direction
               </button>
               <ModelPills kind="image" value={profile.defaults.image_model}
                 onChange={key => api.patchProfile(prof, { image_model: key }).then(refresh)
@@ -80,16 +88,28 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
           </>
         )}
       </div>
+      {!!memories.length && <>
+        <h2>Visual memory</h2>
+        <p className="muted">Available in every project here. Choose what to include in each shot.</p>
+        <div className="profile-memories">{memories.map(item => {
+          const saved = item.versions[item.versions.length - 1];
+          return <figure key={item.id}>
+            <img loading="lazy" src={profileMedia(prof, saved.files[0])} alt="" />
+            <figcaption><small>{saved.kind} · v{item.versions.length}</small>
+              <strong>{saved.name}</strong><p>{saved.instructions}</p></figcaption>
+          </figure>;
+        })}</div>
+      </>}
+      <h2>Characters</h2>
       {profile.characters.length > 0 && (
         <div style={{ marginTop: 8 }}>
-          <span className="mono muted">characters: </span>
           {profile.characters.map((c) => (
             <span key={c.id} className="row" style={{ display: "inline-flex", gap: 4, marginRight: 8, marginBottom: 4 }}>
               <span className="pill">
                 {c.name} ({c.reference_images.length} refs){c.main ? " ★" : ""}
               </span>
               <label className="ghost" style={{ cursor: "pointer", fontSize: "0.7rem", padding: "2px 4px" }}>
-                +ref
+                Add reference
                 <input type="file" accept="image/*" style={{ display: "none" }} onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) {
@@ -103,7 +123,10 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
               <button
                 className="ghost"
                 style={{ padding: "0 4px", fontSize: "0.7rem", color: "var(--red, #c44)" }}
-                onClick={() => { if (confirm(`Remove character "${c.name}"?`)) deleteChar.mutate(c.id); }}
+                aria-label={"Remove " + c.name} onClick={() => decision.ask({
+                  title: "Remove " + c.name + "?", detail: "This removes the character from the shared profile.",
+                  accept: "Remove character", destructive: true, apply: () => deleteChar.mutate(c.id),
+                })}
               >×</button>
             </span>
           ))}
@@ -129,9 +152,9 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
           e.currentTarget.reset();
         }}
       >
-        <input name="name" placeholder="character name" style={{ width: 130 }} />
-        <input name="files" type="file" accept="image/*" multiple className="mono" style={{ width: 170 }} />
-        <button className="ghost" disabled={addChar.isPending}>+ profile character</button>
+        <input name="name" aria-label="Character name" placeholder="Character name" style={{ width: 130 }} />
+        <input name="files" aria-label="Character references" type="file" accept="image/*" multiple className="mono" style={{ width: 170 }} />
+        <button className="ghost" disabled={addChar.isPending}>Add character</button>
       </form>
     </div>
   );
@@ -140,6 +163,10 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
 export default function ProjectList() {
   const { prof = "" } = useParams();
   useProfileScope(prof);
+  return <ProfileProjects key={prof} prof={prof} />;
+}
+
+function ProfileProjects({ prof }: { prof: string }) {
 
   const { updatePreferences } = useAuth();
   useEffect(() => {
@@ -197,28 +224,36 @@ export default function ProjectList() {
 
   return (
     <>
-      <div className="library-heading">
-        <h1>{profile?.name ?? prof}</h1>
-        {profile && <details id="characters" open={hash === "#characters"}><summary>Shared direction and characters</summary>
-          <ProfileHeader prof={prof} profile={profile} />
-        </details>}
-      </div>
-      <div className="row" style={{ justifyContent: "space-between" }}>
-        <h2 style={{ margin: 0 }}>Projects</h2>
-        <div className="row">
-          <button className="ghost" onClick={() => api.backupAll(prof).then(() => toastOk("Full backup downloaded")).catch(e => toastError(String(e)))}>
-            Backup all
+      <header className="client-heading">
+        <div>
+          <small>{profile?.owned === false ? "Shared profile" : "Profile"}</small>
+          <h1>{profile?.name ?? prof}</h1>
+        </div>
+        {hash !== "#characters" && hash !== "#published" && <div className="project-actions">
+          <button className="ghost" onClick={() => { setShowTemplates(true); setCreating(false); }}>From template</button>
+          <button onClick={() => { setCreating(true); setShowTemplates(false); }}><Icon name="plus" size={16} />New project</button>
+        </div>}
+      </header>
+      <nav aria-label="Profile sections" className="profile-tabs">
+        <Link aria-current={!hash || hash === "#projects" ? "page" : undefined} to={`/${prof}`}>Projects</Link>
+        {profile?.has_sources && <Link aria-current={hash === "#published" ? "page" : undefined} to="#published">Published work</Link>}
+        <Link aria-current={hash === "#characters" ? "page" : undefined} to="#characters">Direction & memory</Link>
+      </nav>
+      {hash === "#characters" ? profile && <ProfileHeader prof={prof} profile={profile} /> :
+      hash === "#published" && profile?.has_sources ? <PublishedArchive prof={prof} /> : <>
+      <div className="project-tools">
+        {stats && <span>{stats.projects} {stats.projects === 1 ? "project" : "projects"} · {stats.images} {stats.images === 1 ? "image" : "images"} · {stats.clips_completed} {stats.clips_completed === 1 ? "clip" : "clips"}</span>}
+        <div>
+          <button className="ghost" onClick={() => api.backupAll(prof).then(() => toastOk("Project backup downloaded")).catch(e => toastError(String(e)))}>
+            Back up projects
           </button>
           <ImportZipButton prof={prof} onImport={invalidateAll} />
-          <button onClick={() => { setShowTemplates(true); setCreating(false); }}>From template</button>
-          <button onClick={() => { setCreating(true); setShowTemplates(false); }}>New project</button>
         </div>
       </div>
-      <div className="library-stats">{stats && <span>{stats.projects} projects · {stats.images} images · {stats.clips_completed} clips</span>}</div>
 
       {creating && (
         <form
-          className="card"
+          className="card new-project"
           onSubmit={(e) => {
             e.preventDefault();
             const data = new FormData(e.currentTarget);
@@ -231,25 +266,16 @@ export default function ProjectList() {
             });
           }}
         >
-          <label>Name</label>
-          <input name="name" required placeholder="Project title" style={{ width: "100%" }} />
-          <label>Concept</label>
-          <input name="concept" placeholder="Describe the story or the opening shot" style={{ width: "100%" }} />
-          <label><input type="checkbox" name="first_scene" defaultChecked /> Use the brief as the first scene</label>
+          <h2>New project</h2>
+          <label>Project name<input autoFocus name="name" maxLength={100} required placeholder="Project title" /></label>
+          <label>Brief<textarea name="concept" rows={3} maxLength={4000} placeholder="Describe the story or the opening shot" /></label>
+          <label><input type="checkbox" name="first_scene" defaultChecked /> Use this brief for the first shot</label>
           <CreativeDetails scope="project" />
-          <label>Style anchor (overrides profile default)</label>
-          <input name="anchor" placeholder={profile?.style.anchor || "soft studio light, muted pastels"} style={{ width: "100%" }} />
-          {profile?.defaults && (
-            <div className="muted" style={{ fontSize: "0.72rem", marginTop: 10, lineHeight: 1.8 }}>
-              <span className="mono">from profile:</span>{" "}
-              image model: <b>{profile.defaults.image_model}</b> ·{" "}
-              video model: <b>{profile.defaults.video_model}</b> ·{" "}
-              aspect: <b>{profile.defaults.aspect}</b> ·{" "}
-              options: <b>{profile.defaults.image_options}</b>
-            </div>
-          )}
+          <label>Visual style <span className="muted">Optional · applies to this project</span>
+            <textarea name="anchor" rows={2} maxLength={1000} placeholder={profile?.style.anchor || "Describe the look"} />
+          </label>
           <div className="row" style={{ marginTop: 12 }}>
-            <button type="submit" disabled={create.isPending}>Create</button>
+            <button type="submit" disabled={create.isPending}>Create project</button>
             <button type="button" className="ghost" onClick={() => setCreating(false)}>Cancel</button>
             {create.isError && <span className="muted">{String(create.error)}</span>}
           </div>
@@ -265,7 +291,7 @@ export default function ProjectList() {
           <p className="muted" style={{ margin: "4px 0 10px" }}>Choose a template, then name your project. Shots start unlocked and follow the current profile. Media and generation history stay behind.</p>
           <div className="grid-cards" style={{ marginBottom: 12 }}>
             {templates?.map((t) => (
-              <div
+              <button type="button" aria-pressed={selectedTemplate === t.slug}
                 key={t.slug}
                 className="card"
                 style={{
@@ -277,13 +303,13 @@ export default function ProjectList() {
               >
                 <b>{t.name}</b>
                 <div className="row" style={{ marginTop: 6 }}>
-                  <span className="pill">{t.scenes} scenes</span>
-                  <span className="pill">{t.shots} shots</span>
+                  <span className="pill">{t.scenes} shots</span>
+                  <span className="pill">{t.shots} angles</span>
                   {t.aspect && <span className="pill">{t.aspect}</span>}
                   {t.builtin && <span className="pill muted">built-in</span>}
                 </div>
                 {selectedTemplate === t.slug && t.concept && <p style={{ overflowWrap: "anywhere" }}>{t.concept}</p>}
-              </div>
+              </button>
             ))}
           </div>
           {selectedTemplate && (
@@ -305,43 +331,38 @@ export default function ProjectList() {
       )}
 
       {isLoading && <SkeletonGrid count={4} />}
-      <div className="grid-cards">
-        {projects?.map((p) => (
-          <Link key={p.slug} to={`/${prof}/p/${p.slug}`} className="project-tile">
-            {p.thumbnail ? (
-              <img
-                src={media(prof, p.slug, p.thumbnail)}
-                alt=""
-
-                loading="lazy"
-              />
-            ) : <span className="blank-cover">No preview yet</span>}
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <b>{p.name}</b>
-              <div className="muted" style={{ fontSize: "0.85rem" }}>{p.concept || "no concept yet"}</div>
-              <div className="row" style={{ marginTop: 8 }}>
-                <span className="pill">{p.scenes} scenes</span>
-                <span className="pill">{p.clips} clips</span>
-                {p.kept > 0 && <span className="pill gold">{p.kept} kept</span>}
-                {(p.spent_usd ?? 0) > 0 && <span className="pill">${p.spent_usd!.toFixed(2)}</span>}
-              </div>
-              {p.updated_at && (
-                <div className="mono muted" style={{ fontSize: "0.68rem", marginTop: 6 }}>
-                  updated {timeAgo(p.updated_at)}
-                </div>
-              )}
+      <div className="project-gallery">
+        {projects?.map(p => {
+          const frames = p.covers ?? (p.thumbnail ? [p.thumbnail] : []);
+          return <Link key={p.slug} to={`/${prof}/p/${p.slug}`} className="project-tile">
+            <div className="project-frames">
+              {frames.length ? frames.map((frame, i) => (
+                <img key={i} src={media(prof, p.slug, frame)} alt="" loading="lazy" />
+              )) : <span><Icon name="frame" size={24} /> No preview yet</span>}
             </div>
-          </Link>
-        ))}
+            <div className="project-caption">
+              <strong>{p.name}</strong>
+              {p.updated_at && <small>{timeAgo(p.updated_at)}</small>}
+            </div>
+            {p.concept && <p>{p.concept}</p>}
+            <div className="project-facts">
+              <span><Icon name="frame" /> {p.scenes} {p.scenes === 1 ? "shot" : "shots"}</span>
+              <span><Icon name="video" /> {p.clips} {p.clips === 1 ? "clip" : "clips"}</span>
+              {p.kept > 0 && <span>{p.kept} kept</span>}
+              {!!p.spent_usd && <span>{formatUsd(p.spent_usd)}</span>}
+            </div>
+          </Link>;
+        })}
       </div>
       {projects?.length === 0 && !creating && (
         <EmptyState
           title="Start your first project"
-          description="Start with a brief or choose a template. You can add scenes and shots as you go."
+          description="Start with a brief or a template. Add shots, choose images and turn them into clips."
           action="New project"
           onAction={() => setCreating(true)}
         />
       )}
+      </>}
     </>
   );
 }

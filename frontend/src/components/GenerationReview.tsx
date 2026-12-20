@@ -4,6 +4,40 @@ import { api, type MediaAction, type ReviewBalances } from "../api";
 import type { Project } from "../types";
 import { toastError } from "./toast";
 import { reviewName } from "./ModelPills";
+import { formatUsd } from "../util";
+
+export function ReviewCost({ amount, planned, free, reservation = true }: {
+  amount?: number; planned?: number | null; free?: boolean; reservation?: boolean;
+}) {
+  if (amount == null) return null;
+  return <div className="review-total">
+    {free ? <strong>Free · No budget used</strong> : <>
+      <strong>{planned != null ? "Estimate " + formatUsd(planned) :
+        (reservation ? "Reserve " : "Estimate ") + formatUsd(amount)}</strong>
+      <small>{planned != null && reservation ? "Reserve " + formatUsd(amount) + " · " : ""}USD</small>
+    </>}
+  </div>;
+}
+
+export function ReviewPrompt({ prompt, title, references = [], omitted = [], expand = true }: {
+  prompt: string; title: string; references?: string[]; omitted?: string[]; expand?: boolean;
+}) {
+  return <>
+    <details className="review-prompt" open={expand && prompt.length <= 320}>
+      <summary>{title}
+        {references.length > 0 && ` · ${references.length} ${references.length === 1 ? "reference" : "references"}`}
+        <span>{prompt}</span>
+      </summary>
+      {references.length > 0 && <p>Included · {references.join(", ")}</p>}
+      <p>{prompt}</p>
+    </details>
+    {omitted.length > 0 && <p className="omitted">Skipped · {omitted.join(", ")}</p>}
+  </>;
+}
+
+export function shotLabel(id: string) {
+  return id.replace(/^scene-(\d+)$/, "Shot $1");
+}
 
 export function useBatchBalance(project: Project, quote?: ReviewBalances) {
   const paid = !!project.beta_media && !!quote?.cost_usd;
@@ -15,8 +49,8 @@ export function useBatchBalance(project: Project, quote?: ReviewBalances) {
   const blocked = paid && (credit == null || credit < quote.cost_usd);
   return { blocked, details: quote && <>
     {quote.media_priced_at != null && <p>Media prices checked {new Date(quote.media_priced_at * 1000).toLocaleString()}</p>}
-    {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
-    {paid && credit != null && <p>Shared beta remaining ${credit.toFixed(4)}</p>}
+    {quote.profile_remaining != null && <p>Profile remaining {formatUsd(quote.profile_remaining)}</p>}
+    {paid && credit != null && <p>Shared beta remaining {formatUsd(credit)}</p>}
     {blocked && <p role="alert">{shared.isFetching ? "Checking the shared budget…" :
       credit == null ? "Shared credit unavailable. Check the balance before generating." :
       "This request exceeds the remaining shared credit."}</p>}
@@ -26,7 +60,7 @@ export function useBatchBalance(project: Project, quote?: ReviewBalances) {
 export function BetaMediaNotice({ models }: { models: string[] }) {
   const seed = models.includes("seedream-5-flash");
   const grok = models.includes("grok-imagine-1.5-lite");
-  return <div className="muted">
+  return <div className="muted sharing-notice">
     <p>OpenRouter sends your prompt and included files to the model provider. Use only material you have permission to share.
       We request routes that exclude training on media requests. Providers may still retain data.</p>
     <p>Review the applicable terms before generating or sharing results.{" "}
@@ -66,30 +100,30 @@ export function useGenerationReview(onStarted: () => void) {
     open: review.mutate,
     pending: review.isPending || !!action,
     dialog: action && quote && (
-      <dialog ref={ref} aria-label="Review generation" style={{ overflowWrap: "anywhere" }}
-        onCancel={event => { event.preventDefault(); if (!busy) setAction(null); }}>
+      <dialog className="generation-review" ref={ref} aria-label="Review generation"
+        onCancel={event => { event.stopPropagation(); event.preventDefault(); if (!busy) setAction(null); }}>
         <h2>Review generation</h2>
+        <div className="review-body">
         <p>{quote.models.map(reviewName).join(" → ")}</p>
         {quote.rows.map((row, i) => (
-          <details key={i} open={quote.rows.length === 1}>
-            <summary>{row.scene} · {row.count} × {row.seconds ? row.seconds + "s video" : "image"}</summary>
+          <div key={i}>
             {row.saved_aspect && <p>Saved inputs · {row.saved_aspect}. This creates a new take using the original
               prompt and references. Changes to memory won’t apply.</p>}
-            <p style={{ whiteSpace: "pre-wrap" }}>{row.prompt}</p>
-            {row.references.length > 0 && <p>Included · {row.references.join(", ")}</p>}
-            {row.omitted_references.length > 0 && <p>Skipped · {row.omitted_references.join(", ")}</p>}
-          </details>
+            <ReviewPrompt title={shotLabel(row.scene) + " · " + row.count + " × " + (row.seconds ? row.seconds + "s video" : "image")}
+              prompt={row.prompt} references={row.references} omitted={row.omitted_references} expand={quote.rows.length === 1} />
+          </div>
         ))}
-        {quote.text_usd > 0 && <p>Includes ${quote.text_usd.toFixed(6)} for prompt enhancement.</p>}
-        <p><strong>{quote.cost_usd ? `Budget reservation $${quote.cost_usd.toFixed(6)}` : "Free"}</strong></p>
+        {quote.text_usd > 0 && <p>Includes {formatUsd(quote.text_usd)} for prompt enhancement.</p>}
         {quote.priced_at && <p className="muted">Price checked {new Date(quote.priced_at * 1000).toLocaleString()}</p>}
-        {quote.budget_usd > 0 && <p>Project remaining ${(quote.budget_usd - quote.spent_usd).toFixed(4)}</p>}
-        {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
+        {quote.budget_usd > 0 && <p>Project remaining {formatUsd((quote.budget_usd - quote.spent_usd))}</p>}
+        {quote.profile_remaining != null && <p>Profile remaining {formatUsd(quote.profile_remaining)}</p>}
         {quote.beta && quote.cost_usd > 0 && <BetaMediaNotice models={quote.models} />}
-        {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining $${quote.beta.remaining.toFixed(4)}`}</p>}
-        <div className="row">
+        {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining ${formatUsd(quote.beta.remaining)}`}</p>}
+        </div>
+        <div className="review-controls">
+          <ReviewCost amount={quote.cost_usd} free={quote.cost_usd === 0} />
           <button disabled={busy} onClick={() => submit.mutate()}>{busy ? "Submitting…" : "Confirm generation"}</button>
-          <button className="ghost" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
+          <button className="ghost" autoFocus disabled={busy} onClick={() => setAction(null)}>Cancel</button>
         </div>
       </dialog>
     ),

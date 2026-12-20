@@ -1,5 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
+import { Picker } from "./Controls";
+import Icon from "./Icon";
+import { shotLabel } from "./GenerationReview";
 import { api, media, profileMedia, RequestRejected } from "../api";
 import type { Scene, VisualMemory } from "../types";
 import { toastOk } from "./toast";
@@ -49,7 +52,8 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
     queryFn: () => api.memory(prof, slug), enabled: open,
   });
   const shot = scene.active_shot ?? null;
-  const target = scene.shots?.find(s => s.id === shot)?.name || scene.description || scene.id;
+  const angle = scene.shots?.find(s => s.id === shot);
+  const target = shotLabel(scene.id) + (angle ? " · " + angle.name : "");
   const pins = (scene.memory_pins ?? []).filter(p => p.shot_id === shot);
   const current = editing && "id" in editing ? editing : null;
   const last = current?.versions.at(-1);
@@ -108,7 +112,7 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
       {pin.files.length ? <img alt="" src={url(pin.files[0])} /> : "No views · "} {pin.name} · v{pin.version}</button>)}
     <dialog className="take-history" ref={modal} aria-label="Visual memory" onClose={() => setOpen(false)}>
       <div className="section-line"><strong>Visual memory</strong>
-        <button onClick={() => modal.current?.close()}>Close</button></div>
+        <button className="icon-close" aria-label="Close visual memory" onClick={() => modal.current?.close()}><Icon name="close" /></button></div>
       {error && <p role="alert">{error}</p>}
       {current && <section className="memory-usage" aria-label="Pinned versions">
         <strong>{removing ? "Remove " + last?.name + " from the " + current.scope + " library?" : "Pinned versions"}</strong>
@@ -117,8 +121,8 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
         {usage.isFetching ? <span role="status">Checking pinned versions…</span> : usage.isError ?
           <p role="alert">Couldn’t check pins. Reopen the library or <button onClick={() => usage.refetch()}>Retry</button></p> :
           usage.data?.length ? <ul>{usage.data.map((pin, i) => <li key={i}>
-            <b>v{pin.version}</b> · {pin.project} · {pin.scene}{pin.shot && " · " + pin.shot}
-          </li>)}</ul> : <span>No scenes or shots are pinned.</span>}
+            <b>v{pin.version}</b> · {pin.project} · {shotLabel(pin.scene)}{pin.shot && " · " + pin.shot}
+          </li>)}</ul> : <span>No shots use this memory.</span>}
       </section>}
       {removing && current ? <div className="section-line">
         <button onClick={() => { setRemoving(false); edit(null); }}>Back</button>
@@ -175,7 +179,7 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
           <button disabled={disabled || checking}>{current ? "Save new version" : "Save memory"}</button></div>
       </form> : <>
         <p>{video ? "Choose one view as a new frame for " : "Pin views and instructions to "} <b>{target}</b>.
-          {video ? " The video model determines how it uses the frame." : " Other scenes and shots keep their own versions."}</p>
+          {video ? " The video model determines how it uses the frame." : " Other shots keep their own versions."}</p>
         <button disabled={disabled} onClick={() => { edit(newEntry()); setSource(false); }}>Add memory</button>
         {open && !video && pins.map(pin => <PinnedViews key={JSON.stringify([pin.id, pin.version, pin.files])}
           pin={pin} url={url} disabled={disabled} detach={() => apply(pin.id, "detach")}
@@ -194,10 +198,12 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
           const total = pin?.version === version ? count : count - (pin?.files.length ?? 0) + entry.files.length;
           return <article key={item.id}>
             <div className="section-line"><b>{entry.name}</b>
-              <select aria-label={"Version of " + entry.name} value={version}
-                onChange={e => select({ ...versions, [item.id]: Number(e.target.value) })}>
-                {item.versions.map((_, i) => <option key={i} value={i+1}>v{i+1}{i+1 === item.versions.length ? " · latest" : ""}</option>)}
-              </select></div>
+              {item.versions.length === 1 ? <small>v1</small> :
+                <Picker label={"Version of " + entry.name} value={String(version)}
+                  onChange={value => select({ ...versions, [item.id]: Number(value) })}
+                  options={item.versions.map((_, i) => ({
+                    value: String(i + 1), label: "v" + (i + 1) + (i + 1 === item.versions.length ? " · latest" : ""),
+                  }))} />}</div>
             <small>{entry.kind} · {item.scope} {pin && " · pinned v" + pin.version}</small>
             <p>{entry.instructions}</p>
             <div className="memory-views">{entry.files.map((path, i) => {
@@ -207,7 +213,8 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
             })}</div>
             {!video && pin?.all_views && pin.version !== version && <small>Switching versions includes all views of the new version.</small>}
             {!video && <p>Reference slots · {Math.min(total, limit)} of {limit} used{total > limit && " · " + (total - limit) + " skipped"}
-              <button disabled={disabled || pin?.version === version} onClick={() => apply(item.id, "pin", item)}>Pin v{version}</button></p>}
+              <button className="pin-action" disabled={disabled || pin?.version === version} onClick={() => apply(item.id, "pin", item)}>
+                {pin?.version === version ? "Pinned" : "Pin to shot"} · v{version}</button></p>}
             <div className="section-line"><button disabled={disabled} onClick={() => { setRemoving(false); edit(item); setSource(false); }}>Edit latest</button>
               <button disabled={disabled} onClick={() => { setRemoving(true); edit(item); }}>Remove from library</button></div>
           </article>;

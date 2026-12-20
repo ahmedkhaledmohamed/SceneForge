@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { api, media } from "../api";
 import type { ModelInfo, Project } from "../types";
 import { useModels } from "../hooks";
+import { Picker } from "./Controls";
+import Icon from "./Icon";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
 
@@ -87,10 +89,11 @@ const makers: Record<string, string> = {
 export function reviewName(key: string) {
   if (key === "fake-image") return "Layout preview (non-AI)";
   if (key === "fake-video") return "Camera preview (non-AI)";
-  return key;
+  if (key === "seedream-5-flash") return "Seedream 5.0 Flash";
+  if (key === "grok-imagine-1.5-lite") return "Grok Imagine 1.5 Lite";
+  return displayName(key);
 }
 function displayName(key: string) {
-  if (key.startsWith("fake-")) return reviewName(key);
   return key.replace(/-or$/, "").replace(/^fake-/, "demo-").replace(/-/g, " ")
     .replace(/\b\w/g, c => c.toUpperCase()).replace("Gpt ", "GPT ").replace("Nano Banana", "Gemini Nano Banana");
 }
@@ -199,7 +202,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
     return { key, model, maker, price, preview, route, rate, trial, liked, showHold: !noPrice && !changed && model.planned_price != null,
       evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : "No project result yet",
-      name: displayName(key), reason, fits, cost, specs,
+      name: reviewName(key), reason, fits, cost, specs,
       estimate, seconds,
       time: typeof time === "number" ? time : undefined,
       src: sample ? media(project.profile, project.slug, sample.file) : undefined };
@@ -256,11 +259,19 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         setOpened(true); setCompare([]); search(""); setFilter("all"); onlyAvailable(false); setCompatible(false); dialog.current?.showModal(); input.current?.focus();
       }}>
       <span><small>Browse models</small>{selected?.name ?? (models.isLoading ? "Checking prices…" : "Choose model")}</span>
-      <span>{selected?.price} ⌄</span>
+      <span>{selected?.price}<Icon name="down" size={14} /></span>
     </button>
-    <dialog className="model-browser" ref={dialog} onClose={() => { setOpened(false); setCompare([]); }} aria-label="Model catalog">
+    <dialog className="model-browser" ref={dialog} onClick={event => {
+      if (event.target === event.currentTarget && event.clientX !== 0) {
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom)
+          event.currentTarget.close();
+      }
+    }} onCancel={event => event.stopPropagation()}
+      onClose={event => { event.stopPropagation(); if (event.target === event.currentTarget) { setOpened(false); setCompare([]); } }}
+      aria-label="Model catalog">
       <div className="section-line"><strong>{comparing ? "Compare models" : "Model catalog"}</strong>
-        <button type="button" aria-label="Close catalog" onClick={() => dialog.current?.close()}>✕</button></div>
+        <button className="icon-close" type="button" aria-label="Close catalog" onClick={() => dialog.current?.close()}><Icon name="close" /></button></div>
       {!comparing && <>
       <input ref={input} type="search" aria-label="Search models" placeholder="Search models or providers" value={query}
         onChange={e => search(e.target.value)} />
@@ -278,24 +289,22 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       </>}
       <div className="catalog-tasks">
         {comparing ? <button type="button" autoFocus onClick={() => setCompare([])}>Back to models</button> :
-        <select aria-label="Generation task" value={task} onChange={e => {
-          setTask(e.target.value); setFilter("all"); setCompare([]); setCompatible(false);
-          if (e.target.value === "other") { limitFavorites(false); onlyAvailable(false); }
-        }}>
-          <option value="">All tasks</option><option value="references">Image with references</option>
-          <option value="tested">Tested by SceneForge</option>
-          <option value="animate">Animate a frame</option><option value="frames">Start and end frames</option>
-          <option value="text">Text to video</option><option value="other">Unverified and retired routes</option>
-        </select>}
+        <Picker label="Generation task" value={task} onChange={next => {
+          setTask(next); setFilter("all"); setCompare([]); setCompatible(false);
+          if (next === "other") { limitFavorites(false); onlyAvailable(false); }
+        }} options={[
+          {value:"", label:"All tasks"}, {value:"references", label:"Image with references"},
+          {value:"tested", label:"Tested by SceneForge"}, {value:"animate", label:"Animate a frame"},
+          {value:"frames", label:"Start and end frames"}, {value:"text", label:"Text to video"},
+          {value:"other", label:"Unverified and retired routes"},
+        ]} />}
         <button type="button" disabled={directory.isFetching || models.isFetching}
           onClick={() => { directory.refetch(); models.refetch(); }}>Refresh</button>
       </div>
       {!comparing && task !== "other" && <div className="catalog-order">
-        <select aria-label="Model order" value={sort} onChange={e => setSort(e.target.value)}>
-          <option value="fit">Fit for this shot</option>
-          <option value="cost">Lowest estimate</option>
-          <option value="speed">Fastest last take</option>
-        </select>
+        <Picker label="Model order" value={sort} onChange={setSort}
+          options={[{value:"fit", label:"Fit for this shot"}, {value:"cost", label:"Lowest estimate"},
+            {value:"speed", label:"Fastest last take"}]} />
         <small>{pair.length ? "Pick another" : "Compare two"}</small>
         {!!pair.length && <button onClick={() => setCompare([])}>Clear</button>}
       </div>}
@@ -324,12 +333,12 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       </div> : <div className="catalog-rows" key={query + filter + available + sort}>
         {!results.length && <p>{models.isLoading ? "Loading models…" : models.isError ? "Couldn’t load models." : "No matches. Try another name or filter."}</p>}
         {results.map(r => <div key={r.key} className="catalog-entry">
-          <button type="button" aria-pressed={r.key === value && kind === r.model.kind} onClick={() => choose(r)}>
+          <button type="button" aria-pressed={r.key === value && kind === r.model.kind} onClick={() => choose(r)}
+            title={[r.evidence, r.trial, r.rate].filter(Boolean).join(" · ")}>
             <span className="model-sample">{example(r)}</span>
             <span><strong>{r.name}</strong><small>{r.specs}</small>
-              {r === bestValue && <small className="model-fit">{r.liked ? "Lowest estimate among models with a favorite or kept take" : "Lowest estimate for this " + (kind === "video" ? "duration" : "reference count")}</small>}
-              <small>{r.evidence}{r.rate && " · " + r.rate}</small>
-              {r.trial && <small>{r.trial}</small>}
+              {r === bestValue && <small className="model-fit">{r.liked ? "Lowest cost among saved models" : "Lowest paid estimate"}</small>}
+              <small>{[r.trial && "Tested", r.rate].filter(Boolean).join(" · ")}</small>
               {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
               {r.time != null && <small>Last take · {r.time}s</small>}</span>
             <span>{r.price}{r.showHold && <small>Hold {usd.format(r.cost)}</small>}</span>
@@ -342,7 +351,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           </div>
         </div>)}
       </div>}
-      <small>USD for the selected quantity and duration · Examples and timings come from this project.</small>
+      <small>Estimates in USD. Compare models to see trial details and project examples.</small>
     </dialog>
   </>;
 }

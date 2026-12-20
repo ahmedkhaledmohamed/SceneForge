@@ -2,6 +2,7 @@ import { BetaMediaNotice, useBatchBalance } from "./GenerationReview";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, media, profileMedia, type AssistantReply } from "../api";
+import { useDecision } from "./Controls";
 import type { ModelInfo, Project, Scene } from "../types";
 import CreativeAssistant from "./CreativeAssistant";
 import { plannedPrice, reviewName as modelName } from "./ModelPills";
@@ -37,7 +38,7 @@ export default function Storyboard({
 }) {
   const { profile, slug } = p;
   const canAssist = Object.keys(p.assistant_models ?? {}).length > 0;
-  const sceneName = "Scene " + (p.scenes.indexOf(scene) + 1);
+  const sceneName = "Shot " + (p.scenes.indexOf(scene) + 1);
   const dialog = useRef<HTMLDialogElement>(null);
   const cache = useQueryClient();
   const [busy, wait] = useState(false);
@@ -46,7 +47,7 @@ export default function Storyboard({
   const [cast, choose] = useState(scene.character_id ?? "");
   const [planning, plan] = useState(false);
   const [reply, review] = useState<Pick<AssistantReply, "shot_revision" | "scene_revision">>();
-  const [newScenes, split] = useState(false);
+  const [newScenes, split] = useState(true);
   const [rows, edit] = useState<{ description: string; composition: string; shot_type: string }[]>([]);
   const characters = [...p.characters, ...p.profile_characters];
   const current = characters.find((c) => c.id === cast);
@@ -65,8 +66,13 @@ export default function Storyboard({
   useEffect(() => {
     dialog.current?.scrollTo(0, 0);
   }, [!!rows.length]);
+  const decision = useDecision();
+  function discard(apply: () => void) {
+    decision.ask({title: "Discard storyboard draft?", detail: "Unsaved prompts will be lost. Existing images and clips stay in the project.",
+      accept: "Discard draft", destructive: true, apply});
+  }
   const dismiss = () => {
-    if (!busy && (!rows.length || window.confirm("Discard this storyboard draft?"))) close();
+    if (!busy) rows.length ? discard(close) : close();
   };
   async function save(action: () => Promise<void>, openAfter?: string) {
     if (blocked) return;
@@ -95,7 +101,7 @@ export default function Storyboard({
   const shotsFor = (s: Scene) => {
     const named = s.shots ?? [];
     const main = !named.length || !s.active_shot || s.images.some((t) => !t.meta.context?.shot_id);
-    return main ? [{ id: "", name: "Main shot" }, ...named] : named;
+    return main ? [{ id: "", name: "Original angle" }, ...named] : named;
   };
   const library = useQuery({
     queryKey: ["visual-memory", profile, slug],
@@ -116,7 +122,7 @@ export default function Storyboard({
     const take = index != null ? s.images[index] : undefined;
     const pins = s.memory_pins?.filter(pin => (pin.shot_id ?? "") === shot.id) ?? [];
     const issue = take && changes.data?.changes[take.file];
-    return { key, scene: s.id, shot: shot.id || null, label: 'Scene ' + (i+1) + ' · ' + shot.name,
+    return { key, scene: s.id, shot: shot.id || null, label: 'Shot ' + (i+1) + ' · ' + shot.name,
       take, pins, reason: [issue, ...(take?.direction_changes ?? [])].filter(Boolean).join(", ") };
   }));
   const affected = frames.filter(frame => frame.take && frame.reason);
@@ -182,10 +188,12 @@ export default function Storyboard({
       className="storyboard"
       aria-label="Storyboard"
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         dismiss();
       }}
     >
+      {decision.dialog}
       <div className="section-line board-tools">
         <strong>
           {rows.length ? "Review storyboard" : "Storyboard"} · {p.name}
@@ -196,7 +204,7 @@ export default function Storyboard({
       </div>
       <div className="board-cost">
         <b>
-          {counts.length} {rows.length ? "draft" : "planned"} {counts.length === 1 ? "shot" : "shots"} ·{" "}
+          {rows.length ? "Draft" : "New generation"} · {counts.length} {counts.length === 1 ? "shot" : "shots"} ·{" "}
           {estimate == null ? "Check model prices" : estimate === 0 ? "Free" : "~" + dollars(estimate)}
         </b>
         <span>
@@ -204,7 +212,7 @@ export default function Storyboard({
           {modelName(choices.video)}.
           {canAssist ? " Text requests and retries are separate." : !!estimate && " Retries are separate."}
         </span>
-        {hold != null && hold > 0 && (
+        {hold != null && hold > 0 && (estimate !== hold || (remaining != null && hold > remaining)) && (
           <span>
             Combined reservations {dollars(hold)}
             {remaining != null && hold > remaining && " · Over remaining budget"}
@@ -214,19 +222,19 @@ export default function Storyboard({
       {error && <p role="alert">{error}</p>}
       {rows.length ? (
         <>
-          <p>Use the prompts as shots in {sceneName} or as separate scenes. Existing takes stay in place.</p>
+          <p>Start separate shots or try more angles of {sceneName}. Your existing images and clips stay in place.</p>
           <select
             aria-label="Add plan as"
             disabled={busy}
             value={newScenes ? "scenes" : "shots"}
             onChange={(e) => split(e.target.value === "scenes")}
           >
-            <option value="shots">Shots in {sceneName}</option>
-            <option value="scenes">{scene.character_id ? "New scenes · Keep character" : "New scenes"}</option>
+            <option value="shots">Angles of {sceneName}</option>
+            <option value="scenes">{scene.character_id ? "New shots · Keep character" : "New shots"}</option>
           </select>
           {rows.map((row, i) => (
             <fieldset key={i} disabled={busy}>
-              <legend>Shot {i + 1}</legend>
+              <legend>{newScenes ? "Shot" : "Angle"} {i + 1}</legend>
               <select
                 aria-label={"Framing " + (i + 1)}
                 value={row.shot_type}
@@ -273,7 +281,7 @@ export default function Storyboard({
           <button
             disabled={busy}
             onClick={() => {
-              if (window.confirm("Discard the draft?")) edit([]);
+              discard(() => edit([]));
             }}
           >
             Discard draft
@@ -294,21 +302,21 @@ export default function Storyboard({
               })
             }
           >
-            {newScenes ? "Add scenes" : "Add shots"}
+            {newScenes ? "Add shots" : "Add angles"}
           </button>
         </>
       ) : (
         <>
           <div className="section-line">
             <strong>
-              {p.scenes.length} {p.scenes.length === 1 ? "scene" : "scenes"}
+              {p.scenes.length} {p.scenes.length === 1 ? "shot" : "shots"}
             </strong>
             <button
               className={canAssist ? undefined : "action"}
               disabled={blocked || !changes.data || changes.isFetching || changes.isError}
               onClick={() => {
                 review(changes.data);
-                split(false);
+                split(true);
                 edit([{ description: "", composition: "", shot_type: "wide" }]);
               }}
             >
@@ -318,12 +326,12 @@ export default function Storyboard({
               Plan with AI
             </button>}
           </div>
-          <p>Plan from {sceneName}. Select scenes below to share a character. Open a frame to work on its shot.</p>
+          <p>Plan from {sceneName}. Select shots to share a character, or open a frame to work on it.</p>
           {changes.isFetching && <p role="status">Checking references…</p>}
           {changes.isError && <p role="alert">Could not verify reference changes.</p>}
           <details className="board-memory">
-            <summary>Share visual memory · {assign.length} shots</summary>
-            <p>Use the scene checkboxes below, then exclude individual shots here. Other pinned memories stay in place.</p>
+            <summary>Share visual memory · {assign.length} {assign.length === 1 ? "shot" : "shots"}</summary>
+            <p>Select shots below, then exclude individual angles here. Other pinned memories stay in place.</p>
             <select aria-label="Shared memory" disabled={blocked} value={memoryId} onChange={e => chooseMemory(e.target.value)}>
               <option value="">Choose a saved memory</option>
               {library.data?.map(item => <option key={item.id} value={item.id}>
@@ -389,7 +397,7 @@ export default function Storyboard({
                         select(e.target.checked ? [...selected, s.id] : selected.filter((id) => id !== s.id))
                       }
                     />
-                    Scene {i + 1} · {character?.name ?? "No character"}
+                    Shot {i + 1} · {character?.name ?? "No character"}
                   </label>
                   <p>{s.description}</p>
                   {image && references(s) > (image.max_refs ?? 0) && (
@@ -453,7 +461,7 @@ export default function Storyboard({
                         if (!res.ok) throw new Error("Could not load this frame.");
                         const body = new FormData();
                         body.set("scope", "project");
-                        body.set("name", ("Scene " + (i+1) + " · " + shot.name).slice(0,80));
+                        body.set("name", ("Shot " + (i+1) + " · " + shot.name).slice(0,80));
                         body.set("kind", "Anchor");
                         body.set("files", await res.blob(), take.file.split("/").at(-1)!);
                         const saved = await api.saveMemory(profile, slug, body);
@@ -474,7 +482,7 @@ export default function Storyboard({
           <div className="section-line">
             <strong>Character · {targets.length} selected</strong>
             <button disabled={blocked} onClick={() => select(p.scenes.map((s) => s.id))}>
-              Select all scenes
+              Select all shots
             </button>
           </div>
           <div className="board-cast">
@@ -510,7 +518,7 @@ export default function Storyboard({
                 })
               }
             >
-              Apply to selected scenes
+              Apply to selected shots
             </button>
           </div>
           {current && (
@@ -538,18 +546,15 @@ export default function Storyboard({
                   e.preventDefault();
                   const form = e.currentTarget,
                     data = new FormData(form);
-                  if (
-                    !window.confirm(
-                      "Add these views for future generations in every project using this character?",
-                    )
-                  )
-                    return;
-                  save(async () => {
+                  decision.ask({
+                    title: "Add character views?",
+                    detail: "Future images in every project using this character can use these views.",
+                    accept: "Add views", apply: () => save(async () => {
                     await api.addProfileCharacterRef(profile, current.id, data);
                     form.reset();
                     await cache.invalidateQueries({ queryKey: ["profile", profile] });
                     toastOk("Views added. Check the storyboard for changed references.");
-                  });
+                  }) });
                 }}
               >
                 <input type="file" name="files" aria-label="Additional views" accept="image/*" multiple required />
@@ -573,7 +578,7 @@ export default function Storyboard({
                   choose(saved.id);
                   form.reset();
                   await cache.invalidateQueries({ queryKey: ["profile", profile] });
-                  toastOk("Character saved. Apply it to the selected scenes.");
+                  toastOk("Character saved. Apply it to the selected shots.");
                 });
               }}
             >

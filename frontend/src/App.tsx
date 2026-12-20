@@ -1,4 +1,5 @@
-import { Brand } from "./components/Icon";
+import { Picker } from "./components/Controls";
+import Icon, { Brand } from "./components/Icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { api } from "./api";
@@ -40,6 +41,7 @@ function ProfileSwitcher({ currentProf }: { currentProf?: string }) {
       queryClient.removeQueries({ queryKey: ["projects", currentProf] });
       queryClient.removeQueries({ queryKey: ["profile", currentProf] });
       queryClient.removeQueries({ queryKey: ["stats", currentProf] });
+      queryClient.removeQueries({ queryKey: ["sources", currentProf] });
       queryClient.removeQueries({ queryKey: ["analytics", currentProf] });
       queryClient.removeQueries({ queryKey: ["settings", currentProf] });
       queryClient.removeQueries({ queryKey: ["balance", currentProf] });
@@ -53,24 +55,10 @@ function ProfileSwitcher({ currentProf }: { currentProf?: string }) {
   };
 
   return (
-    <select
-      aria-label="Switch profile" value={currentProf || ""}
-      onChange={(e) => switchProfile(e.target.value)}
-      style={{
-        background: "var(--surface-2, #2b241d)",
-        color: "var(--cream)",
-        border: "1px solid var(--line)",
-        borderRadius: 6,
-        padding: "3px 8px",
-        fontSize: "0.78rem",
-        fontFamily: "var(--font-mono)",
-      }}
-    >
-      <option value="">All profiles</option>
-      {profiles.map((p) => (
-        <option key={p.slug} value={p.slug}>{p.name}</option>
-      ))}
-    </select>
+    <Picker className="profile-switch" label="Switch profile" value={currentProf || ""} onChange={switchProfile}
+      options={[{value: "", label: "All profiles"}, ...profiles.map(p => ({
+        value: p.slug, label: p.name, detail: p.projects === 1 ? "1 project" : p.projects + " projects",
+      }))]} />
   );
 }
 
@@ -85,36 +73,37 @@ function TopBar() {
       </NavLink>
       <nav>
         {personal ? <NavLink to="/app">Projects</NavLink> : <ProfileSwitcher currentProf={prof} />}
-        {personal && <NavLink to={`/${prof}/settings`}>Provider settings</NavLink>}
-        {prof && !personal && <NavLink to={`/${prof}`} end>Projects</NavLink>}
-        {prof && !personal && (
-          <>
-            <NavLink to={`/${prof}/generate`}>
-              Quick generate
-            </NavLink>
-            <NavLink to={`/${prof}/settings`}>
-              Settings
-            </NavLink>
-            <NavLink to={`/${prof}/analytics`}>
-              Analytics
-            </NavLink>
-          </>
-        )}
-        {prof && slug && (
-          <>
-            <NavLink to={`/${prof}/p/${slug}`} end>
-              Create
-            </NavLink>
-            <NavLink to={`/${prof}/p/${slug}/history`}>History</NavLink>
-          </>
-        )}
+        {prof && <div className="app-links">
+          {personal && <NavLink to={`/${prof}/settings`}>Provider settings</NavLink>}
+          {prof && !personal && <NavLink to={`/${prof}`} end>Profile</NavLink>}
+          {prof && !personal && (
+            <>
+              <NavLink to={`/${prof}/generate`}>
+                Quick generate
+              </NavLink>
+              <NavLink to={`/${prof}/settings`}>
+                Settings
+              </NavLink>
+              <NavLink to={`/${prof}/analytics`}>
+                Analytics
+              </NavLink>
+            </>
+          )}
+          {prof && slug && (
+            <>
+              <NavLink to={`/${prof}/p/${slug}`} end>
+                Create
+              </NavLink>
+              <NavLink to={`/${prof}/p/${slug}/history`}>History</NavLink>
+            </>
+          )}
+        </div>}
         {user && (
           <button
             onClick={logout}
-            className="ghost"
-            style={{ padding: "2px 8px", fontSize: "0.78rem" }}
+            className="ghost account-exit" aria-label="Sign out" title="Sign out"
           >
-            {user.name || user.email} · logout
+            <span>{user.name || user.email}</span><span className="exit-label">Sign out</span><Icon name="exit" />
           </button>
         )}
       </nav>

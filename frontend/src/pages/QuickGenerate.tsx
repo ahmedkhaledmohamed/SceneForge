@@ -1,4 +1,4 @@
-import { BetaMediaNotice } from "../components/GenerationReview";
+import { BetaMediaNotice, ReviewCost, ReviewPrompt } from "../components/GenerationReview";
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
 import { useQuery } from "@tanstack/react-query";
@@ -118,25 +118,27 @@ function QuickComposer({ prof }: { prof: string }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", minHeight: "calc(100vh - 80px)" }}>
       <JobBanner job={results?.job ?? null} />
-      <dialog ref={dialog} aria-label="Review generation" onClose={() => setReview(null)}>
+      <dialog className="generation-review" ref={dialog} aria-label="Review generation" onClose={() => setReview(null)}>
         {quote && row && <>
           <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
+          <div className="review-body">
           <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
           {row.settings?.preview_move && <p>Camera move · {row.settings.preview_move}. The subject stays still.</p>}
           {quote.models?.includes("fake-image") && <p>This creates sample landscapes to try the layout. It won’t depict your subject.</p>}
-          <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{row.prompt}</p>
+          <ReviewPrompt title="Prompt" prompt={row.prompt} />
           {row.source && <p>{quote.frame_role === "skipped" ? "Image omitted" : quote.frame_role === "reference" ? "Visual reference" : "Starting image"} · {row.source.split("/").pop()}</p>}
           {!!row.references?.length && <p>Included references · {row.references.join(", ")}</p>}
           {!!row.omitted_references?.length && <p>Skipped by this model · {row.omitted_references.join(", ")}</p>}
-          {quote.planned_usd != null && <p>Estimated charge {formatUsd(quote.planned_usd)}</p>}
-          <strong>{quote.cost_usd === 0 ? "Free" : `Budget reservation ${formatUsd(quote.cost_usd)}`}</strong>
-          {quote.budget_usd > 0 && <p>Project remaining ${(quote.budget_usd - quote.spent_usd).toFixed(4)}</p>}
-          {quote.profile_remaining != null && <p>Profile remaining ${quote.profile_remaining.toFixed(4)}</p>}
+          {quote.budget_usd > 0 && <p>Project remaining {formatUsd((quote.budget_usd - quote.spent_usd))}</p>}
+          {quote.profile_remaining != null && <p>Profile remaining {formatUsd(quote.profile_remaining)}</p>}
           {quote.beta && quote.cost_usd > 0 && <BetaMediaNotice models={quote.models ?? row.models ?? []} />}
-          {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining $${quote.beta.remaining.toFixed(4)}`}</p>}
+          {quote.beta && <p>{quote.beta.unavailable ? "Shared credit unavailable" : `Shared beta remaining ${formatUsd(quote.beta.remaining)}`}</p>}
           {quote.priced_at && <p className="muted">Price checked {new Date(quote.priced_at * 1000).toLocaleString()}</p>}
-          <div className="row" style={{ marginTop: 16 }}>
-            <button disabled={generating || review?.profile !== prof} onClick={confirm}>Confirm generation</button>
+          </div>
+          <div className="review-controls">
+            <ReviewCost amount={quote.cost_usd} planned={quote.planned_usd} free={quote.cost_usd === 0} />
+            <button disabled={generating || review?.profile !== prof || (!!quote.cost_usd && !!quote.beta &&
+              (quote.beta.unavailable || quote.beta.remaining < quote.cost_usd))} onClick={confirm}>Confirm generation</button>
             <button className="ghost" onClick={() => dialog.current?.close()}>Cancel</button>
           </div>
         </>}
@@ -200,7 +202,7 @@ function QuickComposer({ prof }: { prof: string }) {
 
         {results && results.images.length === 0 && results.clips.length === 0 && !generating && (
           <div className="quick-empty">
-            <h2>{mode === "image" ? "What should the image show?" : "How should the scene move?"}</h2>
+            <h2>{mode === "image" ? "What should the image show?" : "How should the clip move?"}</h2>
             <p>{mode === "image" ? "Describe the subject, setting and light. Add a reference if you have one." :
               "Choose a frame and describe the motion. Review how the model uses the frame before generating."}</p>
           </div>
@@ -293,7 +295,7 @@ function QuickComposer({ prof }: { prof: string }) {
               onChange={(e) => setPrompt(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={mode === "image"
-                ? "Describe the scene you want to generate..."
+                ? "Describe the image you want to generate…"
                 : "Describe the motion (e.g. gentle wind, camera pan)..."}
               rows={1}
               style={{

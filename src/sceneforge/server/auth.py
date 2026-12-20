@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS beta_invites (
     user_id TEXT UNIQUE REFERENCES users(id) ON DELETE CASCADE
 );
 
+-- A profile may be prepared before its invited owner has signed in.
+-- Reserving an ID never creates a user, a session or a new way to sign in.
+CREATE TABLE IF NOT EXISTS invited_owners (
+    email TEXT PRIMARY KEY REFERENCES beta_invites(email) ON DELETE CASCADE,
+    reserved_id TEXT UNIQUE NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -112,10 +119,38 @@ class AuthDB:
             if self.conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
                 raise ValueError("An account already exists for that address.")
             self.conn.execute(
-                "INSERT OR REPLACE INTO beta_invites(email, digest, expires_at) "
-                "VALUES (?, ?, datetime('now', '+48 hours'))", (email, digest)
+                "INSERT INTO beta_invites(email, digest, expires_at) "
+                "VALUES (?, ?, datetime('now', '+48 hours')) "
+                "ON CONFLICT(email) DO UPDATE SET digest=excluded.digest, expires_at=excluded.expires_at", (email, digest)
             )
         return token
+
+    def reserve_profile_owner(self, email: str) -> str:
+        """Operator-only. Bind a new profile to an active or pending invitation."""
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            invite = self.conn.execute(
+                "SELECT user_id FROM beta_invites WHERE email=? AND "
+                "(user_id IS NOT NULL OR (digest IS NOT NULL AND expires_at > datetime('now')))",
+                (email,),
+            ).fetchone()
+            if not invite:
+                raise ValueError("An active beta invitation is required.")
+            if invite["user_id"]:
+                return invite["user_id"]
+            self.conn.execute(
+                "INSERT INTO invited_owners(email, reserved_id) VALUES (?, ?) ON CONFLICT(email) DO NOTHING",
+                (email, str(uuid.uuid4())),
+            )
+            return self.conn.execute("SELECT reserved_id FROM invited_owners WHERE email=?", (email,)).fetchone()[0]
+
+    def _new_invited_id(self, email: str) -> str:
+        # Called only inside the transaction that verified and claims this invitation.
+        row = self.conn.execute("SELECT reserved_id FROM invited_owners WHERE email=?", (email,)).fetchone()
+        if not row:
+            return str(uuid.uuid4())
+        self.conn.execute("DELETE FROM invited_owners WHERE email=?", (email,))
+        return row["reserved_id"]
 
     def accept_invite(self, email: str, token: str, name: str, password: str) -> dict | None:
         digest = hashlib.sha256(token.encode()).hexdigest()
@@ -126,11 +161,11 @@ class AuthDB:
                 return None
         # Hash outside the lock, then claim and create atomically across processes.
         pw_hash = _hash_password(password)
-        user_id = str(uuid.uuid4())
         with self._lock, self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             if not self.conn.execute(valid, (email, digest)).fetchone():
                 return None
+            user_id = self._new_invited_id(email)
             self.conn.execute(
                 "INSERT INTO users (id,email,name,password_hash) VALUES (?,?,?,?)",
                 (user_id, email, name, pw_hash),
@@ -165,7 +200,7 @@ class AuthDB:
                 ).rowcount:
                     return None
             else:
-                user_id = str(uuid.uuid4())
+                user_id = self._new_invited_id(email)
                 self.conn.execute(
                     "INSERT INTO users (id,email,name,provider,provider_id) VALUES (?,?,?,'google',?)",
                     (user_id, email, name, subject),
