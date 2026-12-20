@@ -343,6 +343,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         state.pop("root")
         return state
 
+    def result_cost(project: Project, meta: dict):
+        # A late receipt stays on its original ledger entry. Resolve it for
+        # display only, without adding its amount to the asset a second time.
+        charge = project.submission_cost(meta.get("cost_attempt"))
+        if charge and not charge.confirmed:
+            return {"cost_usd": None, "reserved_usd": charge.usd}
+        return {"cost_usd": charge.usd if charge else meta.get("cost_usd")}
+
     def project_doc(project: Project, prof: str, slug: str,
                     profile: Profile | None = None) -> dict:
         from ..prompts import compose_prompt
@@ -352,6 +360,13 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         doc["profile"] = prof
         shared = project.saved_profile_direction or (profile.direction if profile else None)
         doc["profile_direction"] = asdict(shared) if shared else None
+
+        def show_charge(asset):
+            meta = asset["meta"]
+            if "cost_attempt" in meta:
+                meta.update(result_cost(project, meta))
+                meta.pop("cost_attempt")
+
         # Compare saved instructions with the original shot, independent of selection.
         def direction_changes(scene, snapshot):
             if not snapshot or "layers" not in snapshot:
@@ -368,7 +383,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         for scene_doc, scene in zip(doc["scenes"], project.scenes):
             scene_doc.pop("pending_images")
             scene_doc["unresolved_images"] = scene.unresolved_images()
+            for take in scene_doc["clips"]:
+                show_charge(take)
             for image in scene_doc["images"]:
+                show_charge(image)
                 source_scenes[image["file"]] = scene
                 image["direction_changes"] = direction_changes(scene, image["meta"].get("context"))
             try:
@@ -379,6 +397,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             except Exception:
                 scene_doc["prompt_preview"] = None
         for clip in doc["clips"]:
+            show_charge(clip)
             sources = clip["source_images"]
             source_scene = source_scenes.get(sources[0]) if sources else None
             if not sources and clip["context"].get("scene_id"):
@@ -769,7 +788,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "aspect": img.meta.get("aspect"),
                     "prompt": img.prompt,
                     "model": img.model,
-                    "cost_usd": img.meta.get("cost_usd", 0),
+                    **result_cost(project, img.meta),
                     "created_at": img.created_at,
                 })
         clips = []
@@ -782,7 +801,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "model": clip.model,
                     "camera": clip.meta.get("camera"),
                     "duration_s": clip.duration_s,
-                    "cost_usd": clip.meta.get("cost_usd", 0),
+                    **result_cost(project, clip.meta),
                     "created_at": clip.created_at,
                 })
         images.sort(key=lambda x: x["created_at"], reverse=True)
@@ -849,7 +868,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             try:
                 images = {".png", ".jpg", ".jpeg", ".webp"}
                 saved = copy_media(file, "take", images if image else {".mp4"})
-                meta = {**asset.meta, "quick_source": origin, "original_cost_usd": asset.meta.get("cost_usd")}
+                meta = {**asset.meta, "quick_source": origin,
+                        "original_cost_usd": result_cost(quick, asset.meta)["cost_usd"]}
                 meta.pop("attempt", None)
                 if image:
                     # A Quick Generate upload belongs to this take. Never attach it
@@ -5470,7 +5490,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 sources[img.file] = (sc.id, info)
                 rows.append({"type": "image", "scene_id": sc.id, **info,
                              "file": img.file, "prompt": img.prompt, "model": img.model,
-                             "cost_usd": img.meta.get("cost_usd"), "created_at": img.created_at})
+                             **result_cost(project, img.meta), "created_at": img.created_at})
 
         def add_video(clip, source, context, **identity):
             sid, info = sources.get(source, (None, {}))
@@ -5480,7 +5500,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                          "shot_name": context.get("shot_name") or info.get("shot_name"),
                          "file": clip.file, "prompt": clip.prompt, "model": clip.model,
                          "status": clip.status, "kept": clip.kept,
-                         "cost_usd": clip.meta.get("cost_usd"), "created_at": clip.created_at})
+                         **result_cost(project, clip.meta), "created_at": clip.created_at})
 
         for sc in project.scenes:
             for take in sc.clips:

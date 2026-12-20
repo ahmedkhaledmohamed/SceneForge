@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, media } from "../api";
+import { formatUsd, resultCost } from "../util";
 
 export default function HistoryView() {
   const { prof = "", slug = "" } = useParams();
@@ -16,6 +17,7 @@ export default function HistoryView() {
   const filtered = isError ? [] : rows.filter(row => (!type || row.type === type)
     && (!changedOnly || row.reference_changes?.length));
   const spend = filtered.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0);
+  const reserved = filtered.reduce((sum, r) => sum + (r.reserved_usd ?? 0), 0);
 
   return (
     <main className="history-page">
@@ -33,7 +35,8 @@ export default function HistoryView() {
           Changed references only
         </label>
         <button className="ghost" disabled={isFetching} onClick={() => refetch()}>Refresh</button>
-        {spend > 0 && <span className="mono muted">Estimated total for shown items ${spend.toFixed(4)}</span>}
+        {spend > 0 && <span className="mono muted">Estimated cost of priced items {formatUsd(spend)}</span>}
+        {reserved > 0 && <span className="mono muted">{formatUsd(reserved)} reserved</span>}
       </div>
       {isLoading && <p>Loading history…</p>}
       {isError && <p role="alert">Couldn’t refresh the history. Try again.</p>}
@@ -88,7 +91,7 @@ export default function HistoryView() {
                   </details>
                 )}
               </td>
-              <td className="mono">{row.cost_usd != null ? `$${row.cost_usd.toFixed(4)}` : "–"}</td>
+              <td className="mono">{resultCost(row.cost_usd, row.reserved_usd)}</td>
               <td className="mono muted">{row.created_at.slice(0, 16).replace("T", " ")}</td>
             </tr>
           ))}

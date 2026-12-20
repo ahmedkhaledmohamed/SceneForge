@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import type { Project, Scene } from "../types";
 import { api, media } from "../api";
+import { resultCost } from "../util";
 import JobBanner from "../components/JobBanner";
 import { toastError, toastOk } from "../components/toast";
 import { useInvalidateProject, useModels, useProject } from "../hooks";
@@ -175,7 +176,7 @@ function TakeList({ prof, slug, sid, proj, scene }: {
               <span className="mono muted" style={{ fontSize: "0.68rem" }}>
                 take {clip.take ?? index + 1} · {clip.model}{typeof clip.meta.camera === "string" && " · " + clip.meta.camera}
                 {clip.meta.context?.shot_name && ` · ${clip.meta.context.shot_name}`}
-                {typeof clip.meta?.cost_usd === "number" && ` · $${(clip.meta.cost_usd as number).toFixed(2)}`}
+                {clip.file && " · " + resultCost(clip.meta.cost_usd, clip.meta.reserved_usd)}
               </span>
               {clip.status === "completed" && (
                 <button

@@ -379,25 +379,28 @@ export interface ProjectAnalytics {
   models: Record<string, ModelStats>;
 }
 
-export interface QuickImage {
+interface ResultCost {
+  cost_usd: number | null;
+  reserved_usd?: number;
+}
+
+export interface QuickImage extends ResultCost {
   aspect?: string;
   scene_id: string;
   index: number;
   file: string;
   prompt: string;
   model: string;
-  cost_usd: number;
   created_at: string;
 }
 
-export interface QuickClip {
+export interface QuickClip extends ResultCost {
   camera?: string | null;
   id: string;
   file: string;
   prompt: string;
   model: string;
   duration_s: number | null;
-  cost_usd: number;
   created_at: string;
 }
 
@@ -417,7 +420,7 @@ export interface DashboardData {
   }[];
 }
 
-export interface HistoryRow {
+export interface HistoryRow extends ResultCost {
   type: "image" | "clip";
   scene_id: string | null;
   clip_id?: string;
@@ -428,7 +431,6 @@ export interface HistoryRow {
   status?: string;
   take?: number | null;
   kept?: boolean;
-  cost_usd: number | null;
   references?: string[];
   reference_changes?: { position: number; current: string | null }[] | null;
   shot_name?: string;

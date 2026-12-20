@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, media, profileMedia } from "../api";
+import { formatUsd as money, resultCost } from "../util";
 import { CreativeDetails } from "../components/DirectionField";
 import MemoryPicker from "../components/MemoryPicker";
 import GenerationLibrary from "../components/GenerationLibrary";
@@ -17,8 +18,6 @@ import JobBanner, { hasPendingCharge } from "../components/JobBanner";
 import { toastError, toastOk } from "../components/toast";
 
 const number = (i: number) => String(i + 1).padStart(2, "0");
-const money = (v: number) =>
-  v.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
 const label = (key: string) =>
   key.startsWith("fake-") ? reviewName(key) : key
     .replace(/-/g, " ")
@@ -190,7 +189,7 @@ export default function ShotWorkspace(props: Props) {
   const compare = !!anchor;
   function takeCost(take: typeof view) {
     const amount = take?.meta.cost_usd ?? take?.meta.original_cost_usd;
-    return typeof amount === "number" ? money(amount) : "Cost unavailable";
+    return resultCost(amount, take?.meta.reserved_usd);
   }
   const candidates = takes.filter(t => t !== anchor);
   function toggleComparison() {
@@ -798,7 +797,7 @@ export default function ShotWorkspace(props: Props) {
                       <a download href={file(t.file)}>Download</a>
                     </div>
                     <small>{new Date(t.created_at).toLocaleString()}
-                      {typeof t.meta.cost_usd === "number" && " · " + money(t.meta.cost_usd)}</small>
+                      {t.file && " · " + resultCost(t.meta.cost_usd ?? t.meta.original_cost_usd, t.meta.reserved_usd)}</small>
                     {"id" in t && t.meta.video_input ? <>
                       <p>{t.meta.video_input.prompt}</p>
                       <small>{t.meta.video_input.seconds}s · {t.meta.video_input.aspect} · {t.meta.video_input.resolution}</small>
