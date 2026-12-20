@@ -286,12 +286,16 @@ for _name, _rate, _limit in [
 MEDIA_TRIALS = {
     ("openrouter", "bytedance-seed/seedream-5-0-flash"): {
         "revision": ["bytedance-seed/seedream-5-0-flash", 1790889880],
-        "verified_at": "2026-12-20T01:55:53Z", "input": "text", "resolution": "1K", "aspect": "9:16",
+        "verified_at": "2026-12-20T02:19:01Z", "input": "text", "resolution": "1K", "aspect": "9:16",
+        "samples": 4, "with_one_reference": 2,
+        "observation": "In three illustrated scenes, the character kept its colors and emblem. "
+                       "A prop switched hands and a requested close-up came back full-length.",
     },
     ("openrouter", "x-ai/grok-imagine-video-1.5-lite"): {
         "revision": ["x-ai/grok-imagine-video-1.5-lite-20261001", 1791309778],
-        "verified_at": "2026-12-20T01:58:24Z", "input": "first_frame", "resolution": "720p",
-        "aspect": "9:16", "seconds": 3, "audio": False,
+        "verified_at": "2026-12-20T02:19:35Z", "input": "first_frame", "resolution": "720p",
+        "aspect": "9:16", "seconds": 3, "audio": False, "samples": 4,
+        "observation": "All four clips played. In the walking shot, the character stepped off the path.",
     },
 }
 

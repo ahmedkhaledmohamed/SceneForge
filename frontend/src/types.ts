@@ -315,6 +315,9 @@ export interface ModelInfo {
     revision: [string, number];
     verified_at: string;
     input: "text" | "first_frame";
+    samples?: number;
+    with_one_reference?: number;
+    observation?: string;
     aspect: string;
     resolution: string;
     seconds?: number;
