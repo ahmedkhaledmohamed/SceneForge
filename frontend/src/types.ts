@@ -49,7 +49,7 @@ export interface MemoryVersion {
   name: string; kind: string; instructions: string; files: string[];
 }
 export interface VisualMemory {
-  id: string; scope: "project" | "profile"; versions: MemoryVersion[];
+  id: string; scope: "project" | "profile"; versions: MemoryVersion[]; creation_id?: string;
 }
 export interface Scene {
   memory_pins?: (MemoryVersion & {all_views?: string[]; id: string; version: number; scope: string; shot_id: string | null})[];

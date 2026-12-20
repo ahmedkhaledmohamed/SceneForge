@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
-import { api, media, profileMedia } from "../api";
+import { api, media, profileMedia, RequestRejected } from "../api";
 import type { Scene, VisualMemory } from "../types";
 import { toastOk } from "./toast";
 
@@ -39,7 +39,7 @@ function PinnedViews({ pin, url, disabled, save, detach }: {
 export default function MemoryPicker({ prof, slug, scene, frame, video, count, limit, disabled, run, pick }: Props) {
   const modal = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
-  const [editing, edit] = useState<VisualMemory | "new" | null>(null);
+  const [editing, edit] = useState<VisualMemory | { creationId: string } | null>(null);
   const [removing, setRemoving] = useState(false);
   const [source, setSource] = useState(false);
   const [versions, select] = useState<Record<string, number>>({});
@@ -51,7 +51,7 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
   const shot = scene.active_shot ?? null;
   const target = scene.shots?.find(s => s.id === shot)?.name || scene.description || scene.id;
   const pins = (scene.memory_pins ?? []).filter(p => p.shot_id === shot);
-  const current = editing && editing !== "new" ? editing : null;
+  const current = editing && "id" in editing ? editing : null;
   const last = current?.versions.at(-1);
   const usage = useQuery({
     queryKey: ["memory-pins", prof, slug, current?.scope, current?.id, current?.versions.length],
@@ -60,11 +60,15 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
   });
   const checking = !!current && (usage.isFetching || !usage.data || usage.isError);
   const url = (path: string) => media(prof, slug, path);
+  function newEntry() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return { creationId: Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("") };
+  }
   function show(save: boolean) {
     setOpen(true);
     setRemoving(false);
     setSource(save);
-    edit(save ? "new" : null);
+    edit(save ? newEntry() : null);
     setError("");
     modal.current?.showModal();
   }
@@ -80,7 +84,7 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
           await library.refetch();
         }
       } catch (e) {
-        setError(String(e));
+        setError(e instanceof Error ? e.message : String(e));
         await library.refetch();
       }
     });
@@ -132,6 +136,8 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
           data.set("key", current.id);
           data.set("expected", String(current.versions.length));
           data.set("retain", String(data.has("keep")));
+        } else if ("creationId" in editing) {
+          data.set("creation_id", editing.creationId);
         }
         submit(async () => {
           if (source && frame) {
@@ -140,7 +146,18 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
             data.append("files", await response.blob(), frame.split("/").pop());
           }
           files.forEach(file => data.append("files", file));
-          await api.saveMemory(prof, slug, data);
+          try {
+            await api.saveMemory(prof, slug, data);
+          } catch (e) {
+            if (e instanceof RequestRejected || !("creationId" in editing)) throw e;
+            const result = await library.refetch();
+            if (!result.isSuccess || !result.data.some(item =>
+              item.scope === data.get("scope") && item.creation_id === editing.creationId)) {
+              throw Error("Couldn’t confirm the upload. Try saving again from this form.");
+            }
+            toastOk("Found your saved memory. Check the saved version in the library.");
+            return;
+          }
           toastOk("Saved to memory. Pinned versions stay unchanged.");
         });
       }}>
@@ -154,12 +171,12 @@ export default function MemoryPicker({ prof, slug, scene, frame, video, count, l
         {frame && <label><input type="checkbox" checked={source} onChange={e => setSource(e.target.checked)} />
           <img alt="" src={url(frame)} /> Include this frame</label>}
         <label>Upload views · up to 8 in total<input name="files" type="file" multiple accept="image/*" /></label>
-        <div className="section-line"><button type="button" onClick={() => edit(null)}>Back</button>
+        <div className="section-line"><button type="button" onClick={() => { setError(""); edit(null); }}>Back</button>
           <button disabled={disabled || checking}>{current ? "Save new version" : "Save memory"}</button></div>
       </form> : <>
         <p>{video ? "Choose one view as a new frame for " : "Pin views and instructions to "} <b>{target}</b>.
           {video ? " The video model determines how it uses the frame." : " Other scenes and shots keep their own versions."}</p>
-        <button disabled={disabled} onClick={() => { edit("new"); setSource(false); }}>Add memory</button>
+        <button disabled={disabled} onClick={() => { edit(newEntry()); setSource(false); }}>Add memory</button>
         {open && !video && pins.map(pin => <PinnedViews key={JSON.stringify([pin.id, pin.version, pin.files])}
           pin={pin} url={url} disabled={disabled} detach={() => apply(pin.id, "detach")}
           save={selected => submit(async () => {

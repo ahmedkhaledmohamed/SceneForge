@@ -1407,6 +1407,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     async def save_memory(prof: str, slug: str, scope: str = Form(...), name: str = Form(...),
                           kind: str = Form(...), instructions: str = Form(""), key: str = Form(""),
                           expected: int = Form(0), retain: bool = Form(True),
+                          creation_id: str = Form(""),
                           files: Annotated[list[UploadFile] | None, File()] = None):
         from uuid import uuid4
 
@@ -1417,6 +1418,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if not name.strip() or not kind.strip() or len(name) > 80 or len(kind) > 40 or len(instructions) > 1000:
             raise _err(400, "invalid", "Enter a name, category and up to 1,000 characters of direction.")
         item = memory_item(owner, key, expected) if key else {"id": uuid4().hex, "versions": []}
+        # Version updates already require the expected revision. Protect new entries too,
+        # including archived ones, if the original response was lost after saving.
+        if not key and creation_id:
+            if not re.fullmatch(r"[0-9a-f]{32}", creation_id):
+                raise _err(400, "invalid", "Reopen the form to save this memory.")
+            if any(saved.get("creation_id") == creation_id for saved in owner.visual_memory):
+                raise _err(409, "already_saved", "This memory was already saved. Go back to review it.")
+            item["creation_id"] = creation_id
         views = list(item["versions"][-1]["files"]) if key and retain else []
         if not 1 <= len(files) + len(views) <= 8:
             raise _err(400, "invalid", "Save between one and eight views.")

@@ -1670,7 +1670,7 @@ export default function ProjectBoard() {
       {clipQueue}
       {!imageBatch && queue.data && remainingBatch && <div className="generation-queue saved-queue">
         <span>{queue.data.items.filter(i => i.state === "completed").length} of {queue.data.items.length} images saved
-          {" · "}{remainingBatch.model}
+          {" · "}{reviewName(remainingBatch.model)}
           {queue.data.items.some(i => ["uncertain", "interrupted"].includes(i.state)) && " · Check job history for the interrupted image."}
         </span>
         <button disabled={discard.isPending || queue.isFetching || busy} onClick={() => setImageBatch(remainingBatch)}>
