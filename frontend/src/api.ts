@@ -37,6 +37,9 @@ function checkSession(token: string | null) {
   }
 }
 
+// Only a structured client error confirms that Studio rejected a submission.
+export class RequestRejected extends Error {}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getAuthToken();
   checkSession(token);
@@ -83,15 +86,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await send();
   checkSession(token);
   if (!response.ok) {
-    let message = response.statusText;
-    try {
-      const body = await response.json();
-      message = body?.error?.message ?? message;
-    } catch {
-      /* not json */
-    }
+    const detail = (await response.json().catch(() => null))?.error;
     if (response.status === 401 && token) endSession(token);
-    throw new Error(message);
+    if (response.status >= 400 && response.status < 500 && response.status !== 408 &&
+        response.status !== 499 && detail?.code && detail.message) {
+      throw new RequestRejected(detail.message);
+    }
+    throw new Error(detail?.message ?? response.statusText);
   }
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("json")) return response.json() as Promise<T>;
@@ -110,6 +111,16 @@ const patch = (body: unknown): RequestInit => ({
   headers: { "Content-Type": "application/json" },
   body: JSON.stringify(body),
 });
+
+type GenerationStart = { started: string | null; note?: string; queue_id?: string; next_confirmation?: string };
+
+async function startGeneration<T extends GenerationStart = GenerationStart>(path: string, body: unknown) {
+  const receipt = await request<T>(path, json(body));
+  if (typeof receipt?.started !== "string" && !(receipt?.started === null && receipt.note)) {
+    throw new Error("Generation confirmation is missing. Check job history before trying again.");
+  }
+  return receipt;
+}
 
 export type SavedImageBatch = {
   model: string; options: number;
@@ -413,7 +424,7 @@ export const api = {
   imageBatchEstimate: (prof: string, slug: string, body: unknown) =>
     request<ImageEstimate & { confirmation: string }>(`${p(prof, slug)}/generate-all-scenes/estimate`, json(body)),
   generateAllScenes: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string | null; note?: string; queue_id?: string; next_confirmation?: string }>(`${p(prof, slug)}/generate-all-scenes`, json(body)),
+    startGeneration(`${p(prof, slug)}/generate-all-scenes`, body),
   regenerateImage: (prof: string, slug: string, sid: string, body: object) =>
     mediaAction(`${p(prof, slug)}/scenes/${sid}/regenerate-image`, body),
   takes: (prof: string, slug: string, sid: string, body: object) =>
@@ -434,8 +445,7 @@ export const api = {
         original: string | null; previous_attempt: boolean; extra_sources: boolean; seconds: number; models: string[]; unit_usd: number; planned_usd?: number; prompt: string }[];
     }>(`${p(prof, slug)}/${videoPath(route)}/estimate`, json(body)),
   startVideoBatch: (prof: string, slug: string, route: VideoRoute, body: unknown) =>
-    request<{ started: string | null; note?: string; next_confirmation?: string; queue_id?: string }>(
-      `${p(prof, slug)}/${videoPath(route)}`, json(body)),
+    startGeneration(`${p(prof, slug)}/${videoPath(route)}`, body),
   cancelClipQueue: (prof: string, slug: string, id: string) =>
     request<{ canceled: number }>(`${p(prof, slug)}/clip-queue/cancel`, json({ id })),
   patchClip: (prof: string, slug: string, cid: string, body: unknown) =>
@@ -462,8 +472,8 @@ export const api = {
         auto_select: boolean; unresolved: number; generate: boolean; prompt: string }[];
     }>(`${p(prof, slug)}/produce/estimate`, json({})),
   produce: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string | null; note?: string; estimate?: { images: number; clips: number; cost_usd: number } }>(
-      `${p(prof, slug)}/produce`, json(body)),
+    startGeneration<{ started: string | null; note?: string; estimate?: { images: number; clips: number; cost_usd: number } }>(
+      `${p(prof, slug)}/produce`, body),
   directorEstimate: (prof: string, slug: string, body: unknown) =>
     request<ReviewBalances & {
       references: string[]; omitted_references: string[];
@@ -473,8 +483,8 @@ export const api = {
       text_usd: number; planner: string; text_provider: string; auto_enhance: boolean; brief: string; style: string; character: string;
     }>(`${p(prof, slug)}/direct/estimate`, json(body)),
   direct: (prof: string, slug: string, body: unknown) =>
-    request<{ started: string; estimate: { num_scenes: number; images: number; clips: number; cost_usd: number } }>(
-      `${p(prof, slug)}/direct`, json(body)),
+    startGeneration<{ started: string; estimate: { num_scenes: number; images: number; clips: number; cost_usd: number } }>(
+      `${p(prof, slug)}/direct`, body),
   // style consistency
   scoreConsistency: (prof: string, slug: string) =>
     request<ConsistencyResult>(`${p(prof, slug)}/score-consistency`, { method: "POST" }),

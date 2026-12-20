@@ -7,7 +7,7 @@ import { CreativeDetails, DirectionField, inherited } from "../components/Direct
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { type SavedImageBatch, api, exportForPlatform, media, type SuggestedItem } from "../api";
+import { type SavedImageBatch, RequestRejected, api, exportForPlatform, media, type SuggestedItem } from "../api";
 import EmptyState from "../components/EmptyState";
 import JobBanner from "../components/JobBanner";
 import Lightbox from "../components/Lightbox";
@@ -911,6 +911,31 @@ type ImageBatch = { refine?: { file: string; instruction: string; mask?: string 
   model: string; options: number; named_shots: boolean; targets: ImageTarget[]; unit_price: number;
 } | SavedImageBatch;
 
+function UnconfirmedGeneration({ onClose }: { onClose: () => void }) {
+  const dialog = useStudioDialog();
+  return (
+    <dialog ref={dialog} aria-labelledby="unconfirmed-title" onCancel={onClose}>
+      <h2 id="unconfirmed-title">Generation status unknown</h2>
+      <p role="alert">Your request may still be running, or the result may already be saved.</p>
+      <p>Check your saved takes and job history before trying again.</p>
+      <button style={{ minHeight: 44 }} onClick={onClose}>Back to project</button>
+    </dialog>
+  );
+}
+
+function useGenerationRecovery(refresh: () => void, recheck: () => void, onClose: () => void) {
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  return {
+    onError(error: Error) {
+      refresh();
+      // A fresh quote here could turn a lost response into a second generation.
+      if (error instanceof RequestRejected) recheck();
+      else setUnconfirmed(true);
+    },
+    notice: unconfirmed && <UnconfirmedGeneration onClose={onClose} />,
+  };
+}
+
 function ImageBatchDialog({ project, batch, onClose, refresh }: {
   project: Project; batch: ImageBatch; onClose: () => void; refresh: () => void;
 }) {
@@ -929,6 +954,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
   const explicitStop = useRef(false);
   const [position, setPosition] = useState(0);
   useEffect(() => () => { cancel.current = true; }, []);
+  const recovery = useGenerationRecovery(refresh, quote.refetch, onClose);
   const start = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -951,7 +977,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       return { note: "Queue stopped. Completed images are saved." };
     },
     onSuccess: data => { toastOk(data.note ?? "Image generation started"); refresh(); onClose(); },
-    onError: () => { refresh(); quote.refetch(); },
+    onError: recovery.onError,
   });
   const queued = estimate?.serial && start.isPending;
   useEffect(() => {
@@ -959,6 +985,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
     if (!queued) el?.showModal();
     return () => el?.close();
   }, [queued]);
+  if (recovery.notice) return recovery.notice;
   if (queued) return (
     <div className="generation-queue">
       <span role="status">{position ? `Generating image ${position} of ${estimate.images}…` : "Stopping after this image…"}</span>
@@ -1082,6 +1109,7 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
         style={{display:"block", width:76, height:92, objectFit:"contain", background:"#08090c", borderRadius:6}} />
     </div>;
   }
+  const recovery = useGenerationRecovery(refresh, quote.refetch, onClose);
   const start = useMutation({
     retry: false,
     mutationFn: async () => {
@@ -1101,8 +1129,9 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
       return { note: "Clip queue paused. Review remaining clips when ready." };
     },
     onSuccess: data => { toastOk(data.note ?? "Video generation started"); refresh(); onClose(); },
-    onError: () => { refresh(); quote.refetch(); },
+    onError: recovery.onError,
   });
+  if (recovery.notice) return recovery.notice;
   return (
     <dialog ref={dialog} aria-labelledby="video-title" onCancel={event => {
       if (start.isPending) event.preventDefault();
@@ -1189,12 +1218,14 @@ function ProductionDialog({ project, onClose, refresh }: {
   });
   const plan = quote.data;
   const balance = useBatchBalance(project, plan);
+  const recovery = useGenerationRecovery(refresh, quote.refetch, onClose);
   const start = useMutation({
     mutationFn: () => api.produce(profile, slug, { confirmation: plan?.confirmation }),
     onSuccess: data => { toastOk(data.note ?? "Production started"); refresh(); onClose(); },
-    onError: () => { refresh(); quote.refetch(); },
+    onError: recovery.onError,
   });
   const changes = plan && (plan.images || plan.clips || plan.rows.some(row => row.auto_select));
+  if (recovery.notice) return recovery.notice;
   return (
     <dialog ref={dialog} aria-labelledby="production-title" onCancel={event => {
       if (start.isPending) event.preventDefault();
@@ -1274,11 +1305,13 @@ function DirectorDialog({ project, character, onClose, refresh }: {
   });
   const estimate = quote.data;
   const balance = useBatchBalance(project, estimate);
+  const recovery = useGenerationRecovery(refresh, quote.refetch, onClose);
   const start = useMutation({
     mutationFn: () => api.direct(profile, slug, { ...plan, confirmation: estimate?.confirmation }),
     onSuccess: () => { toastOk("Director started"); refresh(); onClose(); },
-    onError: () => { refresh(); quote.refetch(); },
+    onError: recovery.onError,
   });
+  if (recovery.notice) return recovery.notice;
   return (
     <dialog ref={dialog} aria-labelledby="director-title" onCancel={event => {
       if (start.isPending) event.preventDefault();
