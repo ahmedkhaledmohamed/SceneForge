@@ -1,7 +1,7 @@
 import { Picker } from "./components/Controls";
 import Icon, { Brand } from "./components/Icon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api } from "./api";
 import { useAuth } from "./AuthProvider";
 import { Toaster } from "./components/toast";
@@ -17,8 +17,9 @@ import TakeCompare from "./pages/TakeCompare";
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
+  const { pathname } = useLocation();
   if (loading) return <div className="shell"><p className="muted">Loading...</p></div>;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/login" state={{ from: pathname }} replace />;
   return <>{children}</>;
 }
 
