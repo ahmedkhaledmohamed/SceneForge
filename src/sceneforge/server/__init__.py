@@ -285,8 +285,10 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
     @app.get("/api/auth/providers")
     def auth_providers():
         if invite_only:
+            from ..assistant import available_models
             return {"google": False, "github": False, "email": True, "invite_only": True,
                     "chunk_uploads": foreground_jobs, "google_client_id": beta_google,
+                    "paid_text": bool(available_models(beta=True)),
                     "paid_media": bool(beta_limit() and os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").strip())}
         return {
             "google": bool(google_client_id),

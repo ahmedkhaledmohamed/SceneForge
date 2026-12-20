@@ -260,6 +260,7 @@ def _snapshot_render(project: Project, revision: str | None, dest: Path):
 
 
 def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool = False) -> APIRouter:
+    from .. import assistant as creative
     from ..beta_budget import limit as beta_limit
     jobs = JobManager(foreground=foreground_jobs)
 
@@ -423,6 +424,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         doc["unresolved_usd"] = round(sum(cost.usd for cost in project.prior_costs
                                           if cost.attempt and not cost.confirmed), 4)
         from ..pricing import profile_total
+        doc["assistant_models"] = creative.available_models(invite_only)
         if invite_only:
             doc["private_beta"] = True
             doc["beta_media"] = bool(beta_limit())
@@ -523,7 +525,6 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.post("/profiles/{prof}/projects/{slug}/assistant", dependencies=provider_access + project_write)
     def assistant(prof: str, slug: str, payload: dict, request: Request):
-        from .. import assistant as creative
         profile = load_profile(prof)
         project = load_project(prof, slug)
         scene = find_or_404(project.find_scene, payload.get("scene_id"))

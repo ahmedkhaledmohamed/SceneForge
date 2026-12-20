@@ -75,16 +75,18 @@ export default function Login() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
   const [invite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite"));
-  const [mode, setMode] = useState<"login" | "signup">(invite ? "signup" : "login");
+  const [tab, setMode] = useState<"login" | "signup">(invite ? "signup" : "login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<{ google: boolean; github: boolean; invite_only?: boolean; google_client_id?: string; paid_media?: boolean }>({
+  const [providers, setProviders] = useState<{ google: boolean; github: boolean; invite_only?: boolean; google_client_id?: string; paid_media?: boolean; paid_text?: boolean }>({
     google: false,
     github: false,
   });
+  const canSignUp = !providers.invite_only || !!invite;
+  const mode = canSignUp ? tab : "login";
 
   useEffect(() => {
     if (invite) window.history.replaceState(null, "", window.location.pathname);
@@ -129,7 +131,7 @@ export default function Login() {
   if (loading) return <div className="shell"><p className="muted">Loading...</p></div>;
 
   return (
-    <div className="shell" style={{ maxWidth: 420, paddingTop: 60 }}>
+    <div className="shell login" style={{ maxWidth: 420, paddingTop: 60 }}>
       <h1 style={{ textAlign: "center", marginBottom: 32 }}>
         Scene<span style={{ color: "var(--gold)" }}>Forge</span> Studio
       </h1>
@@ -184,10 +186,15 @@ export default function Login() {
       {providers.invite_only && (
         <p className="muted">
           {providers.google_client_id ? "Use your invited Google account or sign in with email." : invite ? "Use your invited email to create a private workspace." : "Use your invitation link to create an account."}
-          {" "}{providers.paid_media ? "Paid media uses the shared beta budget." : "Try free, non-AI image and camera previews. Paid image and video generation is off."}
+          {" "}{providers.paid_media === false && providers.paid_text === false
+            ? "Try free, non-AI image and camera previews. All paid generation is off."
+            : <>
+                {providers.paid_media ? "Paid media uses the shared beta budget." : "Paid image and video generation is off."}
+                {providers.paid_text && " Text suggestions use the shared beta budget."}
+              </>}
         </p>
       )}
-      <div className="row" style={{ gap: 0, marginBottom: 16 }}>
+      {canSignUp && <div className="row" style={{ gap: 0, marginBottom: 16 }}>
         <button
           className={mode === "login" ? "btn" : "ghost"}
           style={{ flex: 1, borderRadius: "8px 0 0 8px" }}
@@ -195,20 +202,22 @@ export default function Login() {
         >
           Log in
         </button>
-        {(!providers.invite_only || invite) && <button
+        <button
           className={mode === "signup" ? "btn" : "ghost"}
           style={{ flex: 1, borderRadius: "0 8px 8px 0" }}
           onClick={() => setMode("signup")}
         >
           {invite ? "Accept invitation" : "Sign up"}
-        </button>}
-      </div>
+        </button>
+      </div>}
 
       <form className="card" onSubmit={handleSubmit}>
         {mode === "signup" && (
           <>
-            <label>Name</label>
+            <label htmlFor="login-name">Name</label>
             <input
+              id="login-name"
+              autoComplete="name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="your name"
@@ -216,8 +225,10 @@ export default function Login() {
             />
           </>
         )}
-        <label>Email</label>
+        <label htmlFor="login-email">Email</label>
         <input
+          id="login-email"
+          autoComplete="username"
           type="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
@@ -226,8 +237,10 @@ export default function Login() {
           autoFocus
           style={{ width: "100%" }}
         />
-        <label>Password</label>
+        <label htmlFor="login-password">Password</label>
         <input
+          id="login-password"
+          autoComplete={mode === "signup" ? "new-password" : "current-password"}
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}

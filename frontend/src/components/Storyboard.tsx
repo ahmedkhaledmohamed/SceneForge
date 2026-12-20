@@ -36,6 +36,7 @@ export default function Storyboard({
   open: (id: string) => void;
 }) {
   const { profile, slug } = p;
+  const canAssist = Object.keys(p.assistant_models ?? {}).length > 0;
   const sceneName = "Scene " + (p.scenes.indexOf(scene) + 1);
   const dialog = useRef<HTMLDialogElement>(null);
   const cache = useQueryClient();
@@ -200,7 +201,8 @@ export default function Storyboard({
         </b>
         <span>
           One new image and one {duration}s clip per shot with {modelName(choices.image)} and{" "}
-          {modelName(choices.video)}. Text requests and retries are separate.
+          {modelName(choices.video)}.
+          {canAssist ? " Text requests and retries are separate." : !!estimate && " Retries are separate."}
         </span>
         {hold != null && hold > 0 && (
           <span>
@@ -220,7 +222,7 @@ export default function Storyboard({
             onChange={(e) => split(e.target.value === "scenes")}
           >
             <option value="shots">Shots in {sceneName}</option>
-            <option value="scenes">New scenes with the same character</option>
+            <option value="scenes">{scene.character_id ? "New scenes · Keep character" : "New scenes"}</option>
           </select>
           {rows.map((row, i) => (
             <fieldset key={i} disabled={busy}>
@@ -242,7 +244,7 @@ export default function Storyboard({
               />
               <input
                 aria-label={"Camera direction " + (i + 1)}
-                placeholder="Camera movement and composition"
+                placeholder="Camera and framing"
                 maxLength={400}
                 value={row.composition}
                 onChange={(e) => edit(rows.map((v, j) => (i === j ? { ...v, composition: e.target.value } : v)))}
@@ -302,6 +304,7 @@ export default function Storyboard({
               {p.scenes.length} {p.scenes.length === 1 ? "scene" : "scenes"}
             </strong>
             <button
+              className={canAssist ? undefined : "action"}
               disabled={blocked || !changes.data || changes.isFetching || changes.isError}
               onClick={() => {
                 review(changes.data);
@@ -311,9 +314,9 @@ export default function Storyboard({
             >
               Add manually
             </button>
-            <button className="action" disabled={blocked || !canPlan} onClick={() => plan(true)}>
+            {canAssist && <button className="action" disabled={blocked || !canPlan} onClick={() => plan(true)}>
               Plan with AI
-            </button>
+            </button>}
           </div>
           <p>Plan from {sceneName}. Select scenes below to share a character. Open a frame to work on its shot.</p>
           {changes.isFetching && <p role="status">Checking references…</p>}
@@ -594,8 +597,9 @@ export default function Storyboard({
           </details>
         </>
       )}
-      {planning && (
+      {canAssist && planning && (
         <CreativeAssistant
+          models={p.assistant_models}
           prof={profile}
           slug={slug}
           scene={scene.id}

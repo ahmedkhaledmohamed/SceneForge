@@ -5,7 +5,8 @@ import Icon from "./Icon";
 
 const usd = (value: number) => "$" + value.toFixed(6).replace(/0{1,4}$/, "");
 
-export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft, apply, close, plan }: {
+export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft, apply, close, plan, models }: {
+  models: Record<string, string>;
   plan?: (reply: AssistantReply) => void;
   prof: string; slug: string; scene: string; shot: string | null;
   mode: "image" | "video"; draft: string; apply?: (text: string) => void; close: () => void;
@@ -13,7 +14,7 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
   const dialog = useRef<HTMLDialogElement>(null);
   const cache = useQueryClient();
   const [task, setTask] = useState(plan ? "shots" : "prompt");
-  const [model, setModel] = useState("deepseek/deepseek-v4.1-flash");
+  const [model, setModel] = useState(() => Object.keys(models)[0]);
   const [request, instruct] = useState("");
   const [reply, setReply] = useState<AssistantReply>();
   const [error, setError] = useState("");
@@ -63,14 +64,13 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
     </label>
     <label>Text model
       <select disabled={busy} value={model} onChange={e => {reset(); setModel(e.target.value);}}>
-        <option value="deepseek/deepseek-v4.1-flash">DeepSeek V4.1 Flash</option>
-        <option value="google/gemini-4-neon">Gemini 4 Neon</option>
-        <option value="openai/gpt-6.3-astra">GPT-6.3 Astra</option>
+        {Object.entries(models).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
       </select>
     </label>
     {error && <p role="alert">{error}</p>}
     {changed && <p role="alert">The prompt changed. Reopen the assistant to use the latest version.</p>}
-    {reply?.confirmation && <>
+    {!models[model] && <p role="alert">This model is no longer available. Choose another text model.</p>}
+    {models[model] && reply?.confirmation && <>
       <details><summary>Review text sent through OpenRouter</summary>
         <pre>{reply.context}</pre></details>
       <p>Reserve <b>{usd(reply.reservation)}</b> for one text request. The final cost depends on usage.
@@ -88,7 +88,7 @@ export default function CreativeAssistant({ prof, slug, scene, shot, mode, draft
       </div>)}
       {plan && <button disabled={changed} onClick={() => plan(reply)}>Edit storyboard</button>}
     </>}
-    <button className="action" disabled={busy || changed} onClick={ask}>
+    <button className="action" disabled={busy || changed || !models[model]} onClick={ask}>
       {busy ? "Working…" : reply?.confirmation ? "Confirm text request · " + usd(reply.reservation) : "Review cost"}
     </button>
     <small>Suggestions never start image or video generation.</small>

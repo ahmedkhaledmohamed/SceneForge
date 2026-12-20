@@ -489,6 +489,7 @@ def _ollama_text(model, messages, *, structured, max_tokens):
 OPENROUTER_TEXT_MODELS = {
     "deepseek/deepseek-v4.1-flash-1214": "DeepSeek V4.1 Flash 1214",
     "deepseek/deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
+    "google/gemini-helium": "Gemini Helium",
     "google/gemini-4-neon": "Gemini 4 Neon",
     "google/gemini-4-hydrogen": "Gemini 4 Hydrogen",
     "google/gemini-4-carbon": "Gemini 4 Carbon",

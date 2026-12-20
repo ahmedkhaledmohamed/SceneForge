@@ -346,8 +346,12 @@ export default function ShotWorkspace(props: Props) {
       if (!text.trim()) throw new Error("Describe the scene first.");
       await patch({ description: text });
     }
-    reset();
     await refresh();
+    const refreshed = cache.getQueryData<Project>(["project", prof, slug])?.scenes.find(s => s.id === sc.id);
+    const current = shot ? refreshed?.shots?.find(s => s.id === shotId)?.direction.text : refreshed?.description;
+    if (current !== text)
+      throw new Error("Couldn’t verify the saved prompt. Check the scene before generating.");
+    reset();
   }
   function reset() {
     setDrafts((all) => {
@@ -418,6 +422,7 @@ export default function ShotWorkspace(props: Props) {
       (info?.backend === "openrouter" && !providers.has_openrouter) ||
       (info?.backend === "together" && !providers.has_together));
   const denied = profile?.can_generate === false;
+  const canAssist = Object.keys(p.assistant_models ?? {}).length > 0;
   const unsupported = p.private_beta && info && info.backend !== "fake" &&
     (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && (info.variable === false || info.planned_price != null)));
   const blocked = unsupported || (budgetPending && info?.backend !== "fake") || (!video && !!direction) ||
@@ -973,7 +978,8 @@ export default function ShotWorkspace(props: Props) {
                   <div>{(info?.backend === "fake" ? previewMoves : cameraMoves).map(move => <button key={move} disabled={locked} aria-pressed={movement.camera === move}
                     onClick={() => adjust({camera: movement.camera === move ? "" : move})}>{move}</button>)}</div>
                 </div>}
-                {assistant === key && sc && <CreativeAssistant key={key} prof={prof} slug={slug}
+                {canAssist && assistant === key && sc && <CreativeAssistant key={key} prof={prof} slug={slug}
+                  models={p.assistant_models}
                   scene={sc.id} shot={shotId} mode={mode} draft={text} close={() => openAssistant("")}
                   apply={suggestion => {
                     setDrafts(current => ({ ...current, [key]: {text: suggestion, base: draft?.base ?? saved} }));
@@ -988,8 +994,8 @@ export default function ShotWorkspace(props: Props) {
                     <label htmlFor="shot-prompt">
                       {video ? "Motion prompt" : shot ? "Shot direction" : "Prompt"}
                     </label>
-                    <button disabled={locked || denied || (!video && (!!direction || shot?.direction.mode === "exclude"))}
-                      onClick={() => openAssistant(key)}>Assistant</button>
+                    {canAssist && <button disabled={locked || denied || (!video && (!!direction || shot?.direction.mode === "exclude"))}
+                      onClick={() => openAssistant(key)}>Assistant</button>}
                     {draft && <button onClick={reset}>Reset</button>}
                     {dirty && (
                       <button disabled={locked} onClick={() => run(save)}>

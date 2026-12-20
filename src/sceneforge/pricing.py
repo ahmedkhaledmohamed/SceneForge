@@ -341,10 +341,12 @@ def text_rates(provider, model, api_key=None):
     for route in data["endpoints"]:
         pricing = route["pricing"]
         for row in [pricing, *pricing.get("overrides", [])]:
-            inputs.append(max(_number(row["prompt"]), _number(row.get("input_cache_write", 0))))
+            inputs.append(max(_number(row["prompt"]), _number(row.get("input_cache_write", 0)),
+                              _number(row.get("input_cache_read", 0))))
             outputs.append(max(_number(row["completion"]), _number(row.get("internal_reasoning", 0))))
     rates = dict(input=max(inputs), output=max(outputs), low_input=min(inputs),
-                 low_output=min(outputs), priced_at=int(time.time()))
+                 low_output=min(outputs), priced_at=int(time.time()),
+                 created=data.get("created") if data.get("id") == model else None)
     with _lock:
         if len(_cache) >= 256:
             _cache.clear()
