@@ -572,7 +572,6 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
  .studio .ref-strip {margin:0}
  .studio .ref-strip>button,.ref-strip>img {width:40px;height:36px}
  .model-field {grid-template-columns:1fr 1fr;gap:6px;padding-top:8px;align-items:center}
- .studio .model-field label {position:absolute;clip-path:inset(100%)}
  .studio .composer select {padding:8px 5px;font-size:12px;min-width:0}
  .studio .format {gap:5px}
  .studio .format span,.studio .format button {font-size:11px;white-space:nowrap}
@@ -651,7 +650,7 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .studio .catalog-rows button {margin-bottom:6px}
 .studio .catalog-rows button:hover,.studio .model-trigger:hover {background:#2c2c30}
 .studio .catalog-rows button[aria-pressed=true] {border-color:#ff8555}
-.studio .catalog-rows small.reason {color:#ffb89e;margin-top:4px}
+.studio .model-browser small.reason {color:#ffb89e;margin-top:4px}
 @media(max-width:600px){.studio .model-browser{padding:12px}.studio .format{grid-column:1/-1}.studio .catalog-filters button{padding:7px}}
 .creative-details {display:grid;gap:8px;width:100%;margin:12px 0;min-width:0}
 .creative-details label,.profile-setup label {display:grid;gap:5px;min-width:0}
@@ -685,6 +684,7 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .compare-models .model-sample :is(img,video) {object-fit:contain}
 .compare-models .model-sample {text-align:center;font-size:12px}
 .compare-models button {margin-top:auto}
+.compare-models summary {cursor:pointer;font-size:12px;padding:6px 0}
 @media(max-width:540px){
  .studio .catalog-entry button {grid-template-columns:32px 1fr;gap:4px 9px;padding:8px}
  .studio .catalog-entry button>span:last-child {grid-column:2;white-space:normal}

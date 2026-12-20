@@ -6,16 +6,28 @@ import { useModels } from "../hooks";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
 
+function studioTrial(model: ModelInfo) {
+  const trial = model.studio_trial;
+  if (!trial || !model.expires_at || model.expires_at * 1000 <= Date.now()) return;
+  if (trial.revision[0] !== model.route_revision?.[0] || trial.revision[1] !== model.route_revision[1]) return;
+  const date = new Date(trial.verified_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  const task = trial.input === "first_frame" ? "One clip from a start frame" : "One image from text";
+  const audio = trial.audio == null ? "" : trial.audio ? "Audio on" : "Audio off";
+  return ["Tested " + date, task, trial.resolution, trial.aspect,
+    trial.seconds && trial.seconds + "s", audio].filter(Boolean).join(" · ");
+}
+
 export function ModelPills({ kind, value, onChange, duration }: {
   duration?: number;
   kind: "image" | "video" | "inpaint";
   value: string;
   onChange: (v: string) => void;
 }) {
-  const { data: models } = useModels();
+  const { data: models, isError } = useModels();
   const entries = Object.entries(models ?? {}).filter(([, m]) => m.kind === kind);
 
   const selected = entries.find(([key]) => key === value)?.[1];
+  const trial = selected && !isError ? studioTrial(selected) : undefined;
   const providers = [...new Set(entries.map(([, m]) => m.backend ?? "Demo"))];
   return (
     <div style={{ minWidth: 0, maxWidth: "100%" }}>
@@ -41,6 +53,7 @@ export function ModelPills({ kind, value, onChange, duration }: {
         {selected.price_unavailable ? " · Pricing unavailable. Paid generation is blocked." :
           selected.priced_at ? ` · ${selected.backend === "runpod" ? "Operator allowance reviewed" : "Rates checked"} ${new Date(selected.priced_at * 1000).toLocaleString()}` : ""}
         {selected.variable && " · Token use can change the total."}
+        {trial && <span style={{ display: "block" }}>{trial}</span>}
       </small>}
     </div>
   );
@@ -175,9 +188,10 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const liked = samples.some(t => t.meta.favorite === true || ("kept" in t && t.kept));
     const time = sample?.meta.elapsed_seconds;
     const resolution = model.kind === "video" ? model.resolutions?.[0] : model.image_options?.resolution;
+    const trial = listing && !changed && !directory.isError && !noPrice ? studioTrial(model) : undefined;
     const detail = video ? roles + (extra ? " · Ending frame included" : "") : capacity + " refs";
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
-    return { key, model, maker, price, preview, route, rate, liked, showHold: !noPrice && !changed && model.planned_price != null,
+    return { key, model, maker, price, preview, route, rate, trial, liked, showHold: !noPrice && !changed && model.planned_price != null,
       evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : "No project result yet",
       name: displayName(key), reason, fits, cost, specs,
       estimate, seconds,
@@ -197,6 +211,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       detail: item.backend, reason: "Retired route · Choose another model." })))
     .filter(item => terms.every(term => [item.id, item.label, item.type, item.detail].join(" ").toLowerCase().includes(term)));
   const matchesTask = (r: typeof rows[number]) => !task ||
+    (task === "tested" && !!r.trial) ||
     (task === "references" && r.model.kind === "image" && (r.model.max_refs ?? 0) >= Math.max(1, refs)) ||
     (task === "animate" && r.model.supports_i2v === true) ||
     (task === "frames" && r.model.supports_last_frame) ||
@@ -258,6 +273,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           if (e.target.value === "other") { limitFavorites(false); onlyAvailable(false); }
         }}>
           <option value="">All tasks</option><option value="references">Image with references</option>
+          <option value="tested">Tested by SceneForge</option>
           <option value="animate">Animate a frame</option><option value="frames">Start and end frames</option>
           <option value="text">Text to video</option><option value="other">Unverified and retired routes</option>
         </select>
@@ -283,14 +299,16 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         </article>)}
       </div> : pair.length === 2 ? <div className="compare-models">
         {pair.map(r => <article key={r.key}>
-          <div className="model-sample">{example(r,true)}</div>
+          {pair.some(item => item.src) && <div className="model-sample">{example(r,true)}</div>}
           <strong>{r.name}</strong><small>{r.specs}</small>
-          <small>{r.route}</small><small>{r.evidence}</small><small>{r.rate}</small>
           <b>{r.price}</b>
           {r.showHold && <small>{usd.format(r.cost)} reserved · token billing</small>}
-          <small>{r.time == null ? "No timing yet" : r.time + "s for last take"}</small>
-          {r.reason && <small className="reason">{r.reason}</small>}
-          <button className="action" onClick={() => choose(r)}>Use model</button>
+          {r.trial && <small>{r.trial}</small>}
+          {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
+          {r.rate && <small>{r.rate}</small>}
+          <small>{r.evidence}{r.time != null && " · " + r.time + "s for last take"}</small>
+          <details><summary>Model ID</summary><small>{r.route}</small></details>
+          <button className="action" onClick={() => choose(r)}>{r.preview ? "Preview model" : "Use model"}</button>
         </article>)}
       </div> : <div className="catalog-rows" key={query + filter + available + sort}>
         {!results.length && <p>{models.isLoading ? "Loading models…" : models.isError ? "Couldn’t load models." : "No matches. Try another name or filter."}</p>}
@@ -300,6 +318,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
             <span><strong>{r.name}</strong><small>{r.specs}</small>
               {r === bestValue && <small className="model-fit">{r.liked ? "Lowest estimate among models with a favorite or kept take" : "Lowest estimate for this " + (kind === "video" ? "duration" : "reference count")}</small>}
               <small>{r.evidence}{r.rate && " · " + r.rate}</small>
+              {r.trial && <small>{r.trial}</small>}
               {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
               {r.time != null && <small>Last take · {r.time}s</small>}</span>
             <span>{r.price}{r.showHold && <small>Hold {usd.format(r.cost)}</small>}</span>

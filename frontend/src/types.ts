@@ -311,6 +311,15 @@ export interface ModelInfo {
   preview_reason?: string;
   expires_at?: number;
   route_revision?: [string, number | null];
+  studio_trial?: {
+    revision: [string, number];
+    verified_at: string;
+    input: "text" | "first_frame";
+    aspect: string;
+    resolution: string;
+    seconds?: number;
+    audio?: boolean;
+  };
   priced_at?: number;
   price_unavailable?: boolean;
   variable?: boolean;
