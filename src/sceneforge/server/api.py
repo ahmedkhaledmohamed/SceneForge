@@ -803,7 +803,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", "Choose a result and a destination project.")
         quick = load_project(prof, "_quick")
         cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
-        image = next((img for scene in quick.scenes for img in scene.images if img.file == file), None)
+        quick_scene, image = next(((sc, img) for sc in quick.scenes for img in sc.images
+                                   if img.file == file), (None, None))
         video = next((c for c in quick.clips if c.file == file and c.status == "completed"), None)
         asset = image or video
         if not asset or asset.created_at <= cutoff:
@@ -841,6 +842,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                         or not path.is_file() or path.suffix.lower() not in suffixes):
                     raise _err(409, "changed", "A source file is unavailable. Choose another result.")
                 dest = folder / (stem + path.suffix)
+                dest.parent.mkdir(exist_ok=True)
                 shutil.copyfile(path, dest)
                 return str(dest.relative_to(root))
 
@@ -850,6 +852,17 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 meta = {**asset.meta, "quick_source": origin, "original_cost_usd": asset.meta.get("cost_usd")}
                 meta.pop("attempt", None)
                 if image:
+                    # A Quick Generate upload belongs to this take. Never attach it
+                    # to the destination scene or silently include it in later prompts.
+                    included = set(zip(meta.get("reference_images", []), meta.get("reference_hashes", [])))
+                    for ref in quick_scene.refs:
+                        if not ref.file:
+                            continue
+                        path = quick.root / ref.file
+                        if (path.is_relative_to(quick.root) and path.resolve() == path and path.is_file()
+                                and (path.name, ops.reference_digest(path)) in included):
+                            meta["quick_reference"] = copy_media(ref.file, "inputs/" + path.stem, images)
+                            break
                     take = replace(image, file=saved, meta={**meta, "context": context})
                     scene.images.append(take)
                 else:
@@ -2581,22 +2594,42 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         if shot_id and not any(shot.id == shot_id for shot in scene.shots):
             raise _err(409, "changed", "The original shot has been removed.")
         upgrade_model = payload.get("model", "nano-banana-3")
-        if source.model == upgrade_model:
+        repeat = "repeat_from" in payload
+        if repeat and (payload["repeat_from"] != source.file or upgrade_model != source.model):
+            raise _err(409, "changed", "The original take or model changed. Review the saved inputs again.")
+        if not repeat and source.model == upgrade_model:
             raise _err(400, "invalid", f"Image already uses {upgrade_model}")
         try:
-            config.resolve_model(upgrade_model, "image")
+            model = config.resolve_model(upgrade_model, "image")
         except ValueError as exc:
             raise _err(400, "invalid", str(exc))
 
         quote = media_quote(upgrade_model, "image")
         hashes = source.meta.get("reference_hashes", [])
-        if len(hashes) > config.resolve_model(upgrade_model, "image").get("max_refs", 0) or (
+        if not isinstance(hashes, list) or len(hashes) > model.get("max_refs", 0) or (
             not hashes and source.meta.get("reference_images")
         ):
             raise _err(400, "invalid", "Cannot reuse the original references with this model.")
-        refs, current = review_references(project, profile, scene, upgrade_model, {}, limit=len(hashes))
-        if current != hashes:
-            raise _err(409, "changed", "Original references changed. Generate a new option instead.")
+        repeat_refs = None
+        if repeat:
+            aspect = source.meta.get("aspect")
+            if (not isinstance(aspect, str) or aspect not in config.ASPECTS or quote["models"] != [source.model]
+                    or model.get("aspect_ratios") and aspect not in model["aspect_ratios"]):
+                raise _err(400, "invalid", "The original format or model is unavailable. Use Remix to choose new inputs.")
+            if payload.get("review_only") is not True and not payload.get("confirmation"):
+                raise _err(409, "changed", "Review the saved inputs and cost first.")
+            try:
+                repeat_refs = ops.saved_image_references(project, profile, source)
+            except ValueError as exc:
+                raise _err(409, "changed", str(exc)) from exc
+            except (OSError, RuntimeError) as exc:
+                raise _err(409, "changed", "A saved file is unavailable. Review current inputs with Remix.") from exc
+            refs = {"references": [path.name for path in repeat_refs], "saved_aspect": aspect,
+                    "omitted_references": source.meta.get("skipped_references", [])}
+        else:
+            refs, current = review_references(project, profile, scene, upgrade_model, {}, limit=len(hashes))
+            if current != hashes:
+                raise _err(409, "changed", "Original references changed. Generate a new option instead.")
         rows = [{"scene": sid, "prompt": source.prompt, "count": 1, **refs}]
         review = review_action(request, profile, project, payload, quote, rows, hashes, quote["unit_usd"])
         if review:
@@ -2606,9 +2639,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             if config.media_quote(upgrade_model, "image") != quote:
                 raise ValueError("Image pricing changed. Review again.")
             ops.run_images(project, [(scene, 1)], upgrade_model, log=log, profile=profile,
-                           unit_usd=quote["unit_usd"], upgrade_from=source)
+                           unit_usd=quote["unit_usd"], upgrade_from=source, repeat_refs=repeat_refs)
 
-        return start_job(f"upgrade {sid} img {img_idx} → {upgrade_model}", job)
+        action = "repeat" if repeat else "upgrade"
+        return start_job(f"{action} {sid} img {img_idx} → {upgrade_model}", job)
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/images/{img_idx}/inpaint",
                  status_code=201, dependencies=provider_access + project_write)
@@ -4924,7 +4958,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     images[image.file] = scene
                     context = image.meta.get("context") or {}
                     add("image", image.file, context.get("shot_name") or scene.description, scene=scene, item=image,
-                        source=image.meta.get("refined_from") or image.upgraded_from or image.inpainted_from)
+                        source=image.meta.get("parent_image") or image.meta.get("refined_from") or image.inpainted_from)
                 for take in scene.clips:
                     name = f"Take {take.take} · {scene.description}" if take.take else scene.description
                     add("clip", take.file, name, scene=scene, item=take, source=take.source_image or "")

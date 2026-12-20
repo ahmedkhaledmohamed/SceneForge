@@ -8,6 +8,7 @@ import MemoryPicker from "../components/MemoryPicker";
 import GenerationLibrary from "../components/GenerationLibrary";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
+import { useGenerationReview } from "../components/GenerationReview";
 import { ModelCatalog, plannedPrice, withAudioPrice } from "../components/ModelPills";
 import { useModels } from "../hooks";
 import type { Direction, Project, ProfileDoc } from "../types";
@@ -144,7 +145,8 @@ export default function ShotWorkspace(props: Props) {
   const refineDialog = useRef<HTMLDialogElement>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
   const upload = useRef<HTMLInputElement>(null);
-  const locked = pending || props.reviewingImages || p.job?.status === "running";
+  const repeat = useGenerationReview(() => { void refresh(); });
+  const locked = pending || repeat.pending || props.reviewingImages || p.job?.status === "running";
   const stills = (sc?.images ?? [])
     .map((img, index) => ({ ...img, index }))
     .filter((img) => (img.meta.context?.shot_id ?? null) === shotId);
@@ -180,6 +182,7 @@ export default function ShotWorkspace(props: Props) {
     : view && "index" in view
       ? view
       : undefined;
+  const parentImage = frame?.meta.parent_image ?? frame?.meta.refined_from;
   const [draftRegion, setRegion] = useState<{file: string; model: string; mask: string} | null>(null);
   const region = draftRegion && draftRegion.file === frame?.file ? draftRegion : null;
   const incompatibleRegion = region && (model !== region.model || !info?.supports_mask);
@@ -438,6 +441,7 @@ export default function ShotWorkspace(props: Props) {
         }
       }}
     >
+      {repeat.dialog}
       {board && sc && <Storyboard project={p} scene={sc} locked={locked} canPlan={!denied}
         models={models.data} choices={choices} seconds={length} remaining={budgetPending ? undefined : remaining}
         refresh={refresh} close={() => showBoard(false)}
@@ -627,9 +631,15 @@ export default function ShotWorkspace(props: Props) {
                         ? " · " + (playing.duration_s ?? seconds).toFixed(1) + "s"
                         : typeof view.meta.aspect === "string" ? " · " + view.meta.aspect : "")}
                   </span>
+                  {frame && !playing && !frame.meta.imported && !frame.inpainted_from && frame.prompt &&
+                    <button disabled={locked || denied}
+                      onClick={() => repeat.open(() => api.upgradeImage(prof, slug, sc.id, frame.index,
+                        { model: frame.model, repeat_from: frame.file }))}
+                      title="Review the saved prompt, references, format and model for a new take">Use saved inputs</button>}
                   {(view?.prompt || clipInput) && <button onClick={remix}
                     disabled={pending || (playing ? !frame && !priorClip?.context?.scene_id : shot?.direction.mode === "exclude")}
-                    title="Reuse the prompt and available model settings">Remix</button>}
+                    title={playing ? "Reuse the motion and available model settings" :
+                      "Edit the prompt with current memory and references"}>{playing ? "Remix" : "Remix with current memory"}</button>}
                   {priorClip && <>
                     <button disabled={locked} aria-pressed={priorClip.kept}
                       onClick={() => run(() => api.keepClip(prof, slug, priorClip.id, !priorClip.kept))}>
@@ -796,9 +806,8 @@ export default function ShotWorkspace(props: Props) {
                     </> : <p>{t.prompt || "Imported media"}</p>}
                   </article>)}
                 </dialog>
-                {frame && !playing && typeof frame.meta.refined_from === "string" &&
-                  stills.some(t => t.file === frame.meta.refined_from) &&
-                  <button onClick={() => { pin(String(frame.meta.refined_from)); pick(frame.file); }}>Compare with original</button>}
+                {frame && !playing && typeof parentImage === "string" && stills.some(t => t.file === parentImage) &&
+                  <button onClick={() => { pin(parentImage); pick(frame.file); }}>Compare with original</button>}
                 <div className="take-list" hidden={!takes.length}>
                   {takes.map((t, i) => (
                     <button

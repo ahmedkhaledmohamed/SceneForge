@@ -115,6 +115,56 @@ def reference_digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def saved_image_references(project, profile, image):
+    """Resolve the original order from authorized media, never a path supplied by a take."""
+    names = image.meta.get("reference_images")
+    hashes = image.meta.get("reference_hashes")
+    if (not isinstance(names, list) or not isinstance(hashes, list) or len(hashes) != len(names)
+            or not all(isinstance(value, str) for value in [*names, *hashes])):
+        raise ValueError("This take has incomplete reference details. Use Remix to choose current inputs.")
+    if not names:
+        return []
+
+    def candidates():
+        for file in project.media_files():
+            if file:
+                yield project.root, file
+        for character in profile.characters:
+            if character.id == image.meta.get("character_id"):
+                for file in character.reference_images:
+                    yield profile.root, file
+        # A newer memory assignment may have replaced the shot's local copies.
+        pins = (image.meta.get("context") or {}).get("memory", [])
+        for item in profile.visual_memory:
+            for version, entry in enumerate(item["versions"], 1):
+                if any(pin.get("id") == item["id"] and pin.get("version") == version for pin in pins):
+                    for file in entry["files"]:
+                        yield profile.root, file
+
+    # Pinned copies prefix the view number to the source filename.
+    slots = list(zip(names, hashes))
+    wanted = {}
+    for name, digest in slots:
+        wanted.setdefault(name, set()).add((name, digest))
+        prefix, sep, original = name.partition("-")
+        if sep and prefix.isdigit():
+            wanted.setdefault(original, set()).add((name, digest))
+    found = {}
+    for root, file in candidates():
+        path = root / file
+        if (path.name not in wanted or path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}
+                or not path.is_relative_to(root) or path.resolve() != path or not path.is_file()):
+            continue
+        actual = reference_digest(path)
+        for slot in wanted[path.name]:
+            if slot[1] == actual:
+                found[slot] = path
+        if all(slot in found for slot in slots):
+            return [found[slot] for slot in slots]
+    missing = next(slot[0] for slot in slots if slot not in found)
+    raise ValueError(f"Original reference {missing} is missing or changed. Restore it or choose Remix for current inputs.")
+
+
 @dataclass
 class ImageAttempt:
     project: Project
@@ -195,6 +245,7 @@ def _generate_image(backend, prompt, out, settings, refs, attempt, expected_hash
 def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                log: Log = print, profile=None, unit_usd: float = 0,
                upgrade_from: ImageArtifact | None = None,
+               repeat_refs: list[Path] | None = None,
                reviewed_hashes: list[str] | None = None,
                generated_hashes: dict[str, str] | None = None,
                refinement: dict | None = None, mask: str | None = None,
@@ -215,8 +266,15 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 raise
             except Exception as exc:
                 log(f"{sc.id}: enhance failed ({exc}), using original")
-        refs = ([project.root / refinement["file"]] if refinement else
-                scene_reference_images(project, sc, profile=profile))
+        settings = project.settings
+        if upgrade_from and repeat_refs is not None:
+            refs = repeat_refs
+            aspect = upgrade_from.meta["aspect"]
+            width, height = config.ASPECTS[aspect]
+            settings = replace(settings, aspect=aspect, width=width, height=height)
+        else:
+            refs = ([project.root / refinement["file"]] if refinement else
+                    scene_reference_images(project, sc, profile=profile))
         cap = backend.max_reference_images
         skipped = [path.name for path in refs[cap:]]
         expected_hashes = reviewed_hashes
@@ -261,10 +319,12 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             names = [p.name for p in refs]
             attempt = ImageAttempt(project, sc, {
                 "prompt": prompt, "enhanced_prompt": enhanced, "generation_id": gen_id,
-                "upgraded_from": upgrade_from.model if upgrade_from else "",
-                "meta": {"context": context, "draft": draft, "aspect": project.settings.aspect, "references": names,
+                "upgraded_from": upgrade_from.model if upgrade_from and upgrade_from.model != model_key else "",
+                "meta": {"context": context, "draft": draft, "aspect": settings.aspect, "references": names,
                          "reference_images": names, "reference_limit": cap, "skipped_references": skipped},
             })
+            if upgrade_from:
+                attempt.snapshot["meta"]["parent_image"] = upgrade_from.file
             if refinement:
                 attempt.snapshot["meta"].update(refined_from=refinement["file"], draft=refinement["instruction"])
                 if refinement.get("mask_hash"):
@@ -281,7 +341,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
                 attempt.snapshot["meta"]["character_name"] = upgrade_from.meta.get("character_name")
             if queue_item:
                 attempt.snapshot["meta"]["queue_item"] = queue_item
-            result = _generate_image(backend, prompt, out, project.settings, refs, attempt, expected_hashes, mask)
+            result = _generate_image(backend, prompt, out, settings, refs, attempt, expected_hashes, mask)
             if result is None:
                 continue
             if attempt.id:
