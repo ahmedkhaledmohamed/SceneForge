@@ -217,6 +217,7 @@ export interface Project {
   confirmed_usd?: number;
   private_beta?: boolean;
   beta_media?: boolean;
+  assistant_models: Record<string, string>;
   profile_budget_usd?: number;
   profile_spent_usd?: number;
   notes: string;

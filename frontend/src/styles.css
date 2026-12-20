@@ -786,7 +786,8 @@ dialog::backdrop { background: rgba(5, 5, 10, 0.8); }
 .storyboard::backdrop {background:#060609cd}
 .storyboard .section-line {margin:8px 0;flex-wrap:wrap}
 .studio .storyboard button {background:#2c2c30;color:#eee;border-color:transparent}
-.studio .storyboard button.action {background:var(--gold);color:#19120e;font-size:13px;padding:9px 14px}
+.studio .storyboard button.action {background:var(--gold);color:#19120e;font-size:13px;padding:9px 14px;transition:none}
+.storyboard > button {margin:3px}
 .storyboard p,.storyboard small,.board-cost span {color:var(--quiet);line-height:1.5}
 .storyboard p[role=alert],.storyboard em {color:#ffad83}
 .board-cost {display:grid;gap:3px;padding:14px 0;margin:10px 0 18px;border-block:1px solid var(--edge)}
@@ -948,6 +949,9 @@ dialog.generation-library button[aria-pressed=true]:not(.action) {color:var(--go
 .studio .motion-context .text-mode input { width:auto; accent-color:var(--gold); }
 
 @media (pointer:coarse) {
+ .studio .storyboard select {height:44px}
+ .login input,.studio .storyboard :is(textarea,select,input:not([type=checkbox])) {font-size:16px}
+ .login :is(input,button),.studio .storyboard :is(button,select,input:not([type=checkbox])),
  .studio :is(.under-screen,.take-controls,.review-action,.view-actions,.take-history,.take-list) :is(button,a),
  .studio [aria-label="Image variations"],
  dialog:is([aria-label="Review generation"],[aria-labelledby="batch-title"],[aria-labelledby="video-title"]) button {

@@ -1,6 +1,8 @@
 """Reviewed, text-only suggestions. The assistant cannot run tools or mutate scenes."""
 import hashlib
 import json
+import os
+import re
 import time
 from types import SimpleNamespace
 
@@ -11,12 +13,31 @@ from .backends.openrouter_image import usage_metadata
 from .context import resolve
 from .profile import resolve_character
 
-MODELS = ("deepseek/deepseek-v4.1-flash", "google/gemini-4-neon", "openai/gpt-6.3-astra")
+MODELS = ("deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1214",
+          "google/gemini-4-neon", "google/gemini-helium", "openai/gpt-6.3-astra")
 TASKS = {
     "prompt": "Rewrite the draft as one precise, production-ready prompt.",
     "ideas": "Suggest three distinct visual approaches to this idea, one per line.",
     "shots": "Storyboard three consecutive shots with continuity. Give one standalone shot prompt per line, including framing and camera direction.",
 }
+
+
+def _beta_versions():
+    # A shared budget also funds media and reconciles old charges. It grants
+    # no text access by itself. Opt in with exact OpenRouter model#created pairs.
+    if not beta_budget.limit():
+        return {}
+    versions = {}
+    for entry in os.getenv("SCENEFORGE_BETA_TEXT_MODELS", "").split():
+        model, _, created = entry.partition("#")
+        if model in MODELS and re.fullmatch(r"[1-9][0-9]{0,11}", created):
+            versions[model] = int(created)
+    return versions
+
+
+def available_models(beta):
+    enabled = _beta_versions() if beta else MODELS
+    return {model: config.OPENROUTER_TEXT_MODELS[model] for model in MODELS if model in enabled}
 
 
 def _messages(profile, project, scene, payload):
@@ -60,11 +81,19 @@ def suggest(profile, project, scene, payload, beta, actor):
     model = payload.get("model")
     if model not in MODELS:
         raise ValueError("Choose a supported assistant model.")
+    version = _beta_versions().get(model) if beta else None
+    if beta and not version:
+        raise ValueError("Paid text generation is off for this model. Write your prompt or add shots manually.")
     messages = _messages(profile, project, scene, payload)
     options = {"max_tokens": 1200}
     amount, rates = pricing.text_allowance("openrouter", model, messages, options)
-    if beta and not beta_budget.limit():
-        raise ValueError("The beta assistant requires a verified shared budget.")
+    if beta:
+        if rates.get("created") != version:
+            raise ValueError("This text model version is unavailable in the private beta.")
+        options["provider"] = {
+            "require_parameters": True, "data_collection": "deny",
+            "max_price": {"prompt": rates["input"] * 1e6, "completion": rates["output"] * 1e6, "request": 0},
+        }
     key = None if beta else config.openrouter_api_key(profile)
     balances = project.check_budget(amount)
     now = int(time.time())
@@ -76,7 +105,8 @@ def suggest(profile, project, scene, payload, beta, actor):
     if not 0 <= now - rates["priced_at"] < pricing.TTL:
         raise ValueError("Refresh the text price before continuing.")
     state = [actor, stamp, profile.root.name, profile.provider_revision, project.root.name, scene.id, scene.active_shot,
-             messages, model, amount, rates["input"], rates["output"], project.spent_usd, len(project.prior_costs)]
+             messages, model, rates.get("created"), options, amount, rates["input"], rates["output"],
+             project.spent_usd, len(project.prior_costs)]
     confirmation = stamp + "." + hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
     if "confirmation" not in payload:
         return {"confirmation": confirmation, "reservation": amount, "context": messages[1]["content"],
