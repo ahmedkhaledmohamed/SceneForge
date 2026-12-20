@@ -5,15 +5,16 @@ struct Workspace: View {
   @Bindable var studio: Studio
   @State private var draft = ""
   @State private var editing = false
-  private let accent = Color(red: 1, green: 0.52, blue: 0.33)
+  private let accent = Color(red: 0.855, green: 0.98, blue: 0.408)
   private let surface = Color(white: 0.115)
 
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 14) {
-        Image(systemName: "line.3.horizontal.decrease").rotationEffect(.degrees(-55))
-          .foregroundStyle(accent)
-        Text("SceneForge").font(.title3.bold())
+        HStack(spacing: 8) {
+          Image("Mark").resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+          Text("Amesroom Studio").font(.title3.bold()).tracking(-0.5)
+        }
         Text("/").foregroundStyle(.tertiary)
         Text(studio.project?.name ?? "Projects").font(.headline)
         Spacer()
@@ -41,7 +42,7 @@ struct Workspace: View {
         }
       } else {
         ContentUnavailableView(
-          "Open a Studio project", systemImage: "film.stack",
+          "Open an Amesroom Studio project", systemImage: "film.stack",
           description: Text("Choose a folder containing project.json."))
       }
     }.frame(minWidth: 1000, minHeight: 620).disabled(studio.busy)
@@ -79,7 +80,7 @@ struct Workspace: View {
   func sidebar(_ project: Project) -> some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        label("Scenes   \(project.scenes.count)")
+        label("Shots   \(project.scenes.count)")
         ForEach(Array(project.scenes.enumerated()), id: \.element.id) { i, item in
           Button {
             studio.navigate(i, shot: item.activeShot)
@@ -89,17 +90,17 @@ struct Workspace: View {
               thumbnail(
                 item.images.indices.contains(n) ? item.images[n] : item.images.first, width: 168,
                 selected: i == studio.index)
-              Text(String(format: "Scene %02d", i + 1)).bold()
+              Text(String(format: "Shot %02d", i + 1)).bold()
               Text(item.description).foregroundStyle(.secondary).lineLimit(2)
                 .multilineTextAlignment(.leading)
             }
           }.buttonStyle(.plain)
           if i == studio.index, let shots = item.shots, !shots.isEmpty {
             Picker(
-              "Shot",
+              "Angle",
               selection: Binding(get: { studio.shot }, set: { studio.navigate(i, shot: $0) })
             ) {
-              Text("Base scene").tag(String?.none)
+              Text("Original angle").tag(String?.none)
               ForEach(shots) { Text($0.name).tag(Optional($0.id)) }
             }
           }
@@ -127,7 +128,7 @@ struct Workspace: View {
   var canvas: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack {
-        Text(String(format: "Scene %02d", studio.index + 1)).font(.title2.bold())
+        Text(String(format: "Shot %02d", studio.index + 1)).font(.title2.bold())
         Spacer()
         if let file = studio.source {
           Button("Show in Finder", systemImage: "folder") {
@@ -177,8 +178,8 @@ struct Workspace: View {
           .disabled(project.job?.status == "running")
           .sheet(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 18) {
-              Text("Scene direction").font(.title2.bold())
-              Text("This changes the shared description for all shots in this scene.")
+              Text("Shot direction").font(.title2.bold())
+              Text("This updates the shared description for all angles of this shot.")
               TextEditor(text: $draft).frame(width: 440, height: 130).font(.body)
               HStack {
                 Spacer()

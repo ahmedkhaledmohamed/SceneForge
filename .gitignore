@@ -19,6 +19,8 @@ build/
 *.png
 !docs/**/*.png
 !site/images/*.png
+!site/images/tide.mp4
+!Mac/Mark.png
 
 # Frontend
 frontend/node_modules/

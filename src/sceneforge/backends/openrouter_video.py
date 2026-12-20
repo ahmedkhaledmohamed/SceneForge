@@ -17,7 +17,7 @@ VIDEOS = "https://openrouter.ai/api/v1/videos"
 
 
 def _headers(api_key: str) -> dict:
-    return {"Authorization": f"Bearer {api_key}", "User-Agent": "SceneForge/1.0"}
+    return {"Authorization": f"Bearer {api_key}", "User-Agent": "AmesroomStudio/1.0"}
 
 
 def video_status(job_id: str, api_key: str) -> dict:

@@ -2,130 +2,110 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Getting started — SceneForge</title>
-<meta name="description" content="Get started with SceneForge: sign up, create a profile, add scenes with reference images, generate AI-composed images and video clips, export for social media.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900&family=Fragment+Mono&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Getting started · Amesroom Studio</title>
+<meta name="description" content="Create a first shot, reuse a reference and download original clips in order for CapCut or another editor.">
+<meta name="theme-color" content="#101110">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Amesroom Studio · Getting started">
+<meta property="og:description" content="Create a first shot, reuse a reference and download original clips in order for CapCut or another editor.">
+<meta property="og:image" content="https://amesroom-studio.vercel.app/landing/images/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="images/icon.png">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script defer src="site.js"></script>
 </head>
 <body>
-<div class="wrap steps-page">
-
+<a class="skip" href="#content">Skip to content</a>
+<div class="wrap">
 <header class="site-header">
-  <a class="wordmark" href="index.html">Scene<span class="spark">Forge</span></a>
-  <nav class="site-nav" aria-label="Site">
-    <a href="architecture.html">Architecture</a>
-    <a href="getting-started.html" aria-current="page">Getting started</a>
+  <a class="wordmark" href="index.html" aria-label="Amesroom Studio home"><img src="images/mark.svg" alt="" width="30" height="30"><span>Amesroom <span>Studio</span></span></a>
+  <nav aria-label="Studio">
     <a href="features.html">Features</a>
     <a href="pricing.html">Pricing</a>
-    <a href="https://github.com/ahmedkhaledmohamed/SceneForge">GitHub</a>
-    <a href="/login" class="login-link">Login</a>
+    <a href="getting-started.html" aria-current="page">Guide</a>
   </nav>
+  <a class="sign-in" data-studio href="/login">Sign in <span aria-hidden="true">↗</span></a>
 </header>
+<main id="content">
+<section class="doc-title">
+    <h1>Your first video</h1>
+    <p>Make a nine-second product film in three shots. You can try the workflow with free previews and come back to generate the final images later.</p>
+  </section>
+  <div class="guide">
+    <nav aria-label="On this page">
+      <a href="#signup">Open the studio</a>
+      <a href="#profile">Choose a workspace</a>
+      <a href="#project">Plan three shots</a>
+      <a href="#generate">Create the first image</a>
+      <a href="#clips">Turn a still into a clip</a>
+      <a href="#sequence">Arrange the clips</a>
+    </nav>
+    <article>
+      <h2 id="signup">Open the studio</h2>
+      <p><a data-studio href="/login">Sign in</a> with your invited account. If someone shared a project link, open that link to go straight to the project after signing in. Keep personal invitation links private.</p>
+      <p>If you’re exploring without an invitation, try the <a data-studio href="/demo">Harbour demo</a>. It uses a sample project and doesn’t submit anything to a provider.</p>
 
-<main>
+      <h3 id="free">Try a free preview</h3>
+      <p>Choose <strong>Layout preview</strong> to compare sample landscapes, or import your own frame and use the free camera preview to see a simple move. These previews don’t generate AI images or animate the subject.</p>
 
-<section class="no-rule" style="padding-top: 40px; padding-bottom: 24px">
-  <p class="eyebrow">Getting started</p>
-  <h1>Your first video</h1>
-  <p class="lede"><a href="/demo">Explore Harbour at dusk</a> to see how two shots share a visual style.
-  Then open Studio to create your own project.</p>
-</section>
+      <h3 id="keys">Check provider access</h3>
+      <p>The private beta supplies access to selected image and video models. If you run your own installation, open the profile’s <strong>Settings</strong> to connect a provider. Never paste a key into a prompt.</p>
 
-<h2 id="signup"><span class="n">1</span>Sign up</h2>
-<p>Click <b>Login</b> and create an account using an available sign-in method.</p>
+      <h2 id="profile">Choose a workspace</h2>
+      <p>For a one-off idea, select <strong>New project</strong> on the Projects page. If you work with several clients, create a separate <strong>profile</strong> for each one. A profile keeps reusable direction, references and projects together.</p>
+      <p>For a single experiment, open a profile and choose <strong>Quick Generate</strong>. You can find earlier results in its <strong>Library</strong>.</p>
 
-<h2 id="profile"><span class="n">2</span>Choose a workspace</h2>
-<p>Start a project from <b>Projects</b>. To reuse settings and characters across projects,
-click <b>New profile</b> and give it a name such as Coastal Stories.</p>
-<p>Set your <b>style anchor</b> at the top of the profile page — this text gets
-prepended to every image generation prompt automatically. Example:
-<em>"soft golden hour light, muted earth tones, clean background"</em>.</p>
+      <h3 id="character">Save a recurring subject</h3>
+      <p>For a character you’ll use often, open <strong>Direction &amp; memory</strong> in the profile and add a character with clear reference images. For a product or a visual style, you can save a frame to visual memory inside a project.</p>
 
-<h2 id="keys"><span class="n">3</span>Add your API keys</h2>
-<p>For hosted image and video generation, add an OpenRouter key in <b>Settings</b>
-or configure a RunPod worker. For text tasks such as shot planning, choose OpenRouter,
-Together AI or a local Ollama model if your Studio server has one configured.</p>
+      <h2 id="project">Plan three shots</h2>
+      <p>In the right profile, choose <strong>New project</strong>. Give the film a name and describe what should stay the same. For <em>Low Tide</em>, that’s a red glass sphere, warm stone and blue water.</p>
 
-<h2 id="character"><span class="n">4</span>Add a recurring character if needed</h2>
-<p>For a recurring subject, add a character to your profile and attach references you have permission to use.
-Choose that character for the scenes where it appears. You can skip this step for a landscape project like Harbour at dusk.</p>
+      <h3 id="scenes">Set the framing</h3>
+      <p>Each shot is a moment in the film. You can try several images and clips within it. Use the <strong>+</strong> beside Shots for a new moment, or <strong>Angle</strong> to try another view of the same one.</p>
+      <p class="example"><strong>01 · Wide shot</strong> — A red glass sphere floats above a sunlit pool.<br><strong>02 · Close-up</strong> — Ripples reflect in the curved glass.<br><strong>03 · Open sea</strong> — Beyond the arch, the sphere hangs over the water.</p>
+      <img src="images/screenshot.png" width="1600" height="1000" alt="The first shot of Low Tide in Amesroom Studio with three imported frames to compare." loading="lazy">
 
+      <h2 id="generate">Create the first image</h2>
+      <p>Choose <strong>Image</strong>. Describe the subject, lighting and framing, then add references you have permission to use. Choose a model, aspect ratio and number of images. Check <strong>Saved context</strong> to see which instructions will travel with this shot.</p>
+      <p>Select <strong>Generate image</strong> to review the request. Before confirming paid work, check the model, inputs and total price. If you already have a frame, choose <strong>Import</strong> instead.</p>
 
-<h2 id="project"><span class="n">5</span>Create a project</h2>
-<p>Choose <b>New project</b> and enter a name and concept. For example, describe a lighthouse at dusk
-followed by a sailboat crossing the harbour. Set the shared direction once so both scenes use the same palette.</p>
+      <h3 id="select">Choose a take and reuse it</h3>
+      <p>A take is one version of your shot. Open <strong>Compare</strong> to see alternatives side by side. Select the frame you want, then choose <strong>Save to memory</strong>. Name it and describe what to preserve.</p>
+      <p>In the second shot, open <strong>Visual memory</strong> and pin that reference. Check the selected views, then describe what changes. Repeat for the third shot. A reference guides the model, so check the result for differences.</p>
 
-<h2 id="scenes"><span class="n">6</span>Add scenes + reference images</h2>
-<p>Describe each scene and add shots for the views you want to compare.
-For the lighthouse, try a wide shot of the coast and a closer view of the lantern.
-Attach any visual references before choosing the image model.</p>
+      <h2 id="clips">Turn a still into a clip</h2>
+      <p>Select a frame and choose <strong>Animate</strong>. Describe the movement, such as “Push in slowly as the sphere rises.” Choose a duration your model supports. For this example, try three seconds per shot.</p>
+      <p>Check whether the model will use the frame as a starting image or a visual reference. Review the price before confirming. Play the result and keep the take you want. Repeat for the other shots.</p>
 
-<h2 id="generate"><span class="n">7</span>Generate images</h2>
-<p>Choose the shot, image model and number of options. Review the estimate and generate.
-Each new option can add to the cost. Start with one image to check the composition.</p>
+      <h3 id="analytics">Check a job before retrying</h3>
+      <p>If you close the tab, reopen the project and check the queue and <strong>History</strong>. A missing preview doesn’t tell you whether the provider accepted the request. Review the job and its <a href="pricing.html#receipts">cost status</a> before trying again.</p>
 
-<h2 id="select"><span class="n">8</span>Select + compare</h2>
-<p>Click images to view full-size in the lightbox. Use keyboard shortcuts <b>1, 2, 3</b>
-to select quickly. Check <b>style consistency</b> (CLIP-based scoring) to verify all your
-scenes have a cohesive look before rendering — green means good, yellow/red flags outliers.</p>
+      <h2 id="sequence">Arrange the clips</h2>
+      <p>Open <strong>Sequence</strong>. Add the takes you want, put them in order and play the cuts. If you already have a sequence, check the order before adding anything twice.</p>
 
-<h2 id="clips"><span class="n">9</span>Create video clips</h2>
-<p>In <b>Clips</b>, select a source image and describe the motion. Choose a model and a supported
-duration, then review the estimate. For a local preview, use a camera move such as a slow push toward the lantern.
-To animate the boat itself, choose a video generation model.</p>
+      <h3 id="export">Continue in CapCut</h3>
+      <p>Choose <strong>Download original clips</strong>. Unzip the file, sort by filename and import the numbered clips into your editor. The originals keep their full length. Choose <strong>Render sequence</strong> if you want a single video with the timing and trims applied.</p>
 
-<h2 id="sequence"><span class="n">10</span>Build the sequence</h2>
-<p>Switch to the <b>Sequence</b> tab. Add kept clips, drag to reorder, preview the timeline.
-Click <b>Render sequence</b> to stitch everything into one video with crossfade transitions.
-Add <b>audio</b> (ambient, music, voiceover) to individual clips before rendering.</p>
-
-<h2 id="export"><span class="n">11</span>Export + publish</h2>
-<p>Use the <b>"Export for..."</b> dropdown to re-encode for TikTok, Reels, Shorts, or Pinterest
-— each platform gets the right aspect ratio, codec, and duration limit.</p>
-<p>Generate <b>AI captions</b> with hashtags per platform (playful, professional, casual, minimal tone).
-Create <b>shop link cards</b> from your product URLs. Copy the caption + links, upload the video, publish.</p>
-
-<h2 id="analytics"><span class="n">12</span>Track your spend</h2>
-<p>The <b>Analytics</b> page shows cost per model, keep rates, cost per kept clip, and spend trends.
-Check your provider account for final charges. If a generation is interrupted, check the job status before trying again.</p>
-
-<h2 id="backup"><span class="n">13</span>Backup + restore</h2>
-<p>Click <b>"backup zip"</b> on any project to download a complete backup (project data + refs + kept media).
-Click <b>"Backup all"</b> on the profile page to back up every project at once.
-Import backups with <b>"Import zip"</b> on the project list page.</p>
-
-<h2 id="free"><span class="n">14</span>Try for free</h2>
-<p>The <a href="/demo">read-only demo</a> plays an illustrated sequence in your browser.
-You can switch scenes and inspect the direction for each shot without an account or credits.</p>
-
+      <h3 id="backup">Keep a project backup</h3>
+      <p>From the profile’s Projects tab, choose <strong>Back up projects</strong>. Keep that archive private because it can contain prompts, reference images and source files. Use <strong>Restore backup</strong> to bring a project back.</p>
+      <a class="primary" data-studio href="/app">Open studio <span aria-hidden="true">↗</span></a>
+    </article>
+  </div>
 </main>
-
-<footer class="footer">
-  <span>Need more detail? Check the <a href="features.html">features guide</a> for every feature explained.</span>
-  <span><a href="https://github.com/ahmedkhaledmohamed/SceneForge">source on GitHub</a></span>
+<footer class="site-footer">
+  <a class="wordmark" href="index.html" aria-label="Amesroom Studio home"><img src="images/mark.svg" alt="" width="30" height="30"><span>Amesroom <span>Studio</span></span></a>
+  <nav aria-label="Resources">
+    <a href="getting-started.html">Getting started</a>
+    <a href="features.html">Features</a>
+    <a href="pricing.html">Pricing</a>
+    <a href="architecture.html">Architecture</a>
+    <a data-studio href="/login">Sign in</a>
+  </nav>
 </footer>
-
 </div>
-
-<script>
-for (const btn of document.querySelectorAll("[data-copy]")) {
-  btn.addEventListener("click", async () => {
-    const pre = btn.parentElement.querySelector("pre");
-    const text = [...pre.childNodes]
-      .map(n => n.textContent)
-      .join("")
-      .split("\n")
-      .filter(line => line.startsWith("$ "))
-      .map(line => line.slice(2))
-      .join("\n") || pre.textContent;
-    await navigator.clipboard.writeText(text);
-    btn.textContent = "copied";
-    setTimeout(() => (btn.textContent = "copy"), 1500);
-  });
-}
-</script>
 </body>
 </html>

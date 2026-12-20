@@ -1,4 +1,4 @@
-# SceneForge execution plan for image and video generation
+# Amesroom Studio execution plan for image and video generation
 
 Approved scope · 19 December 2026 · baseline `3d53db5` · private browser beta
 
@@ -186,7 +186,7 @@ Measure the baseline in G0 and compare the same tasks after each release. Sugges
 <details>
 <summary>Archived roadmap and earlier Studio plan for reference only</summary>
 
-# SceneForge generation-first release goal
+# Amesroom Studio generation-first release goal
 
 A creator can start with a brief, develop multiple scenes and shots, generate and compare takes, revise one shot without disturbing the others, and export a finished sequence. Creative profiles and shared context are optional. Existing projects must still work.
 
@@ -209,7 +209,7 @@ The first M1–2 implementation supports shared text instructions and named shot
 
 ## Previous studio plan (historical)
 
-### SceneForge Feature Execution Plan
+### Amesroom Studio Feature Execution Plan
 
 20 steps. Each step = one branch → one PR → merge. Execute in order.
 

@@ -1,4 +1,4 @@
-"""SceneForge CLI.
+"""Amesroom Studio CLI.
 
 Workflow: create -> add-scenes -> generate-images -> select ->
 generate-clips -> stitch. Generation commands are idempotent: they skip
@@ -531,7 +531,7 @@ def status(ctx: typer.Context):
 def assign_profile(
     slug: str,
     user_id: str = typer.Option(..., "--user-id", help="Existing Studio account ID"),
-    directory: Path = typer.Option(None, "--dir", help="SceneForge home directory"),
+    directory: Path = typer.Option(None, "--dir", help="Studio home directory"),
 ):
     """Assign an unowned legacy profile locally. Existing owners cannot be replaced."""
     from .profile import PROFILE_FILE, home_dir, read_profile, write_profile
@@ -621,7 +621,7 @@ def studio(
     port: int = typer.Option(8000),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Auto-open browser"),
 ):
-    """Launch SceneForge Studio (JSON API + web app)."""
+    """Launch Amesroom Studio (JSON API + web app)."""
     import uvicorn
 
     from .profile import home_dir
@@ -630,7 +630,7 @@ def studio(
     home = (directory or home_dir()).resolve()
     home.mkdir(parents=True, exist_ok=True)
     url = f"http://{host}:{port}"
-    typer.secho(f"\n  SceneForge Studio  →  {url}\n", fg=typer.colors.GREEN, bold=True)
+    typer.secho(f"\n  Amesroom Studio  →  {url}\n", fg=typer.colors.GREEN, bold=True)
     typer.echo(f"  home: {home}")
     typer.echo(f"  profiles: {len(list(home.glob('*/profile.json')))} found")
     typer.echo("")
@@ -657,7 +657,7 @@ def ui(
     from .web import create_app
 
     base = (directory or Path.cwd()).resolve()
-    typer.secho(f"SceneForge UI on http://{host}:{port} (projects in {base})",
+    typer.secho(f"Amesroom Studio project viewer on http://{host}:{port} (projects in {base})",
                 fg=typer.colors.GREEN)
     uvicorn.run(create_app(base), host=host, port=port, log_level="warning")
 

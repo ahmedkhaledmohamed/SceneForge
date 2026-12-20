@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Brand } from "../components/Icon";
 import harbour from "../../../site/images/harbour.svg";
 
 const shots = [
@@ -37,9 +38,9 @@ export default function HarbourDemo() {
   return (
     <main className="shell sample">
       <header className="row">
-        <strong>SceneForge</strong>
+        <a href="/landing/" aria-label="Back to Amesroom Studio"><Brand /></a>
         <span className="pill">Read-only demo</span>
-        <a className="btn" href="/app">Open Studio →</a>
+        <a className="btn" href="/app">Open studio →</a>
       </header>
       <h1>Harbour at dusk</h1>
       <p>Two shots · 8 seconds · 16:9</p>
@@ -63,7 +64,7 @@ export default function HarbourDemo() {
           </div>
           <p>This preview moves a camera across an illustration. Playback runs in your browser without a provider or credits.</p>
         </section>
-        <section aria-label="Scene direction">
+        <section aria-label="Shot direction">
           <h2>Sequence</h2>
           {shots.map((item, index) => (
             <button key={item.name} className="ghost" aria-pressed={shot === item}

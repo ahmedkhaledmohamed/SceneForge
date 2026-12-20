@@ -28,12 +28,12 @@ class ErrorBoundary extends React.Component<
     if (this.state.error) {
       return (
         <div style={{ padding: 40, maxWidth: 600 }}>
-          <h1>SceneForge Studio</h1>
+          <h1>Amesroom Studio</h1>
           <div className="card" style={{ borderColor: "var(--danger)" }}>
-            <b>Something went wrong</b>
+            <b>Amesroom couldn’t display this page.</b>
             <p className="muted">{this.state.error.message}</p>
             <button onClick={() => { this.setState({ error: null }); window.location.reload(); }}>
-              reload
+              Reload page
             </button>
           </div>
         </div>

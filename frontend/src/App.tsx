@@ -69,7 +69,7 @@ function TopBar() {
   const personal = prof?.startsWith("_personal-");
   return (
     <header className="topbar">
-      <NavLink className="mark" to="/app">
+      <NavLink className="mark" to="/app" aria-label="Amesroom Studio">
         <Brand />
       </NavLink>
       <nav>
@@ -80,7 +80,7 @@ function TopBar() {
           {prof && !personal && (
             <>
               <NavLink to={`/${prof}/generate`}>
-                Quick generate
+                Quick Generate
               </NavLink>
               <NavLink to={`/${prof}/settings`}>
                 Settings

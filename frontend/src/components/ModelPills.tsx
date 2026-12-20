@@ -309,7 +309,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           if (next === "other") { limitFavorites(false); onlyAvailable(false); }
         }} options={[
           {value:"", label:"All tasks"}, {value:"references", label:"Image with references"},
-          {value:"tested", label:"Tested by SceneForge"}, {value:"animate", label:"Animate a frame"},
+          {value:"tested", label:"Tested by Amesroom Studio"}, {value:"animate", label:"Animate a frame"},
           {value:"frames", label:"Start and end frames"}, {value:"text", label:"Text to video"},
           {value:"other", label:"Unverified and retired routes"},
         ]} />}

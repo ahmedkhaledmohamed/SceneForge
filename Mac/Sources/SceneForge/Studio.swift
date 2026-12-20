@@ -167,7 +167,7 @@ final class Studio {
       saved["description"] as? String == scene.description,
       scene.id.wholeMatch(of: /[A-Za-z0-9_-]+/) != nil
     else {
-      throw StudioError("Scene changed. Refresh the project before editing.")
+      throw StudioError("Shot changed. Refresh the project before editing.")
     }
     let previous = saved.filter {
       ["description", "pose", "style_override", "direction", "active_shot"].contains($0.key)

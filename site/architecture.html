@@ -2,56 +2,58 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Architecture — SceneForge</title>
-<meta name="description" content="An annotated, interactive map of SceneForge's architecture: interfaces, shared operations, pluggable backends, and the ffmpeg finish line.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900&family=Fragment+Mono&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Architecture · Amesroom Studio</title>
+<meta name="description" content="Trace a clip through the web app, model catalog, provider, project and sequence renderer.">
+<meta name="theme-color" content="#101110">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Amesroom Studio · Architecture">
+<meta property="og:description" content="Trace a clip through the web app, model catalog, provider, project and sequence renderer.">
+<meta property="og:image" content="https://amesroom-studio.vercel.app/landing/images/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="images/icon.png">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script defer src="site.js"></script>
 </head>
 <body>
+<a class="skip" href="#content">Skip to content</a>
 <div class="wrap">
-
 <header class="site-header">
-  <a class="wordmark" href="index.html">Scene<span class="spark">Forge</span></a>
-  <nav class="site-nav" aria-label="Site">
-    <a href="architecture.html" aria-current="page">Architecture</a>
-    <a href="getting-started.html">Getting started</a>
+  <a class="wordmark" href="index.html" aria-label="Amesroom Studio home"><img src="images/mark.svg" alt="" width="30" height="30"><span>Amesroom <span>Studio</span></span></a>
+  <nav aria-label="Studio">
     <a href="features.html">Features</a>
     <a href="pricing.html">Pricing</a>
-    <a href="https://github.com/ahmedkhaledmohamed/SceneForge">GitHub</a>
-    <a href="/login" class="login-link">Login</a>
+    <a href="getting-started.html">Guide</a>
   </nav>
+  <a class="sign-in" data-studio href="/login">Sign in <span aria-hidden="true">↗</span></a>
 </header>
-
-<main>
-
-<section class="no-rule" style="padding-top: 40px">
-  <p class="eyebrow">System map</p>
-  <h1>Every box is a file.<br>Click one.</h1>
-  <p class="lede">Select a component to see where it runs and what it does.
-  Choose <b>trace a clip</b> to follow an example from a selected image to a rendered video.</p>
-
+<main id="content">
+<section class="doc-title">
+    <h1>Studio architecture</h1>
+    <p>Choose a component to see how it works. Trace a clip to follow an example request from frame selection to export. The diagram runs locally and makes no provider calls.</p>
+  </section>
+  <div class="architecture">
   <div class="board-layout">
     <div class="board" id="board">
       <svg class="wires" id="wires" aria-hidden="true"></svg>
 
       <div class="lane">
-        <span class="lane-label">Interfaces — two fronts, zero duplicated logic</span>
-        <button class="node" id="n-cli" aria-pressed="false">cli.py<small>typer commands</small></button>
+        <span class="lane-label">Interfaces</span>
+        <button class="node" id="n-cli" aria-pressed="false">cli.py<small>Typer commands</small></button>
         <button class="node" id="n-web" aria-pressed="false">server/ + frontend/<small>Studio SPA + JSON API</small></button>
       </div>
 
       <div class="lane">
-        <span class="lane-label">Core — where both fronts converge</span>
+        <span class="lane-label">Core</span>
         <button class="node" id="n-ops" aria-pressed="false">ops.py<small>generation loops</small></button>
         <button class="node" id="n-prompts" aria-pressed="false">prompts.py<small>style anchor</small></button>
-        <button class="node" id="n-breakdown" aria-pressed="false">breakdown.py<small>LLM scenes</small></button>
+        <button class="node" id="n-breakdown" aria-pressed="false">breakdown.py<small>shot suggestions</small></button>
       </div>
 
       <div class="lane">
-        <span class="lane-label">Backends — one interface, three ways to run a model</span>
+        <span class="lane-label">Backends</span>
         <button class="node" id="n-registry" aria-pressed="false">config.py<small>model registry</small></button>
         <button class="node" id="n-provider" aria-pressed="false">__init__.py<small>provider selection</small></button>
         <button class="node cat-hosted" id="n-openrouter" aria-pressed="false">openrouter_*.py<small>hosted media</small></button>
@@ -60,7 +62,7 @@
       </div>
 
       <div class="lane">
-        <span class="lane-label">State &amp; output — plain files, atomic writes</span>
+        <span class="lane-label">State &amp; output</span>
         <button class="node" id="n-profile" aria-pressed="false">profile.py<small>profiles + characters</small></button>
         <button class="node" id="n-project" aria-pressed="false">project.py<small>project.json</small></button>
         <button class="node" id="n-stitch" aria-pressed="false">stitch.py<small>ffmpeg two-pass</small></button>
@@ -68,7 +70,7 @@
       </div>
 
       <div class="trace-bar">
-        <button class="btn ghost" id="trace-btn" style="padding: 8px 16px">▶ trace a clip</button>
+        <button id="trace-btn" style="padding: 8px 16px">Trace a clip</button>
         <span id="trace-status" role="status" aria-live="polite"></span>
       </div>
     </div>
@@ -80,194 +82,158 @@
       <p id="p-role">Each annotation explains the component's job, the file behind it, and the
       why — the decisions that aren't visible in a filename.</p>
       <ul id="p-notes"></ul>
-      <p class="hint">tip: arrow through the boxes with Tab — everything here is keyboard-first,
-      like the product.</p>
+      <p class="hint">Use Tab to reach a component, then Enter to inspect it.</p>
     </aside>
   </div>
-</section>
 
-<section>
-  <p class="eyebrow">Three decisions that shaped it</p>
-  <h2>The seams matter more than the boxes.</h2>
-  <div class="ruler">
-    <div class="step">
-      <span class="tc">seam 1</span>
-      <div><h3>One ops layer, two faces</h3>
-      <p>The CLI and web UI both call <span class="mono">ops.py</span> with a log callback.
-      Idempotency, artifact recording, and failure handling exist exactly once — a web button
-      and a terminal command cannot drift apart, because they are the same code.</p></div>
-    </div>
-    <div class="step">
-      <span class="tc">seam 2</span>
-      <div><h3>The registry is the product surface</h3>
-      <p>Studio reads model capabilities and estimates from the registry.
-      A provider integration also needs a backend that supports the selected inputs and can retrieve the result.</p></div>
-    </div>
-    <div class="step">
-      <span class="tc">seam 3</span>
-      <div><h3>Project and account storage</h3>
-      <p>Studio saves project metadata and media in the workspace. Account data lives in SQLite.
-      An interrupted generation can leave a pending provider job. Check the last recorded status before retrying.</p></div>
-    </div>
+    <article>
+      <h2>How a generation runs</h2>
+      <h3>Resolve the inputs</h3>
+      <p>The web app requests a preview of the selected model, prompt, references and duration. The server resolves profile, project, shot and angle instructions. The UI calls the main unit a shot. Existing project files still call it a <code>scene</code>.</p>
+      <h3>Check the estimate</h3>
+      <p>For paid beta work, <code>pricing.py</code> supplies the provider rates and <code>beta_budget.py</code> checks shared capacity. The server checks the request again after the user confirms. A model in the catalog can still be ineligible for the hosted beta.</p>
+      <h3>Recover interrupted work</h3>
+      <p>Before retrying, the job runner needs to know whether a request reached the provider. Where a job ID exists, it can check the existing result. If acceptance or the charge is uncertain, the reservation can remain open even when a file is available.</p>
+      <h3>Store and export results</h3>
+      <p>Local projects keep their metadata and media in a project folder. The hosted beta uses private media storage and a database. Downloading numbered originals preserves the source clips. Rendering a sequence uses FFmpeg to apply edits.</p>
+    </article>
   </div>
-</section>
-
 </main>
-
-<footer class="footer">
-  <span>SceneForge — the diagram is the codebase; nothing here is aspirational.</span>
-  <span><a href="https://github.com/ahmedkhaledmohamed/SceneForge">source on GitHub</a></span>
+<footer class="site-footer">
+  <a class="wordmark" href="index.html" aria-label="Amesroom Studio home"><img src="images/mark.svg" alt="" width="30" height="30"><span>Amesroom <span>Studio</span></span></a>
+  <nav aria-label="Resources">
+    <a href="getting-started.html">Getting started</a>
+    <a href="features.html">Features</a>
+    <a href="pricing.html">Pricing</a>
+    <a href="architecture.html">Architecture</a>
+    <a data-studio href="/login">Sign in</a>
+  </nav>
 </footer>
-
 </div>
-
 <script>
 const NODES = {
   "n-cli": {
-    title: "The CLI",
+    title: "Command line",
     file: "src/sceneforge/cli.py",
-    role: "Typer commands mapping one-to-one onto the creative workflow: create, add-scenes, generate-images, select, generate-clips, stitch, status, models, regenerate, ui.",
+    role: "The sceneforge command opens the studio and handles local project operations.",
     notes: [
-      "Check accepted requests before retrying an interrupted job. A provider may charge for a request even if a local file is missing.",
-      "Guards fail early with the fix in the message: clips refuse to run until every scene has a selected image.",
-      "status shows estimated remaining cost before you spend, and actual GPU spend after.",
+      "Use sceneforge --help for the current commands.",
+      "The command name stays stable so existing scripts keep working.",
     ],
   },
   "n-web": {
-    title: "Studio (SPA + JSON API)",
+    title: "Web workspace",
     file: "src/sceneforge/server/ + frontend/",
-    role: "React SPA (Vite + react-query) over a FastAPI JSON API. Profile-scoped: everything under /profiles/{prof}/projects/{slug}/... Background jobs, live cost tracking, lightbox, refine dialog, brainstorm, batch operations.",
+    role: "The React client calls the FastAPI server to manage projects, review estimates and follow jobs.",
     notes: [
-      "Profile-scoped routes: characters, style defaults, and seeds shared across all projects in a profile.",
-      "One background job per project; the SPA polls every 2s while running and refreshes on completion.",
-      "The Studio build ships in the Python package. The container also serves the landing pages.",
+      "The server checks profile access before returning private data.",
+      "The packaged build also includes the public landing pages.",
     ],
   },
   "n-ops": {
-    title: "Shared operations",
+    title: "Generation operations",
     file: "src/sceneforge/ops.py",
-    role: "The generation loops both interfaces call: plan what's missing, run backends, record artifacts, save after every one.",
+    role: "Plan work, invoke backends and record image or clip results.",
     notes: [
-      "Takes a log callback instead of printing — typer echoes it, web jobs append it to a live status buffer.",
-      "A failed clip records status + error on the scene and the batch continues; failures are data, not crashes.",
-      "This layer exists because the web UI almost duplicated the CLI's loops — extracting it was the fix.",
+      "Saving progress lets the workspace show partial results after an interruption.",
     ],
   },
   "n-prompts": {
-    title: "Style context",
-    file: "src/sceneforge/prompts.py",
-    role: "The product's thesis in ~20 lines: anchor + scene description + suffix, composed into every image and video prompt.",
+    title: "Prompt context",
+    file: "src/sceneforge/prompts.py + context.py",
+    role: "Combine the brief with the direction and references selected for a shot.",
     notes: [
-      "A scene's style_override replaces the anchor for that scene only; the suffix always applies.",
-      "The composed string is stored verbatim on every artifact — you can always answer 'what prompt made this?'",
-      "Pure functions, fully unit-tested; no backend knows the composition rules.",
+      "A pinned visual memory entry identifies a specific version and the views selected for that shot.",
     ],
   },
   "n-breakdown": {
-    title: "LLM scene breakdown",
+    title: "Shot suggestions",
     file: "src/sceneforge/breakdown.py",
-    role: "Turns the concept + anchor into N scene descriptions, each a single static visual moment an image model can draw.",
+    role: "Convert a concept into proposed shot descriptions when a text provider is configured.",
     notes: [
-      "Strict JSON contract with fence-stripping and one self-correcting retry on parse failure.",
-      "You confirm the scenes before anything is written — the LLM proposes, you decide.",
-      "Text generation can use Together AI, OpenRouter or an Ollama model configured on the Studio server.",
+      "The creator reviews the suggestions before adding shots. Paid text is off in the private beta.",
     ],
   },
   "n-registry": {
-    title: "The model registry",
-    file: "src/sceneforge/config.py",
-    role: "One dict describing every model: kind, backend, price, capabilities (supports_i2v), timeouts, and optional fallback target.",
+    title: "Model catalog",
+    file: "src/sceneforge/config.py + pricing.py",
+    role: "Look up provider model identifiers, capabilities and pricing evidence.",
     notes: [
-      "Selection precedence: --model flag → project settings → global default.",
-      "supports_i2v has three states — true, false (warn: image ignored), and unverified (attempt and surface the error).",
-      "Prices here drive the CLI's cost estimates; RunPod entries add gpu_price_per_s for measured, per-artifact cost.",
+      "Model support for references, aspect ratios and clip lengths varies.",
+      "The hosted beta has a separate list of approved media routes.",
     ],
   },
   "n-provider": {
     title: "Provider selection",
     file: "src/sceneforge/backends/__init__.py",
-    role: "Resolve the selected model to the backend that handles the request.",
+    role: "Resolve a model to the backend that will handle the request.",
     notes: [
-      "The model determines which provider receives the prompt and reference media.",
-      "An interrupted request may still be running. Check the recorded job before submitting another.",
+      "The selected provider receives the prompt and compatible media.",
     ],
   },
   "n-openrouter": {
-    title: "OpenRouter media generation",
-    file: "src/sceneforge/backends/openrouter_image.py · openrouter_video.py",
-    role: "Submit the selected model and supported inputs to OpenRouter.",
+    title: "OpenRouter media",
+    file: "src/sceneforge/backends/openrouter_image.py + openrouter_video.py",
+    role: "Send the selected model and supported inputs to OpenRouter.",
     notes: [
-      "Image requests return image data directly.",
-      "Video requests return a job ID. Studio polls for completion before downloading the result.",
-      "Studio records an estimate when a reported cost is unavailable.",
+      "Video requests return a job ID that the server can use to check for a result.",
+      "A reported charge can arrive separately from the media.",
     ],
   },
   "n-runpod": {
-    title: "Self-hosted backend (RunPod)",
-    file: "src/sceneforge/backends/runpod_client.py · runpod_backend.py",
-    role: "Submits jobs to a serverless GPU endpoint: raw urllib against three routes — /run, /status, /health. No SDK, on purpose.",
+    title: "RunPod client",
+    file: "src/sceneforge/backends/runpod_client.py + runpod_backend.py",
+    role: "Connect to a configured GPU worker for generation and status updates.",
     notes: [
-      "The operator configures the endpoint and pays for worker usage.",
-      "Cost is computed per artifact from the job's executionTime × the GPU's per-second price and stored in artifact meta.",
-      "The client is injectable, so the entire backend is tested offline with scripted HTTP responses.",
+      "The operator pays for the endpoint. This route is separate from the hosted beta.",
     ],
   },
   "n-fake": {
-    title: "Fake backends",
+    title: "Free previews",
     file: "src/sceneforge/backends/fake.py",
-    role: "ffmpeg-lavfi 'models': images from prompt-hashed colors, clips from testsrc. Real files, real durations, zero cost.",
+    role: "Build sample images and camera moves on the server without a paid media provider.",
     notes: [
-      "Local placeholders let developers exercise the media pipeline without provider credentials.",
-      "Text requests use a separate provider and can still incur charges.",
-      "The color is derived from the prompt hash: same prompt, same 'image' — determinism for tests.",
+      "Previews let a creator test framing and timing. They do not generate the subject with AI.",
     ],
   },
   "n-project": {
-    title: "State on disk",
+    title: "Project state",
     file: "src/sceneforge/project.py",
-    role: "Dataclasses over project.json: self-contained scenes with refs, project-level clips, generation lanes — with full prompt + model + cost history per artifact.",
+    role: "Store shots, takes, clips, sequence order and generation details.",
     notes: [
-      "Scenes own their reference images (SceneRef: role, label, optional URL) directly.",
-      "Clips are project-level entities: pick source images from any scene, set model + duration + prompt.",
-      "Schema v5 with migration from v3 (outfits) and v4 (scene-level clips) on load. Atomic writes.",
+      "The on-disk file is project.json. A clip can keep its source frame and motion instructions.",
     ],
   },
   "n-stitch": {
-    title: "The finish line",
+    title: "Sequence rendering",
     file: "src/sceneforge/stitch.py",
-    role: "Two ffmpeg passes: normalize every clip (speed, fps, geometry, pixel format), then chain xfade crossfades into final.mp4.",
+    role: "Normalize clips and combine them with FFmpeg.",
     notes: [
-      "Offsets come from ffprobe-measured durations, not arithmetic — setpts + fps rounding would drift the math.",
-      "The output duration is asserted against the expected value; a bad stitch fails instead of shipping.",
-      "Normalizing first is what makes xfade reliable: it demands identical size, fps, and timebase.",
+      "Rendering applies sequence edits. An original clip download keeps the individual files.",
     ],
   },
   "n-profile": {
-    title: "Profiles",
-    file: "src/sceneforge/profile.py",
-    role: "A profile is a brand/workspace: global characters (pchar-* IDs), style defaults, and seed assets shared across all projects. Characters resolve live — update refs once, every project sees them.",
+    title: "Profiles and membership",
+    file: "src/sceneforge/profile.py + server/auth.py",
+    role: "A profile groups related projects and visual references. Members can return to that context for new work.",
     notes: [
-      "Profile characters use pchar-* IDs; project characters use char-*. resolve_character() dispatches by prefix.",
-      "Style and model defaults are COPIED into new projects; characters resolve live because identity refs keep improving.",
-      "SCENEFORGE_HOME (~/SceneForge by default) contains profile directories, each with projects/ inside.",
+      "Local installations use SCENEFORGE_HOME, which defaults to ~/SceneForge.",
     ],
   },
   "n-worker": {
-    title: "The GPU worker",
-    file: "runpod-worker/ — Dockerfile, handler.py, pipelines.py",
-    role: "The Docker image RunPod runs: one handler dispatching image (FLUX.1-schnell), video (Wan2.2-TI2V-5B, 720p), and warmup tasks.",
+    title: "GPU worker",
+    file: "runpod-worker/",
+    role: "An optional Docker worker handles requests to run open models on a GPU.",
     notes: [
-      "Weights live on a network volume (HF_HOME) — cold starts load from disk instead of the internet.",
-      "One pipeline resident at a time: 24GB can't hold FLUX and Wan2.2 together; swapping evicts and reloads.",
-      "Wan2.2-TI2V-5B outputs native 720p (1280×704) at 24fps. Previous Wan2.1-I2V-14B OOM'd on 4090.",
+      "The worker loads the requested pipeline using the configured model files.",
     ],
   },
 };
 
 const EDGES = [
-  ["n-cli", "n-ops"], ["n-web", "n-ops"],
+  ["n-cli", "n-ops"], ["n-web", "n-ops"], ["n-web", "n-project"],
   ["n-cli", "n-breakdown"], ["n-web", "n-breakdown"],
-  ["n-ops", "n-prompts"], ["n-ops", "n-registry"], ["n-ops", "n-project"], ["n-ops", "n-stitch"],
+  ["n-ops", "n-prompts"], ["n-project", "n-registry"], ["n-openrouter", "n-project"], ["n-ops", "n-registry"], ["n-ops", "n-project"], ["n-project", "n-stitch"],
   ["n-ops", "n-profile"],
   ["n-profile", "n-project"],
   ["n-registry", "n-provider"],
@@ -373,7 +339,7 @@ traceBtn.addEventListener("click", async () => {
   }, 2500);
 });
 
-select("n-ops"); // sensible default annotation
+select("n-ops");
 </script>
 </body>
 </html>

@@ -1,3 +1,5 @@
+import mark from "../../../site/images/mark.svg";
+
 const paths = {
   plus: "M12 5v14M5 12h14",
   down: "m6 9 6 6 6-6",
@@ -43,10 +45,8 @@ export default function Icon({ name, size = 17 }: { name: keyof typeof paths; si
 export function Brand() {
   return (
     <span className="brand">
-      <svg width="28" height="26" viewBox="0 0 28 26" fill="currentColor" aria-hidden="true">
-        <path d="M0 24 10 2h6L6 24zm9 0L19 2h8l-2.6 5.6h-2L15 24zm9 0 5.8-12.8H28L22.2 24z" />
-      </svg>
-      SceneForge
+      <img src={mark} width="28" height="28" alt="" />
+      <span>Amesroom <span>Studio</span></span>
     </span>
   );
 }

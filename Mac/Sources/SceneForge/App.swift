@@ -1,14 +1,14 @@
 import SwiftUI
 
 @main
-struct SceneForge: App {
+struct AmesroomStudio: App {
   @State private var studio = Studio()
   var body: some Scene {
-    Window("SceneForge", id: "studio") {
+    Window("Amesroom Studio", id: "studio") {
       Workspace(studio: studio)
         .task { if studio.project == nil { studio.launch() } }
         .alert(
-          "Studio",
+          "Amesroom Studio",
           isPresented: Binding(get: { studio.error != nil }, set: { if !$0 { studio.error = nil } })
         ) {
           Button("OK") { studio.error = nil }

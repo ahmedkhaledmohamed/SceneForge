@@ -1,4 +1,4 @@
-"""SceneForge Studio server: JSON API + static SPA + multi-user auth.
+"""Amesroom Studio server: JSON API + static SPA + multi-user auth.
 
 create_app(home) serves:
   /api/auth/...  — signup, login, logout, OAuth flows
@@ -143,8 +143,8 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
             marker.touch(mode=0o600, exist_ok=False)
 
     app = FastAPI(
-        title="SceneForge Studio API",
-        description="Profile-scoped AI video production with multi-user auth.",
+        title="Amesroom Studio API",
+        description="Generate images and clips, manage references and review project costs.",
         version="2.0.0",
     )
     app.add_middleware(

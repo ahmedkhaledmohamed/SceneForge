@@ -69,7 +69,9 @@ extension Studio {
   var blocker: String? {
     if needsCheck { return "Refresh job status before continuing." }
     if project?.job?.status == "running" { return project?.job?.current ?? "Generating…" }
-    if scene == nil || scene?.activeShot != shot { return "Activate the shot in Studio first." }
+    if scene == nil || scene?.activeShot != shot {
+      return "Choose this angle in the web studio first."
+    }
     if video && (current?.video != false || source == nil) { return "Select a starting image." }
     guard choices.contains(modelKey), let price else {
       return "No current price. Refresh or choose another model."
