@@ -1,4 +1,5 @@
 import { BetaMediaNotice } from "../components/GenerationReview";
+import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -25,6 +26,7 @@ function QuickComposer({ prof }: { prof: string }) {
   const [prompt, setPrompt] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [library, setLibrary] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [review, setReview] = useState<{
     profile: string; form: FormData; estimate: Awaited<ReturnType<typeof api.quickEstimate>>;
@@ -140,9 +142,13 @@ function QuickComposer({ prof }: { prof: string }) {
       </dialog>
       {/* Results area */}
       <div style={{ flex: 1, overflowY: "auto", paddingBottom: 24 }}>
-        <h1>Quick Generate</h1>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h1>Quick Generate</h1>
+          <button className="ghost" style={{ minHeight: 44 }} onClick={() => setLibrary(true)}>Library</button>
+        </div>
+        {library && <GenerationLibrary profile={prof} close={() => setLibrary(false)} />}
         <p className="muted" style={{ marginBottom: 20 }}>
-          Generate images or videos without creating a project. Results appear here for 24 hours. Save a take to a project to keep it.
+          You can start without a project. Results appear here for up to 24 hours and stay in this profile’s Library.
         </p>
 
         {/* Image results */}
@@ -207,10 +213,7 @@ function QuickComposer({ prof }: { prof: string }) {
         )}
       </div>
 
-      {/* Prompt bar — pinned at bottom */}
-      <div style={{
-        position: "sticky",
-        bottom: 0,
+      <div className="quick-composer" style={{
         background: "rgba(10, 10, 15, 0.85)",
         backdropFilter: "blur(20px)",
         WebkitBackdropFilter: "blur(20px)",

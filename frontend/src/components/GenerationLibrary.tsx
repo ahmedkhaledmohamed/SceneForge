@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, media, profileMedia, type LibraryItem } from "../api";
+import { api, media, type LibraryItem } from "../api";
 import type { Project, Scene } from "../types";
 import { toastOk } from "./toast";
 import { reviewName } from "./ModelPills";
@@ -9,10 +9,13 @@ const filters = ["project", "kind", "scene", "character", "style", "model", "sta
 const filename = (row: LibraryItem, index: number) =>
   String(index + 1).padStart(4, "0") + "." + row.file.split(".").at(-1)?.toLowerCase();
 
-export default function GenerationLibrary({ project, scene, locked, refresh, close }: {
-  project: Project; scene?: Scene; locked: boolean; refresh: () => Promise<void>; close: () => void;
-}) {
-  const { profile, slug } = project;
+type LibraryProps = { close: () => void } & (
+  | { profile: string }
+  | { project: Project; scene?: Scene; locked: boolean; refresh: () => Promise<void> }
+);
+
+export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
+  const profile = "profile" in scope ? scope.profile : scope.project.profile;
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, search] = useState("");
   const [favorite, favorites] = useState(false);
@@ -41,7 +44,7 @@ export default function GenerationLibrary({ project, scene, locked, refresh, clo
     filters.every(key => !filter[key] || filter[key] === (key === "project" ? row.project || "@profile" : row[key])) &&
     [row.title, row.scene, row.project_name, row.prompt, row.model, reviewName(row.model), row.character, row.style]
       .some(text => text?.toLowerCase().includes(query.trim().toLowerCase())));
-  const url = (row: LibraryItem) => row.project ? media(profile, row.project, row.file) : profileMedia(profile, row.file);
+  const url = (row: LibraryItem) => media(profile, row.project, row.file);
   function toggle(row: LibraryItem) {
     select(chosen.has(row.id) ? order.filter(r => r.id !== row.id) : [...order, row]);
   }
@@ -57,12 +60,19 @@ export default function GenerationLibrary({ project, scene, locked, refresh, clo
     catch (e) { fail(String(e)); await library.refetch(); }
     finally { wait(false); }
   }
+  async function checkOriginal(row: LibraryItem) {
+    const checked = await library.refetch();
+    if (checked.isError) throw new Error("Could not verify the original. Refresh the library.");
+    if (!checked.data?.some(r => r.id === row.id && r.available))
+      throw new Error("The original changed or was removed. Choose it again in the library.");
+  }
   async function copy(row: LibraryItem) {
+    if (!("project" in scope) || scope.locked) return;
+    const { project, scene, refresh } = scope;
+    const { slug } = project;
     const response = await fetch(url(row));
     if (!response.ok) throw new Error("Could not read this original. Refresh the library.");
-    const checked = await library.refetch();
-    if (checked.isError || !checked.data?.some(r => r.id === row.id && r.available))
-      throw new Error("The original changed. Review the new file before copying.");
+    await checkOriginal(row);
     const file = new File([await response.blob()], row.file.split("/").at(-1)!, { type: response.headers.get("content-type") ?? "" });
     if (row.kind === "clip") {
       await api.importFootage(profile, slug, file);
@@ -133,13 +143,17 @@ export default function GenerationLibrary({ project, scene, locked, refresh, clo
           <small>{[current.project_name, current.kind, reviewName(current.model), current.created.slice(0,10)].filter(Boolean).join(" · ")}</small>
           <p>{current.prompt}</p>
           {current.available && <>
-            <a href={url(current)} download={current.file.split("/").at(-1)}>Download original</a>
+            <button disabled={busy} onClick={() => run(() => api.original(profile, current, () => checkOriginal(current)))}>
+              Download original
+            </button>
             {current.kind === "clip" && <button disabled={busy} onClick={() => toggle(current)}>
               {chosen.has(current.id) ? "Remove from download" : "Add to download"}</button>}
-            {current.kind === "clip" ? current.project !== slug && <button disabled={busy || locked}
-              onClick={() => run(() => copy(current))}>Copy and append to {project.name}</button> :
-              scene && <button disabled={busy || locked} onClick={() => run(() => copy(current))}>
-                Copy as a take in {project.name} · {scene.description}</button>}
+            {"project" in scope && (current.kind === "clip"
+              ? current.project !== scope.project.slug && <button disabled={busy || scope.locked}
+                  onClick={() => run(() => copy(current))}>Copy and append to {scope.project.name}</button>
+              : scope.scene && <button disabled={busy || scope.locked}
+                  onClick={() => run(() => copy(current))}>
+                  Copy as a take in {scope.project.name} · {scope.scene.description}</button>)}
           </>}
         </div>
       </div>

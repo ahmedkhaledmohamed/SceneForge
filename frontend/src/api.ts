@@ -550,8 +550,10 @@ export const api = {
       method: "POST",
     }),
   library: (prof: string) => request<LibraryItem[]>(`/profiles/${prof}/library`),
+  original: (prof: string, row: LibraryItem, validate: () => Promise<void>) =>
+    downloadFile(mediaPath(prof, row.project, row.file), "GET", row.file.split("/").at(-1), { validate }),
   originals: (prof: string, ids: string[]) =>
-    downloadFile(`/profiles/${prof}/library/originals.zip`, "POST", "originals.zip", { ids }),
+    downloadFile(`/profiles/${prof}/library/originals.zip`, "POST", "originals.zip", { payload: { ids } }),
   history: (prof: string, slug: string, params = "") =>
     request<HistoryRow[]>(`${p(prof, slug)}/history${params}`),
 };
@@ -562,7 +564,9 @@ class DurationLimit extends Error {
   }
 }
 
-async function downloadFile(path: string, method: string, filename?: string, payload?: object): Promise<void> {
+async function downloadFile(path: string, method: string, filename?: string, {
+  payload, validate,
+}: { payload?: object; validate?: () => Promise<void> } = {}): Promise<void> {
   const token = getAuthToken();
   checkSession(token);
   const headers: Record<string, string> = {};
@@ -586,6 +590,10 @@ async function downloadFile(path: string, method: string, filename?: string, pay
   }
   const blob = await response.blob();
   checkSession(token);
+  if (validate) {
+    await validate();
+    checkSession(token);
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -610,8 +618,12 @@ export async function exportForPlatform(prof: string, slug: string, platform: st
   return true;
 }
 
-export const media = (prof: string, slug: string, file: string) =>
-  `${API_BASE}/profiles/${prof}/projects/${slug}/media/${file}`;
+function mediaPath(prof: string, slug: string, file: string) {
+  const root = slug ? p(prof, slug) : "/profiles/" + prof;
+  return root + "/media/" + file;
+}
 
-export const profileMedia = (prof: string, file: string) =>
-  `${API_BASE}/profiles/${prof}/media/${file}`;
+export const media = (prof: string, slug: string, file: string) =>
+  API_BASE + mediaPath(prof, slug, file);
+
+export const profileMedia = (prof: string, file: string) => media(prof, "", file);
