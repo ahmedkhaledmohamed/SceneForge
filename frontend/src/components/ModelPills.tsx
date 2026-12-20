@@ -11,9 +11,15 @@ function studioTrial(model: ModelInfo) {
   if (!trial || !model.expires_at || model.expires_at * 1000 <= Date.now()) return;
   if (trial.revision[0] !== model.route_revision?.[0] || trial.revision[1] !== model.route_revision[1]) return;
   const date = new Date(trial.verified_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  const task = trial.input === "first_frame" ? "One clip from a start frame" : "One image from text";
+  const count = trial.samples ?? 1;
+  const references = trial.with_one_reference ?? 0;
+  const images = (n: number) => n === 1 ? "One image" : n + " images";
+  const task = trial.input === "first_frame"
+    ? [count === 1 ? "One clip from a start frame" : count + " clips from start frames"]
+    : [count > references && images(count - references) + " from text alone",
+       references > 0 && images(references) + " with one reference"];
   const audio = trial.audio == null ? "" : trial.audio ? "Audio on" : "Audio off";
-  return ["Tested " + date, task, trial.resolution, trial.aspect,
+  return ["Tested " + date, ...task, trial.resolution, trial.aspect,
     trial.seconds && trial.seconds + "s", audio].filter(Boolean).join(" · ");
 }
 
@@ -229,6 +235,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   const bestValue = results.filter(r => r.fits && !r.reason && r.cost > 0 && r.model.kind === kind)
     .sort((a,b) => Number(b.liked) - Number(a.liked) || a.estimate - b.estimate || (a.time ?? Infinity) - (b.time ?? Infinity))[0];
   const pair = rows.filter(r => compare.includes(r.key));
+  const comparing = pair.length === 2;
   function choose(r: typeof rows[number]) {
     onChange(r.key, r.model.kind);
     dialog.current?.close();
@@ -251,15 +258,16 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       <span><small>Browse models</small>{selected?.name ?? (models.isLoading ? "Checking prices…" : "Choose model")}</span>
       <span>{selected?.price} ⌄</span>
     </button>
-    <dialog className="model-browser" ref={dialog} onClose={() => setOpened(false)} aria-label="Model catalog">
-      <div className="section-line"><strong>Model catalog</strong>
+    <dialog className="model-browser" ref={dialog} onClose={() => { setOpened(false); setCompare([]); }} aria-label="Model catalog">
+      <div className="section-line"><strong>{comparing ? "Compare models" : "Model catalog"}</strong>
         <button type="button" aria-label="Close catalog" onClick={() => dialog.current?.close()}>✕</button></div>
+      {!comparing && <>
       <input ref={input} type="search" aria-label="Search models" placeholder="Search models or providers" value={query}
-        onChange={e => { if (pair.length === 2) setCompare([]); search(e.target.value); }} />
+        onChange={e => search(e.target.value)} />
       <div className="catalog-filters">
         {(["all","image","video"] as const).map(k => <button type="button" key={k} aria-pressed={filter === k}
-          onClick={() => { if (pair.length === 2) setCompare([]); setFilter(k); setTask(""); if (k === "video") setCompatible(false); }}>{k === "all" ? "All" : k === "image" ? "Images" : "Video"}</button>)}
-        <button type="button" aria-pressed={available} onClick={() => { if (pair.length === 2) setCompare([]); onlyAvailable(!available); if (task === "other") setTask(""); }}>Available only</button>
+          onClick={() => { setFilter(k); setTask(""); if (k === "video") setCompatible(false); }}>{k === "all" ? "All" : k === "image" ? "Images" : "Video"}</button>)}
+        <button type="button" aria-pressed={available} onClick={() => { onlyAvailable(!available); if (task === "other") setTask(""); }}>Available only</button>
         <button type="button" aria-pressed={favoritesOnly} onClick={() => {
           setCompare([]); limitFavorites(!favoritesOnly); if (task === "other") setTask("");
         }}>Favorites</button>
@@ -267,7 +275,9 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           setCompare([]); setFilter("image"); setTask(""); setCompatible(!compatible);
         }}>Fits all {refs} refs</button>}
       </div>
+      </>}
       <div className="catalog-tasks">
+        {comparing ? <button type="button" autoFocus onClick={() => setCompare([])}>Back to models</button> :
         <select aria-label="Generation task" value={task} onChange={e => {
           setTask(e.target.value); setFilter("all"); setCompare([]); setCompatible(false);
           if (e.target.value === "other") { limitFavorites(false); onlyAvailable(false); }
@@ -276,17 +286,17 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           <option value="tested">Tested by SceneForge</option>
           <option value="animate">Animate a frame</option><option value="frames">Start and end frames</option>
           <option value="text">Text to video</option><option value="other">Unverified and retired routes</option>
-        </select>
+        </select>}
         <button type="button" disabled={directory.isFetching || models.isFetching}
           onClick={() => { directory.refetch(); models.refetch(); }}>Refresh</button>
       </div>
-      {task !== "other" && <div className="catalog-order">
-        <select aria-label="Model order" value={sort} onChange={e => { if (pair.length === 2) setCompare([]); setSort(e.target.value); }}>
+      {!comparing && task !== "other" && <div className="catalog-order">
+        <select aria-label="Model order" value={sort} onChange={e => setSort(e.target.value)}>
           <option value="fit">Fit for this shot</option>
           <option value="cost">Lowest estimate</option>
           <option value="speed">Fastest last take</option>
         </select>
-        <small>{pair.length === 2 ? "Comparison" : pair.length ? "Pick another" : "Compare two"}</small>
+        <small>{pair.length ? "Pick another" : "Compare two"}</small>
         {!!pair.length && <button onClick={() => setCompare([])}>Clear</button>}
       </div>}
       {task === "other" ? <div className="catalog-rows">
@@ -297,7 +307,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         {other.map(item => <article className="catalog-listing" key={item.type+item.id+item.detail}>
           <strong>{item.label}</strong><small>{item.type} · {item.id} · {item.detail}</small><small>{item.reason}</small>
         </article>)}
-      </div> : pair.length === 2 ? <div className="compare-models">
+      </div> : comparing ? <div className="compare-models">
         {pair.map(r => <article key={r.key}>
           {pair.some(item => item.src) && <div className="model-sample">{example(r,true)}</div>}
           <strong>{r.name}</strong><small>{r.specs}</small>
@@ -305,6 +315,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           {r.showHold && <small>{usd.format(r.cost)} reserved · token billing</small>}
           {r.trial && <small>{r.trial}</small>}
           {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
+          {r.trial && r.model.studio_trial?.observation && <small>{r.model.studio_trial.observation}</small>}
           {r.rate && <small>{r.rate}</small>}
           <small>{r.evidence}{r.time != null && " · " + r.time + "s for last take"}</small>
           <details><summary>Model ID</summary><small>{r.route}</small></details>
