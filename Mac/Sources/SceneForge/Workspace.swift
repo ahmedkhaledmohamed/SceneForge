@@ -12,7 +12,9 @@ struct Workspace: View {
     VStack(spacing: 0) {
       HStack(spacing: 14) {
         HStack(spacing: 8) {
-          Image("Mark").resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+          if let mark = NSImage(named: "Mark") {
+            Image(nsImage: mark).resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+          }
           Text("Amesroom Studio").font(.title3.bold()).tracking(-0.5)
         }
         Text("/").foregroundStyle(.tertiary)
@@ -43,7 +45,9 @@ struct Workspace: View {
       } else {
         ContentUnavailableView(
           "Open an Amesroom Studio project", systemImage: "film.stack",
-          description: Text("Choose a folder containing project.json."))
+          description: Text("Choose a folder containing project.json.")
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
     }.frame(minWidth: 1000, minHeight: 620).disabled(studio.busy)
       .sheet(item: $studio.review) { review in confirmation(review) }
