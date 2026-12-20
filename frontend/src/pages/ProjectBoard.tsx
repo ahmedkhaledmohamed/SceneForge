@@ -923,6 +923,8 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
   });
   const estimate = quote.data;
   const balance = useBatchBalance(project, estimate);
+  const freePreview = estimate?.cost_usd === 0 && estimate.images > 0 &&
+    estimate.models.length === 1 && estimate.models[0] === "fake-image";
   const cancel = useRef(false);
   const explicitStop = useRef(false);
   const [position, setPosition] = useState(0);
@@ -971,13 +973,16 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
       else onClose();
     }}>
       <h2 id="batch-title">{"scene_id" in batch ? "Review scene images" : "Review image batch"}</h2>
-      {estimate?.serial && <p>Each image saves separately. Closing the tab pauses unsent work. Return here to review it. Stopping cancels the rest, and the current image may still be billed.</p>}
       {quote.isFetching ? <p role="status">Checking the batch…</p> : quote.error ? (
         <p role="alert">{quote.error.message}</p>
       ) : estimate && <>
         <p>{estimate.images} {estimate.images === 1 ? "image" : "images"} with {estimate.models.map(reviewName).join(" or ")}.
           Existing images and selections stay in place.</p>
         {estimate.models.includes("fake-image") && <p>These sample landscapes show different layouts. They won’t depict your subject.</p>}
+        {estimate.serial && <p>
+          Each image saves separately. If you close this tab, you can review and resume the batch when you return.
+          {" "}Stopping cancels unsent requests.{estimate.cost_usd > 0 && " The current image may still be billed."}
+        </p>}
         {"refine" in batch && batch.refine && (batch.refine.mask ? <>
           <RegionMask source={media(profile, slug, batch.refine.file)} mask={batch.refine.mask} />
           <p>Region edit · Inverted colors show the area sent for editing. The original stays in place.</p>
@@ -1003,14 +1008,16 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
           The model’s reference limit excludes some files. Expand each entry to review the included references.
         </p>}
         {estimate.planned_usd != null && <p>Estimated total with included references ${estimate.planned_usd.toFixed(6)}</p>}
-        <b>{estimate.serial ? "Total of per-image reservations" : project.beta_media || estimate.planned_usd != null ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>
+        {freePreview ? <b>Free · No budget used</b> :
+          <b>{estimate.serial ? "Total of per-image reservations" : project.beta_media || estimate.planned_usd != null ? "Budget reservation" : "Estimated total"} ${estimate.cost_usd.toFixed(4)}</b>}
         {!!estimate.text_usd && <p>Includes ${estimate.text_usd.toFixed(4)} for prompt enhancement.</p>}
         {estimate.budget_usd > 0 && <p>Project remaining ${Math.max(0, estimate.budget_usd - estimate.spent_usd).toFixed(4)}</p>}
         {balance.details}
         {project.beta_media && estimate.cost_usd > 0 && <BetaMediaNotice models={estimate.models} />}
       </>}
       {start.error && <p role="alert">{start.error.message}
-        {estimate?.serial && " Check saved takes and history before starting another batch. Earlier requests may have been billed."}</p>}
+        {estimate?.serial && " Check saved takes and history before starting another batch."}
+        {estimate?.serial && estimate.cost_usd > 0 && " Earlier requests may have been billed."}</p>}
       <div className="row" style={{ marginTop: 16 }}>
         <button disabled={!estimate?.images || balance.blocked || !!quote.error || quote.isFetching || start.isPending}
           onClick={() => start.mutate()}>{start.isPending ? "Starting…" : "Generate images"}</button>
@@ -1052,6 +1059,8 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
     queryFn: api.betaBudget, enabled: !!project.beta_media, retry: false, refetchInterval: 30000,
   });
   const planned = estimate?.rows.reduce((sum, row) => sum + (row.planned_usd ?? row.unit_usd), 0);
+  const freePreview = estimate?.cost_usd === 0 && estimate.rows.length > 0 &&
+    estimate.rows.every(row => row.models.length === 1 && row.models[0] === "fake-video");
   const blocked = !!project.beta_media && !!estimate?.cost_usd && (shared.isError || !shared.data ||
     shared.data.unavailable || shared.data.remaining < estimate.cost_usd);
   const pause = useRef(false);
@@ -1114,8 +1123,8 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             </div>}
             <div style={{ minWidth: 0 }}>
               <b>{[row.scene_id, row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
-              <div>{row.seconds}s · {row.models.map(reviewName).join(" or ")} · {row.planned_usd != null &&
-                <>Est. ${row.planned_usd.toFixed(4)} · Max </>}${row.unit_usd.toFixed(4)}</div>
+              <div>{row.seconds}s · {row.models.map(reviewName).join(" or ")}{!freePreview && <> · {row.planned_usd != null &&
+                <>Est. ${row.planned_usd.toFixed(4)} · Max </>}${row.unit_usd.toFixed(4)}</>}</div>
               <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
               {row.settings.preview_move && <p>Camera move · {row.settings.preview_move} over {row.source
                 ? "your selected frame" : "a sample landscape"}. The subject stays still.</p>}
@@ -1135,8 +1144,9 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
             </div>
           </div>
         ))}
-        <b>{estimate.rows.length} {estimate.rows.length === 1 ? "clip" : "clips"} · Estimated ${planned?.toFixed(4)}</b>
-        {!!project.beta_media && <div>Maximum reservation ${estimate.cost_usd.toFixed(4)}</div>}
+        <b>{estimate.rows.length} {estimate.rows.length === 1 ? "clip" : "clips"} · {freePreview
+          ? "Free · No budget used" : `Estimated $${planned?.toFixed(4)}`}</b>
+        {!!project.beta_media && !freePreview && <div>Maximum reservation ${estimate.cost_usd.toFixed(4)}</div>}
         {estimate.priced_at != null && <div>Prices checked {new Date(estimate.priced_at * 1000).toLocaleString()}</div>}
         {estimate.budget_usd > 0 && <div>Project remaining ${Math.max(0, estimate.budget_usd - estimate.spent_usd).toFixed(4)}</div>}
         {estimate.profile_remaining != null && <div>Profile remaining ${estimate.profile_remaining.toFixed(4)}</div>}

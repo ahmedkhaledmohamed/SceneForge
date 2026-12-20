@@ -195,7 +195,7 @@ function StopGeneration({ id, requested }: { id: string; requested?: boolean }) 
           Stop remaining requests
         </button>
       )}
-      <div className="muted">Requests already sent may still be billed.</div>
+      <div className="muted">For paid jobs, the provider may still charge for requests already sent.</div>
       {stop.error && !requested && <div role="alert">{stop.error.message}</div>}
     </div>
   );
@@ -219,7 +219,7 @@ function CurrentJob({ job }: { job: Job | null }) {
     return (
       <div className="job-banner" role="status">
         <strong>Stopped · {job.name}</strong>
-        <div>Completed results were kept. Requests already sent may still be billed.</div>
+        <div>Completed results were kept. For paid jobs, the provider may still charge for requests already sent.</div>
         {receipts}
       </div>
     );
