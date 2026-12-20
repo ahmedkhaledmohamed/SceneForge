@@ -101,7 +101,7 @@ def _model_select(kind: str, selected: str) -> str:
 
 
 def create_app(base_dir: Path) -> FastAPI:
-    app = FastAPI(title="SceneForge")
+    app = FastAPI(title="Amesroom Studio")
     jobs = JobManager()
     base = base_dir.resolve()
 
@@ -132,12 +132,12 @@ def create_app(base_dir: Path) -> FastAPI:
                 f"<td class='muted'>{html.escape(p.concept[:70])}</td></tr>"
             )
         body = (
-            f"<h1>SceneForge</h1><p class='muted'>Projects in {html.escape(str(base))} "
+            f"<h1>Amesroom Studio</h1><p class='muted'>Projects in {html.escape(str(base))} "
             "&mdash; create new ones with <code>sceneforge create</code></p>"
             + (f"<table><tr><th>Project</th><th></th><th></th><th></th></tr>"
                f"{''.join(rows)}</table>" if rows else "<p>No projects found.</p>")
         )
-        return _page("SceneForge", body)
+        return _page("Amesroom Studio", body)
 
     @app.get("/p/{slug}", response_class=HTMLResponse)
     def project_page(slug: str):

@@ -21,7 +21,7 @@ def download(url: str, out_path: Path) -> None:
     result = subprocess.run(
         [
             "curl", "-L", "--fail", "--silent", "--show-error",
-            "-H", "User-Agent: SceneForge/1.0",
+            "-H", "User-Agent: AmesroomStudio/1.0",
             "-o", str(out_path),
             url,
         ],

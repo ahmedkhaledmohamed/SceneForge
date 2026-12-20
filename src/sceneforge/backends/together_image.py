@@ -40,7 +40,7 @@ class TogetherImageBackend(ImageBackend):
                 "Authorization": f"Bearer {together_api_key()}",
                 "Content-Type": "application/json",
                 # Cloudflare 403s urllib's default Python-urllib agent
-                "User-Agent": "SceneForge/1.0",
+                "User-Agent": "AmesroomStudio/1.0",
             },
         )
         try:

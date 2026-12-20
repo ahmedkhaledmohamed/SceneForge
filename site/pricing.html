@@ -2,76 +2,79 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pricing — SceneForge</title>
-<meta name="description" content="How SceneForge estimates media costs and handles interrupted generations.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Archivo:ital,wdth,wght@0,62..125,100..900&family=Fragment+Mono&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pricing · Amesroom Studio</title>
+<meta name="description" content="See what affects the price of AI images and video clips, how estimates change and when a charge can remain reserved.">
+<meta name="theme-color" content="#101110">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Amesroom Studio · Pricing">
+<meta property="og:description" content="See what affects the price of AI images and video clips, how estimates change and when a charge can remain reserved.">
+<meta property="og:image" content="https://amesroom-studio.vercel.app/landing/images/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="images/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="images/icon.png">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
+<script defer src="site.js"></script>
 </head>
 <body>
+<a class="skip" href="#content">Skip to content</a>
 <div class="wrap">
-
 <header class="site-header">
-  <a class="wordmark" href="index.html">Scene<span class="spark">Forge</span></a>
-  <nav class="site-nav" aria-label="Site">
-    <a href="architecture.html">Architecture</a>
-    <a href="getting-started.html">Getting started</a>
+  <a class="wordmark" href="index.html" aria-label="Amesroom Studio home"><img src="images/mark.svg" alt="" width="30" height="30"><span>Amesroom <span>Studio</span></span></a>
+  <nav aria-label="Studio">
     <a href="features.html">Features</a>
     <a href="pricing.html" aria-current="page">Pricing</a>
-    <a href="https://github.com/ahmedkhaledmohamed/SceneForge">GitHub</a>
-    <a href="/login" class="login-link">Login</a>
+    <a href="getting-started.html">Guide</a>
   </nav>
+  <a class="sign-in" data-studio href="/login">Sign in <span aria-hidden="true">↗</span></a>
 </header>
+<main id="content">
+<section class="doc-title">
+    <h1>Generation costs</h1>
+    <p>Amesroom Studio shows prices in US dollars. Choose a model, set the number of images or the length of the clip and review the estimate before you confirm.</p>
+  </section>
+  <div class="guide">
+    <nav aria-label="On this page">
+      <a href="#previews">Free previews</a>
+      <a href="#estimate">Estimate a project</a>
+      <a href="#limits">Budget limits</a>
+      <a href="#receipts">Receipts and retries</a>
+      <a href="#providers">Provider access</a>
+    </nav>
+    <article>
+      <h2 id="previews">Free previews</h2>
+      <p>Use <strong>Layout preview</strong> for sample compositions or a camera preview for a simple move over your own frame. These local effects are free. To explore the controls without an account, open the <a data-studio href="/demo">Harbour demo</a>.</p>
 
-<main>
-<section class="no-rule" style="padding-top: 40px">
-  <p class="eyebrow">Pricing</p>
-  <h1>Estimate a project’s cost</h1>
-  <p class="lede">The number of images, clip duration and model you choose affect what you pay.
-  Review the estimate in Studio before generating. Your provider’s billing record shows the final charge.</p>
-</section>
+      <h2 id="estimate">Estimate a project</h2>
+      <p>A model may charge per image, per second or for a particular combination of size, quality and duration. Try different settings to see how the estimate changes. Check the total for all requested takes.</p>
+      <p class="example"><strong>Example for three shots</strong><br>3 images at $0.018 each = $0.054<br>3 clips at $0.10 each = $0.30<br><strong>Estimated total = $0.354</strong> (35.4¢)</p>
+      <p>These are example prices. Another clip at the same rate would bring the total to $0.454. The price shown when you review a request is the one to check before submitting.</p>
 
-<section>
-  <h2>Example for two scenes</h2>
-  <p>Suppose you generate one image for each scene, then turn each image into a five-second clip.
-  This example uses Studio’s planning estimates for Muse Image 2 and Wan 3.0.</p>
-  <table>
-    <thead><tr><th>Step</th><th>Calculation</th><th>Estimate</th></tr></thead>
-    <tbody>
-      <tr><td>Images</td><td>2 images × $0.01</td><td>$0.02</td></tr>
-      <tr><td>Video</td><td>10 seconds × $0.10</td><td>$1.00</td></tr>
-      <tr><td colspan="2"><b>Total for media</b></td><td><b>$1.02</b></td></tr>
-    </tbody>
-  </table>
-  <p>Generating a second take of one five-second clip adds an estimated $0.50.
-  Text generation, infrastructure and any additional provider charges are separate.</p>
-</section>
+      <h2 id="limits">Budget limits</h2>
+      <p>A project can have a spending limit. If a profile limit or a shared beta allowance also applies, the request has to fit within each available balance. A monthly beta balance is shared by the people using it and renews on a UTC calendar month.</p>
+      <p>The amount available can change while you work. Review the latest estimate and remaining balance. If the beta can’t verify the price or the shared balance, paid generation pauses.</p>
 
-<section>
-  <h2>What a budget covers</h2>
-  <p>Studio checks estimated media costs against your project budget before generation.
-  The actual charge can differ from the estimate, so the project budget cannot guarantee a limit on your provider bill.</p>
-  <p>If a request is interrupted, check the job and your provider account before retrying.
-  A missing file can still correspond to a paid request. Restore the result when available.
-  If the charge is unresolved, the profile owner can record the amount shown by the provider.</p>
-</section>
+      <h2 id="receipts">Reserved and confirmed costs</h2>
+      <p>When a paid request starts, the studio sets aside its estimated cost. A completed image or clip can arrive before the provider reports the charge. Until that cost can be verified, it can remain reserved.</p>
+      <p>If your connection drops, open the project and check <strong>History</strong> before trying again. If a charge remains unclear, give the beta owner the time and job reference privately. Keep prompts, media and keys out of the report.</p>
 
-<section>
-  <h2>Preview before spending</h2>
-  <p><a href="/demo">Explore the Harbour sequence</a> without a provider account.
-  In Studio, you can also import stills and try local camera moves before paying for generated motion.
-  Local processing uses resources on the machine running Studio.</p>
-</section>
-
+      <h2 id="providers">Provider access</h2>
+      <p>The private beta enables selected image and video models. Paid text generation is off. Self-hosted workspaces use their own provider accounts, which can also charge for text requests, infrastructure and GPU time. Check the provider’s billing records for the final amount.</p>
+      <a class="primary" href="getting-started.html#generate">Review your first request <span aria-hidden="true">→</span></a>
+    </article>
+  </div>
 </main>
-
-<footer class="footer">
-  <span>Estimates are in US dollars. Check your provider for current rates.</span>
-  <span><a href="https://github.com/ahmedkhaledmohamed/SceneForge">source on GitHub</a></span>
+<footer class="site-footer">
+  <a class="wordmark" href="index.html" aria-label="Amesroom Studio home"><img src="images/mark.svg" alt="" width="30" height="30"><span>Amesroom <span>Studio</span></span></a>
+  <nav aria-label="Resources">
+    <a href="getting-started.html">Getting started</a>
+    <a href="features.html">Features</a>
+    <a href="pricing.html">Pricing</a>
+    <a href="architecture.html">Architecture</a>
+    <a data-studio href="/login">Sign in</a>
+  </nav>
 </footer>
-
 </div>
 </body>
 </html>

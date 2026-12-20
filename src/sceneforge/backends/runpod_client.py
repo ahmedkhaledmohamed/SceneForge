@@ -1,6 +1,6 @@
 """Thin HTTP client for the RunPod serverless API.
 
-The whole API surface SceneForge needs is three routes
+Amesroom Studio uses three routes
 (https://docs.runpod.io/serverless/endpoints/operation-reference):
 
   POST /v2/{endpoint_id}/run              submit async job (10 MB payload cap)
@@ -33,7 +33,7 @@ def _default_http(url: str, api_key: str, payload: dict | None = None,
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "SceneForge/1.0",
+            "User-Agent": "AmesroomStudio/1.0",
         },
     )
     try:

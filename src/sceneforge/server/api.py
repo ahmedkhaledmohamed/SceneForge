@@ -1182,7 +1182,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 req = urllib.request.Request(
                     "https://api.together.ai/v1/models",
                     headers={"Authorization": f"Bearer {together_key}",
-                             "User-Agent": "SceneForge/1.0"},
+                             "User-Agent": "AmesroomStudio/1.0"},
                 )
                 urllib.request.urlopen(req, timeout=5)
                 result["together"] = {"status": "active", "dashboard": "https://api.together.ai/settings/billing"}
