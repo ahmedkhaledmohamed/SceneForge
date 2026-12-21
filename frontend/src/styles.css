@@ -1530,3 +1530,18 @@ dialog.generation-review[open] { display:flex; flex-direction:column; overflow:h
 .studio .matched-choices summary { color:var(--accent); cursor:pointer; line-height:1.5; }
 .studio .matched-choices button { display:block; margin-top:6px; }
 .studio .matched-choices small { display:block; color:#ffb89e; }
+
+.clip-modes { grid-column:1/-1; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.clip-modes small { grid-column:1/-1; line-height:1.45; }
+.motion-cues { font-size:13px; }
+.motion-cues summary { cursor:pointer; padding:6px 0; }
+.motion-cues p { margin:4px 0 8px; line-height:1.45; }
+.motion-cues div { display:flex; flex-wrap:wrap; gap:5px; }
+:is(.quick-controls,.studio) .clip-modes button,
+:is(.quick-idea,.studio) .motion-cues button {
+  background:transparent; border:1px solid var(--stroke); color:inherit; padding:8px; font-size:12px; white-space:normal;
+}
+:is(.quick-controls,.studio) .clip-modes button { display:grid; gap:3px; text-align:left; }
+:is(.quick-controls,.studio) .clip-modes button[aria-pressed=true] {
+  border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,transparent);
+}

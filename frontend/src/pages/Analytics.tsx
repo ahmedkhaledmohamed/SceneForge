@@ -7,7 +7,7 @@ import { Picker } from "../components/Controls";
 import CostHistory from "../components/CostHistory";
 import { reviewName } from "../components/ModelPills";
 import { toastError } from "../components/toast";
-import type { Comparison, ModelStats, ProfileAnalytics, ProjectCost, ProjectFees } from "../types";
+import type { Comparison, ModelStats, ProfileAnalytics, ProjectAnalytics, ProjectCost, ProjectFees } from "../types";
 import { formatUsd as usd } from "../util";
 
 const dollars = (cents: number) => (cents / 100).toFixed(2);
@@ -21,7 +21,7 @@ function selection(stats: ModelStats) {
   return { completed, accepted, unit: image ? "favorite" : "kept clip" };
 }
 
-function ModelResults({ data }: { data: ProfileAnalytics }) {
+function ModelResults({ data }: { data: ProjectAnalytics }) {
   const stats = Object.entries(data.models).sort((a, b) => b[1].spend_usd - a[1].spend_usd);
   const peak = Math.max(0.00000001, ...stats.map(([, row]) => row.spend_usd));
   const groups = [
@@ -228,10 +228,18 @@ export default function Analytics() {
 
 function Report({ prof, account }: { prof: string; account?: string }) {
   const [tab, setTab] = useState("Models");
+  const [scope, setScope] = useState("");
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ["analytics", prof, account, "report"], queryFn: () => api.profileAnalytics(prof, true),
     gcTime: 0, staleTime: 0, retry: false,
   });
+  const slug = tab === "Models" ? data?.project_costs.find(row => row.slug === scope)?.slug : undefined;
+  const project = useQuery({
+    queryKey: ["analytics", prof, account, "model-results", slug],
+    queryFn: () => api.projectAnalytics(prof, slug!),
+    enabled: !!slug, gcTime: 0, staleTime: 0, retry: false,
+  });
+  const refreshing = isFetching || project.isFetching;
   if (isLoading) return <p role="status">Checking generation history…</p>;
   if (error || !data) return <p role="alert">Couldn’t load costs. <button onClick={() => refetch()}>Try again</button></p>;
   const total = (state: "confirmed" | "estimated" | "reserved") =>
@@ -239,9 +247,9 @@ function Report({ prof, account }: { prof: string; account?: string }) {
   const clips = data.total_clips - Object.values(data.models).reduce((sum, s) => sum + s.clips_failed, 0);
   return <div className="cost-report">
     <header className="report-line"><h1>Generation costs</h1>
-      <button disabled={isFetching} onClick={() => refetch()}>{isFetching ? "Refreshing…" : "Refresh"}</button></header>
+      <button disabled={refreshing} onClick={() => { void refetch(); if (slug) void project.refetch(); }}>{refreshing ? "Refreshing…" : "Refresh"}</button></header>
     <div className="report-totals">
-      <div><small>Total recorded · USD</small><strong title={money(data.total_spend_usd)}>{display(data.total_spend_usd)}</strong></div>
+      <div><small>Profile total · USD</small><strong title={money(data.total_spend_usd)}>{display(data.total_spend_usd)}</strong></div>
       <div><small>Images favorited</small><strong>{data.total_favorites} <i>/ {data.total_images}</i></strong></div>
       <div><small>Clips kept</small><strong>{data.total_kept} <i>/ {clips}</i></strong></div>
     </div>
@@ -251,7 +259,17 @@ function Report({ prof, account }: { prof: string; account?: string }) {
       {["Models", "Comparisons", "Projects"].map(t =>
         <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>{t}</button>)}
     </div>
-    {tab === "Models" ? <ModelResults data={data} /> : tab === "Comparisons" ?
+    {tab === "Models" ? <>
+      {data.project_costs.length > 0 && <div className="report-line">
+        <h2>Cost per selected result</h2>
+        <Picker label="Filter model costs by project" value={slug ?? ""} onChange={setScope}
+          options={[{ value: "", label: "All projects" },
+            ...data.project_costs.map(row => ({ value: row.slug, label: row.name }))]} />
+      </div>}
+      {!slug ? <ModelResults data={data} /> : project.isError ?
+        <p role="alert">Couldn’t load this project’s costs. <button onClick={() => project.refetch()}>Try again</button></p> :
+        project.data ? <ModelResults data={project.data} /> : <p role="status">Checking project costs…</p>}
+    </> : tab === "Comparisons" ?
       <MatchedRuns prof={prof} groups={data.comparisons} /> :
       <Projects prof={prof} data={data} refresh={refetch} />}
     {data.project_costs.some(r => "terms" in r) && <CostHistory prof={prof} />}
