@@ -1,3 +1,4 @@
+import { ClipModes, MotionCues } from "../components/MotionTools";
 import { Picker, useDecision } from "../components/Controls";
 import { RegionMask } from "../components/MaskEditor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1059,6 +1060,9 @@ export default function ShotWorkspace(props: Props) {
                       if (!blocked && (e.metaKey || e.ctrlKey) && e.key === "Enter") run(generate);
                     }}
                   />
+                  {video && info?.backend === "openrouter" &&
+                    <MotionCues text={text} disabled={locked}
+                      edit={text => setDrafts({ ...drafts, [key]: { text, base: draft?.base ?? saved } })} />}
                   {shot && !video && (
                     <small>
                       {shot.direction.mode === "exclude"
@@ -1100,6 +1104,9 @@ export default function ShotWorkspace(props: Props) {
                           detail:estimateFor(seconds, n)}))} onChange={n => setVariations(Number(n))} />
                     )}
                   </div>
+                  {video && priced?.backend === "openrouter" &&
+                    <ClipModes model={priced} seconds={seconds} change={setLength} disabled={locked}
+                      quote={s => estimateFor(s, 1)} />}
                   {info?.backend === "fake" && (
                     <small>{video
                       ? "Free non-AI preview. Only the camera moves. Choose a preset or try the default slow push in."

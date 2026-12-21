@@ -434,10 +434,10 @@ export interface ProfileAnalytics extends ProjectAnalytics {
   deleted_usd: number;
   project_costs: ProjectCost[];
   best_value_model: string | null;
-  spend_trend: { week: string; spend_usd: number }[];
 }
 
 export interface ProjectAnalytics {
+  spend_trend: { week: string; spend_usd: number }[];
   comparisons: Comparison[];
   total_images: number;
   total_favorites: number;

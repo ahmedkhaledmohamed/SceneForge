@@ -1,7 +1,8 @@
+import { ClipModes, MotionCues } from "../components/MotionTools";
 import { BetaMediaNotice, ReviewCost, ReviewFrame, ReviewPrompt } from "../components/GenerationReview";
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
@@ -78,6 +79,11 @@ function QuickComposer({ prof }: { prof: string }) {
   const stale = entry?.expires_at != null && entry.expires_at * 1000 <= Date.now();
   const total = estimated != null && Number.isFinite(estimated) && !entry?.price_unavailable && !stale &&
     !(entry?.backend === "openrouter" && (modelsFailed || !entry.priced_at)) ? estimated * count : undefined;
+  function clipQuote(length: number) {
+    if (!entry || total == null || entry.preview_reason) return "Price unavailable";
+    const price = plannedPrice(entry, length, refs);
+    return price === 0 ? "Free" : "~" + formatUsd(price);
+  }
   const resultsQuery = useQuery({
     queryKey: ["quick-results", prof],
     queryFn: () => api.quickResults(prof),
@@ -91,11 +97,12 @@ function QuickComposer({ prof }: { prof: string }) {
   const generating = submitting || checking || running;
   const recent = [...(results?.images ?? []), ...(results?.clips ?? [])]
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const client = useQueryClient();
   const mark = useMutation({
     mutationFn: (item: typeof recent[number]) => "scene_id" in item
       ? api.favoriteImage(prof, "_quick", item.scene_id, item.file, item.created_at, !item.favorite)
       : api.keepClip(prof, "_quick", item.id, !item.kept, item),
-    onSuccess: async () => { await resultsQuery.refetch(); },
+    onSuccess: async () => { await Promise.all([resultsQuery.refetch(), client.invalidateQueries({ queryKey: ["analytics", prof] })]); },
     onError: error => toastError(error.message), retry: false,
   });
   const newest = recent[0]?.file;
@@ -260,6 +267,8 @@ function QuickComposer({ prof }: { prof: string }) {
               }} />
             </div>
           </div>
+          {mode === "video" && entry?.backend === "openrouter" &&
+            <MotionCues text={prompt} edit={prompt => edit({ prompt })} disabled={generating} />}
           {mode === "image" && <div className="quick-context">
             {character && <label><input type="checkbox" checked={useCharacter && !!character.reference_images.length}
               disabled={!character.reference_images.length} onChange={e => setCharacter(e.target.checked)} /> {character.name}{!character.reference_images.length && " · no views"}</label>}
@@ -285,12 +294,12 @@ function QuickComposer({ prof }: { prof: string }) {
               options={[1,2,3,4].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images")}))} />}
             {mode === "video" && entry && Object.keys(entry.estimates).length > 1 &&
               <Picker label="Clip length" value={String(seconds)} onChange={v => setDuration(Number(v))}
-                options={Object.keys(entry.estimates).map(value => {
-                  const price = plannedPrice(entry, Number(value), refs);
-                  return { value, label: value + "s", detail: total == null || entry.preview_reason ? undefined :
-                    price === 0 ? "Free" : "~" + formatUsd(price) };
-                })} />}
+                options={Object.keys(entry.estimates).map(value => ({
+                  value, label: value + "s", detail: clipQuote(Number(value)),
+                }))} />}
           </div>
+          {mode === "video" && entry?.backend === "openrouter" &&
+            <ClipModes model={entry} seconds={seconds} change={setDuration} quote={clipQuote} disabled={generating} />}
           {problem ? <p className="quick-note" role="status">{problem}</p> :
             entry?.backend === "fake" ? <small>{mode === "image"
               ? "Preview a sample landscape. Your prompt won’t change the picture."
