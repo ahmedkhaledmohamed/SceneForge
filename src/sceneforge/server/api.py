@@ -789,15 +789,23 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.get("/profiles/{prof}/quick-generate/results")
     def quick_results(prof: str):
-        from datetime import datetime, timedelta, timezone
-        root = profile_root(prof) / "projects" / "_quick"
+        from datetime import UTC, datetime, timedelta
+
+        from ..pricing import profile_total
+        profile = load_profile(prof)
+        root = profile.projects_dir / "_quick"
+        balances = {}
+        if profile.budget_usd:
+            balances["profile_remaining"] = max(0, profile.budget_usd - profile_total(profile))
         if not (root / PROJECT_FILE).is_file():
-            return {"images": [], "clips": []}
+            return {"images": [], "clips": [], **balances}
         project = Project.load(root)
+        if project.budget_usd:
+            balances["project_remaining"] = max(0, project.budget_usd - project.spent_usd)
 
         job = jobs.get(root)
         # Filter expired entries without overwriting worker progress during polling.
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
         project.scenes = [s for s in project.scenes
                           if any(img.created_at > cutoff for img in s.images) or not s.images]
         project.clips = [c for c in project.clips if c.created_at > cutoff]
@@ -812,6 +820,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "aspect": img.meta.get("aspect"),
                     "prompt": img.prompt,
                     "model": img.model,
+                    "favorite": img.meta.get("favorite") is True,
                     **result_cost(project, img.meta),
                     "created_at": img.created_at,
                 })
@@ -823,6 +832,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "file": clip.file,
                     "prompt": clip.prompt,
                     "model": clip.model,
+                    "kept": clip.kept,
                     "camera": clip.meta.get("camera"),
                     "duration_s": clip.duration_s,
                     **result_cost(project, clip.meta),
@@ -830,7 +840,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 })
         images.sort(key=lambda x: x["created_at"], reverse=True)
         clips.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"images": images[:20], "clips": clips[:20], "job": job.summary(project) if job else None}
+        return {"images": images[:20], "clips": clips[:20], "job": job.summary(project) if job else None, **balances}
 
     @router.post("/profiles/{prof}/quick-generate/save-to-project", dependencies=project_write)
     def save_quick_to_project(prof: str, payload: dict):
@@ -1812,16 +1822,45 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     # ------------------------------------------------------- analytics
 
     @router.get("/profiles/{prof}/analytics")
-    def get_profile_analytics(prof: str):
+    def get_profile_analytics(prof: str, request: Request, response: Response, include_fees: bool = False):
         from ..analytics import profile_analytics
-        root = profile_root(prof)
-        return profile_analytics(root)
+        response.headers["Cache-Control"] = "private, no-store"
+        profile = load_profile(prof)
+        return profile_analytics(profile.root, deleted=profile.deleted_spend_usd,
+                                 owner=include_fees and profile.owner_id == get_user(request)["id"])
 
     @router.get("/profiles/{prof}/projects/{slug}/analytics")
-    def get_project_analytics(prof: str, slug: str):
+    def get_project_analytics(prof: str, slug: str, response: Response):
         from ..analytics import project_analytics
+        response.headers["Cache-Control"] = "private, no-store"
         project = load_project(prof, slug)
         return project_analytics(project)
+
+    @router.put("/profiles/{prof}/projects/{slug}/fees", dependencies=profile_write)
+    def update_fees(prof: str, slug: str, payload: dict, request: Request, response: Response):
+        from ..analytics import project_fees, save_fees
+        response.headers["Cache-Control"] = "private, no-store"
+        profile = require_owner(request, prof)
+        project = load_project(prof, slug)
+        if slug == "_quick" or set(payload) != {"created_at", "previous", "terms"}:
+            raise _err(400, "invalid", "Choose a project and enter a fee and expenses.")
+        for amounts in (payload["terms"], payload["previous"]):
+            if amounts is not None and (
+                not isinstance(amounts, dict) or set(amounts) != {"fee_cents", "expenses_cents"}
+                or any(type(value) is not int or not 0 <= value <= 99_999_999_999 for value in amounts.values())
+            ):
+                raise _err(400, "invalid", "Enter nonnegative USD amounts with at most two decimal places.")
+        fees = project_fees(profile.root)
+        saved = fees.get(slug, {})
+        previous = saved.get("terms") if saved.get("created_at") == project.created_at else None
+        if payload["created_at"] != project.created_at or payload["previous"] != previous:
+            raise _err(409, "changed", "Project costs changed. Reload before editing again.")
+        if payload["terms"] is None:
+            fees.pop(slug, None)
+        else:
+            fees[slug] = {"created_at": project.created_at, "terms": payload["terms"]}
+        save_fees(profile.root, fees)
+        return {"saved": True}
 
     def personal_profile(request: Request):
         from tempfile import TemporaryDirectory
@@ -1987,9 +2026,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     @router.delete("/profiles/{prof}/projects/{slug}", dependencies=profile_write + project_write)
     def delete_project(prof: str, slug: str):
         import shutil
+
+        from ..analytics import project_fees, save_fees
         root = project_root(prof, slug)
         profile = load_profile(prof)
         profile.deleted_spend_usd += project_for_deletion(root).spent_usd
+        fees = project_fees(profile.root)
+        if fees.pop(slug, None) is not None:
+            save_fees(profile.root, fees)
         profile.save()
         shutil.rmtree(root)
         return {"deleted": slug}
@@ -2658,6 +2702,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(409, "changed", "The original shot has been removed.")
         upgrade_model = payload.get("model", "nano-banana-3")
         repeat = "repeat_from" in payload
+        comparing = "compare_from" in payload
+        if comparing and (repeat or payload["compare_from"] != source.file
+                          or not isinstance(source.meta.get("reference_hashes"), list)
+                          or source.meta.get("mask_hash")):
+            raise _err(409, "changed", "Choose a take with the original prompt, format and references.")
         if repeat and (payload["repeat_from"] != source.file or upgrade_model != source.model):
             raise _err(409, "changed", "The original take or model changed. Review the saved inputs again.")
         if not repeat and source.model == upgrade_model:
@@ -2674,9 +2723,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         ):
             raise _err(400, "invalid", "Cannot reuse the original references with this model.")
         repeat_refs = None
-        if repeat:
+        if repeat or comparing:
             aspect = source.meta.get("aspect")
-            if (not isinstance(aspect, str) or aspect not in config.ASPECTS or quote["models"] != [source.model]
+            if (not isinstance(aspect, str) or aspect not in config.ASPECTS or quote["models"] != [upgrade_model]
                     or model.get("aspect_ratios") and aspect not in model["aspect_ratios"]):
                 raise _err(400, "invalid", "The original format or model is unavailable. Use Remix to choose new inputs.")
             if payload.get("review_only") is not True and not payload.get("confirmation"):
@@ -2702,7 +2751,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             ops.run_images(project, [(scene, 1)], upgrade_model, log=log, profile=profile,
                            reviewed_quote=quote, upgrade_from=source, repeat_refs=repeat_refs)
 
-        action = "repeat" if repeat else "upgrade"
+        action = "repeat" if repeat else "compare" if comparing else "upgrade"
         return start_job(f"{action} {sid} img {img_idx} → {upgrade_model}", job)
 
     @router.post("/profiles/{prof}/projects/{slug}/scenes/{sid}/images/{img_idx}/inpaint",
@@ -4015,6 +4064,16 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     check_frame_pair(project, clip.source_images)
                     settings["end_frame"] = end
             check_saved_frames(project, clip, digests)
+            if upgrade and "compare_from" in payload:
+                from ..analytics import video_brief
+
+                original = project.find_clip(cid)
+                saved = video_brief(original.meta.get("video_input") or {})
+                proposed = video_brief({**settings, "prompt": prompt, "seconds": clip.seconds,
+                                        "digest": digests.get(source), "end_digest": digests.get(settings.get("end_frame"))})
+                if (payload["compare_from"] != original.file or quote["models"] != [clip.model]
+                        or not saved or proposed != saved):
+                    raise _err(409, "changed", "This clip needs the original motion, frames, format, duration and audio setting.")
             rows.append({
                 "clip_id": clip.id, "scene_id": target.get("scene_id"),
                 "shot_id": target.get("shot_id") or clip.context.get("shot_id"),
@@ -4337,6 +4396,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     def keep_clip_v2(prof: str, slug: str, cid: str, payload: dict):
         project = load_project(prof, slug)
         clip = find_or_404(project.find_clip, cid)
+        if "file" in payload and (payload["file"] != clip.file or payload.get("created_at") != clip.created_at):
+            raise _err(409, "changed", "This clip changed. Refresh before choosing a take.")
         clip.kept = bool(payload.get("kept", True))
         project.save()
         return asdict(clip)

@@ -374,7 +374,12 @@ export interface PlatformSpec {
 }
 
 export interface ModelStats {
+  kind: string;
+  confirmed: number;
+  estimated: number;
+  reserved: number;
   images: number;
+  favorites: number;
   clips: number;
   clips_kept: number;
   clips_failed: number;
@@ -382,22 +387,59 @@ export interface ModelStats {
   success_rate: number;
   spend_usd: number;
   cost_per_kept: number | null;
+  cost_per_favorite: number | null;
 }
 
-export interface ProfileAnalytics {
+export interface ProjectFees {
+  fee_cents: number;
+  expenses_cents: number;
+}
+
+export interface ProjectCost {
+  slug: string;
+  name: string;
+  created_at: string;
+  spend_usd: number;
+  reserved: number;
+  terms?: ProjectFees | null;
+}
+
+export interface Comparison {
+  name: string;
+  slug: string;
+  kind: "image" | "video";
+  aspect: string;
+  references?: number;
+  mask?: boolean;
+  frame_role?: "start" | "reference" | "none";
+  seconds?: number;
+  resolution?: string;
+  audio?: boolean | null;
+  end_frame?: boolean;
+  results: {
+    scene_id?: string;
+    clip_id?: string;
+    file: string;
+    model: string;
+    accepted: boolean;
+    created_at: string;
+    usd: number;
+    state: "confirmed" | "reserved" | "estimated";
+  }[];
+}
+
+export interface ProfileAnalytics extends ProjectAnalytics {
   projects: number;
-  total_images: number;
-  total_clips: number;
-  total_kept: number;
-  total_spend_usd: number;
-  avg_cost_per_kept: number | null;
+  deleted_usd: number;
+  project_costs: ProjectCost[];
   best_value_model: string | null;
-  models: Record<string, ModelStats>;
   spend_trend: { week: string; spend_usd: number }[];
 }
 
 export interface ProjectAnalytics {
+  comparisons: Comparison[];
   total_images: number;
+  total_favorites: number;
   total_clips: number;
   total_kept: number;
   total_spend_usd: number;
@@ -411,6 +453,7 @@ interface ResultCost {
 }
 
 export interface QuickImage extends ResultCost {
+  favorite?: boolean;
   aspect?: string;
   scene_id: string;
   index: number;
@@ -421,6 +464,7 @@ export interface QuickImage extends ResultCost {
 }
 
 export interface QuickClip extends ResultCost {
+  kept?: boolean;
   camera?: string | null;
   id: string;
   file: string;
