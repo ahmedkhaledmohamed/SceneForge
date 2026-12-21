@@ -1305,6 +1305,22 @@ dialog.generation-review[open] { display:flex; flex-direction:column; overflow:h
 .review-prompt p:last-child { white-space:pre-wrap; margin-bottom:0; }
 .review-body .omitted { color:#ffb498; }
 .review-body .sharing-notice { font-size:13px; border-top:1px solid var(--stroke); margin-top:16px; padding-top:4px; }
+.review-body .klein-notice { padding:11px 14px; border-radius:10px; background:#302720; color:#ffcead; }
+.klein-notice strong { display:block; margin-bottom:3px; }
+.clip-review-row { margin-bottom:16px; overflow-wrap:anywhere; }
+.clip-review-row+.clip-review-row { padding-top:16px; border-top:1px solid var(--stroke); }
+.frame-check { margin:12px 0; }
+.frame-check button.ghost { display:grid; grid-template-columns:minmax(86px,30%) minmax(0,1fr); align-items:center; gap:14px; padding:8px; width:100%; text-align:left; border:1px solid var(--stroke); background:#141416; border-radius:12px; color:var(--cream); cursor:zoom-in; }
+.frame-check button.ghost:not(:disabled):hover { border-color:#838383; }
+.frame-check img { display:block; width:100%; height:118px; border-radius:6px; object-fit:contain; background:#09090a; }
+.frame-check strong,.frame-check small { display:block; }
+.frame-check small { color:#bbbcc4; font-size:13px; font-weight:400; overflow-wrap:anywhere; }
+.frame-check span span { display:flex; align-items:center; gap:6px; font-weight:540; font-size:13px; margin-top:9px; color:var(--accent); }
+.frame-check button[aria-expanded=true] { grid-template-columns:minmax(0,1fr); cursor:zoom-out; gap:9px; }
+.frame-check button[aria-expanded=true] img { height:auto; max-height:55dvh; }
+.frame-check button[aria-expanded=true]>span { display:flex; gap:6px 10px; align-items:center; flex-wrap:wrap; padding:2px 6px 5px; }
+.frame-check button[aria-expanded=true] span span { margin:0 0 0 auto; }
+.frame-check .frame-warning { color:#ffbe91; margin:8px 0; }
 .review-controls { flex:none; display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; padding:16px 24px; border-top:1px solid var(--stroke); background:#222225; }
 .review-total { display:flex; flex-direction:column; margin-right:auto; font-variant-numeric:tabular-nums; }
 .review-total strong { font-size:16px; }
@@ -1513,3 +1529,4 @@ dialog.generation-review[open] { display:flex; flex-direction:column; overflow:h
 .studio .matched-choices { margin:12px 0; padding:12px; border-radius:10px; background:var(--surface); }
 .studio .matched-choices summary { color:var(--accent); cursor:pointer; line-height:1.5; }
 .studio .matched-choices button { display:block; margin-top:6px; }
+.studio .matched-choices small { display:block; color:#ffb89e; }

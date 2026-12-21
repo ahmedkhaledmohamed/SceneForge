@@ -691,15 +691,18 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                              options: int = Form(1), aspect: str = Form("9:16"),
                              use_character: bool = Form(True), use_style: bool = Form(True),
                              use_direction: bool = Form(True),
+                             start_image: str = Form(""), seconds: int | None = Form(None),
                              file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
         import hashlib
         import time
-        from datetime import UTC, datetime
+        from datetime import UTC, datetime, timedelta
 
         preview = request.url.path.endswith("/estimate")
         if mode not in ("image", "video"):
             raise _err(400, "invalid", "Choose image or video.")
-        if mode == "video" and not (file and file.filename):
+        if start_image and (mode != "video" or (file and file.filename)):
+            raise _err(400, "invalid", "Choose one recent image or upload a starting frame.")
+        if mode == "video" and not start_image and not (file and file.filename):
             raise _err(400, "invalid", "Video mode requires a start image")
         catalog = model_catalog([model]) if invite_only else {}
         if not model or (invite_only and (model not in catalog or catalog[model].get("preview_reason"))):
@@ -729,7 +732,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             scene_id = f"qg-{len(project.scenes) + 1:04d}"
             scene = Scene(id=scene_id, description=prompt or "quick generation")
             source = None
-            if file and file.filename:
+            if start_image:
+                # Only recent results in this profile can be selected. The video
+                # review binds the file contents to the price and confirmation.
+                cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+                if not any(img.file == start_image and img.created_at > cutoff
+                           for sc in project.scenes for img in sc.images):
+                    raise _err(409, "changed", "This image is no longer available. Choose a recent result.")
+                source = start_image
+            elif file and file.filename:
                 folder = project.scene_refs_dir(scene) if mode == "image" else project.root / "uploads"
                 dest = await save_upload(file, folder, root=project.root)
                 cleanup.callback(dest.unlink, missing_ok=True)
@@ -755,7 +766,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 clip = project.add_clip([source], prompt or "gentle motion", model=model)
                 # Keep the draft revision stable across estimate and submit.
                 clip.created_at = datetime.fromtimestamp(issued, UTC).isoformat(timespec="seconds")
-                clip.seconds = config.default_seconds(model)
+                clip.seconds = config.default_seconds(model) if seconds is None else seconds
                 estimate, clips, digests = video_batch_plan(project, {}, False, cid=clip.id,
                                                            actor=request.state.provider_actor, issued=issued)
 
@@ -771,6 +782,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
             estimate["confirmation"] = f"{issued}.{digest}"
             if preview:
+                if mode == "video" and not start_image and estimate["frame_role"] != "skipped":
+                    from .uploads import converted_frame_preview
+                    frame = await converted_frame_preview(file, dest)
+                    if frame:
+                        estimate["frame_preview"] = frame
                 if mode == "image":
                     review_balances(profile, estimate)
                     if "media_priced_at" in estimate:
@@ -2736,6 +2752,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 raise _err(409, "changed", str(exc)) from exc
             except (OSError, RuntimeError) as exc:
                 raise _err(409, "changed", "A saved file is unavailable. Review current inputs with Remix.") from exc
+            for path in repeat_refs:
+                check_image_reference(upgrade_model, path)
             refs = {"references": [path.name for path in repeat_refs], "saved_aspect": aspect,
                     "omitted_references": source.meta.get("skipped_references", [])}
         else:
@@ -2903,6 +2921,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         return start_job(f"generate images ({model_key})", job, stoppable=True)
 
+    def check_image_reference(model, path):
+        if model == "flux-3-klein":
+            from ..backends.openrouter_image import validate_klein_reference
+            try:
+                validate_klein_reference(path)
+            except ValueError as exc:
+                raise _err(400, "invalid", str(exc)) from exc
+
     def review_references(project, profile, scene, image_model, cache, *, limit=None):
         from ..profile import resolve_character
 
@@ -2922,6 +2948,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     if not ref.is_file():
                         raise _err(400, "invalid", f"Reference {len(hashes) + 1} ({ref.name}) is missing. "
                                    "Replace or remove it before reviewing.")
+                    check_image_reference(image_model, ref)
                     cache[root, ref] = ops.reference_digest(ref)
                 hashes.append(cache[root, ref])
         except (KeyError, OSError, ValueError, RuntimeError) as exc:
@@ -3014,6 +3041,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         rows, hashes, cache = [], [], {}
         for scene, needed in todo:
             if refinement:
+                check_image_reference(model_key, path)
                 refs = {"references": [path.name], "omitted_references": [], "refinement": refinement}
                 digests = [ops.reference_digest(path)]
                 prompt = with_direction(refinement["context"], refinement["instruction"])

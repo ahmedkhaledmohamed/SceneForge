@@ -39,7 +39,7 @@ def image_b64(path: Path) -> str:
 
 def image_data_uri(path: Path) -> str:
     suffix = path.suffix.lower().lstrip(".")
-    mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}.get(
+    mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(
         suffix, "image/png"
     )
     return f"data:{mime};base64,{image_b64(path)}"

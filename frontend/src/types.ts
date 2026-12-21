@@ -331,6 +331,7 @@ export interface ModelInfo {
     input: "text" | "first_frame";
     samples?: number;
     with_one_reference?: number;
+    with_two_references?: number;
     observation?: string;
     aspect: string;
     resolution: string;

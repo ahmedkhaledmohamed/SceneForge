@@ -359,6 +359,7 @@ def run_images(project: Project, todo: list[tuple[Scene, int]], model_key: str,
             result = _generate_image(backend, prompt, out, settings, refs, attempt, expected_hashes, mask)
             if result is None:
                 continue
+            out = result.path
             if attempt.id:
                 sc.pending_images.pop(attempt.id, None)
             meta = {**result.meta, **attempt.snapshot["meta"]}
