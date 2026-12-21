@@ -24,6 +24,8 @@ The private beta allows selected OpenRouter image and video models. Paid text ge
 
 Self-hosted installations can configure providers including OpenRouter, Together AI and an optional [RunPod worker](runpod-worker/README.md). Provider rates and GPU costs depend on your configuration. Free layout and camera previews use local effects. The Low Tide film on the landing page is an original rendered sample.
 
+The [future generation economics plan](FUTURE_ECONOMICS.md) compares hosted models, rented GPUs and local rendering, with cost scenarios and proposed trials.
+
 ## Run locally
 
 Use Python 3.12 or later, Node.js 22 with npm, FFmpeg and ffprobe. Build the web app before starting the server so the landing pages and studio are both available.
