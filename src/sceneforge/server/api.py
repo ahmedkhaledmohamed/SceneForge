@@ -692,6 +692,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                              use_character: bool = Form(True), use_style: bool = Form(True),
                              use_direction: bool = Form(True),
                              start_image: str = Form(""), seconds: int | None = Form(None),
+                             repeat_clip: str = Form(""),
                              file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
         import hashlib
         import time
@@ -702,7 +703,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", "Choose image or video.")
         if start_image and (mode != "video" or (file and file.filename)):
             raise _err(400, "invalid", "Choose one recent image or upload a starting frame.")
-        if mode == "video" and not start_image and not (file and file.filename):
+        if repeat_clip and (mode != "video" or start_image or file or seconds is not None or prompt):
+            raise _err(400, "invalid", "A repeat uses the saved clip inputs.")
+        if mode == "video" and not repeat_clip and not start_image and not (file and file.filename):
             raise _err(400, "invalid", "Video mode requires a start image")
         catalog = model_catalog([model]) if invite_only else {}
         if not model or (invite_only and (model not in catalog or catalog[model].get("preview_reason"))):
@@ -724,6 +727,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             issued = int(stamp)
         profile = load_profile(prof)
         project = _quick_project(prof)
+        original = None
+        if repeat_clip:
+            from ..analytics import video_brief
+
+            original = find_or_404(project.find_clip, repeat_clip)
+            saved = video_brief(original.meta.get("video_input") or {})
+            if (original.status != "completed" or original.model != model or not saved
+                    or len(original.source_images) != 1 or saved[1]["frame_role"] not in ("start", "reference")
+                    or original.created_at <= (datetime.now(UTC) - timedelta(hours=24)).isoformat()):
+                raise _err(409, "changed", "Choose a recent clip with its original frame and settings.")
+            aspect = saved[1]["aspect"]
+            if aspect not in config.ASPECTS:
+                raise _err(409, "changed", "The original format is no longer supported.")
         project.settings.aspect = aspect
         project.settings.width, project.settings.height = config.ASPECTS[aspect]
         # Stage under the scratch lock. A review must not retain the upload or
@@ -763,12 +779,23 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     ops.run_images(project, todo, model, log=log, profile=profile,
                                    reviewed_quote=config.media_terms(estimate), reviewed_hashes=hashes[0])
             else:
-                clip = project.add_clip([source], prompt or "gentle motion", model=model)
+                if original:
+                    clip = clip_draft(project, original)
+                else:
+                    clip = project.add_clip([source], prompt or "gentle motion", model=model)
                 # Keep the draft revision stable across estimate and submit.
                 clip.created_at = datetime.fromtimestamp(issued, UTC).isoformat(timespec="seconds")
-                clip.seconds = config.default_seconds(model) if seconds is None else seconds
+                if not original:
+                    clip.seconds = config.default_seconds(model) if seconds is None else seconds
                 estimate, clips, digests = video_batch_plan(project, {}, False, cid=clip.id,
                                                            actor=request.state.provider_actor, issued=issued)
+
+                if original:
+                    row = estimate["rows"][0]
+                    proposed = video_brief({**row["settings"], "prompt": row["prompt"], "seconds": row["seconds"],
+                                            "digest": digests.get(row["source"])})
+                    if row["models"] != [model] or saved != proposed:
+                        raise _err(409, "changed", "The saved frame, motion or model settings have changed.")
 
                 def job(log, _job):
                     run_video_batch(project, clips, estimate["rows"], digests, log, _job)
@@ -782,7 +809,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             digest = hashlib.sha256(json.dumps(state).encode()).hexdigest()
             estimate["confirmation"] = f"{issued}.{digest}"
             if preview:
-                if mode == "video" and not start_image and estimate["frame_role"] != "skipped":
+                if mode == "video" and not original and not start_image and estimate["frame_role"] != "skipped":
                     from .uploads import converted_frame_preview
                     frame = await converted_frame_preview(file, dest)
                     if frame:
@@ -797,7 +824,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             # Retain direct demo calls for existing clients. All other models
             # require review even when a configured price rounds down to zero.
             demo = model in ("fake-image", "fake-video") and not estimate["cost_usd"]
-            if (confirmation or not demo) and confirmation != estimate["confirmation"]:
+            if (confirmation or not demo or original is not None) and confirmation != estimate["confirmation"]:
                 raise _err(409, "changed", "Inputs or cost changed. Review before generating.")
             project.save()
             cleanup.pop_all()
