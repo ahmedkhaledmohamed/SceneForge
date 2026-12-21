@@ -1,5 +1,5 @@
 import { ClipModes, MotionCues } from "../components/MotionTools";
-import { BetaMediaNotice, ReviewCost, ReviewFrame, ReviewPrompt } from "../components/GenerationReview";
+import { BetaMediaNotice, ReviewCost, ReviewFrame, ReviewPrompt, useGenerationReview } from "../components/GenerationReview";
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -94,7 +94,11 @@ function QuickComposer({ prof }: { prof: string }) {
   const results = resultsQuery.data;
 
   const running = results?.job?.status === "running";
-  const generating = submitting || checking || running;
+  const repeatImage = useGenerationReview(() => {
+    void resultsQuery.refetch();
+    void refreshBudget();
+  });
+  const generating = submitting || checking || running || repeatImage.pending;
   const recent = [...(results?.images ?? []), ...(results?.clips ?? [])]
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const client = useQueryClient();
@@ -132,6 +136,32 @@ function QuickComposer({ prof }: { prof: string }) {
       Math.max(total, reservation) > (remaining ?? Infinity) + 1e-9 ? "This request exceeds the available budget." : "");
   const available = !problem && !!entry;
   const ready = mode === "image" ? !!prompt.trim() : !!source;
+
+  async function repeat(item: typeof recent[number]) {
+    if (generating || review) return;
+    if ("scene_id" in item) {
+      repeatImage.open(() => api.upgradeImage(prof, "_quick", item.scene_id, item.index,
+        { model: item.model, repeat_from: item.file }));
+      return;
+    }
+    const form = new FormData();
+    form.set("mode", "video");
+    form.set("model", item.model);
+    form.set("repeat_clip", item.id);
+    setChecking(true);
+    try {
+      const estimate = await api.quickEstimate(prof, form);
+      const source = estimate.rows[0]?.source;
+      if (!source) throw new Error("The original frame is unavailable.");
+      setFrameStatus(undefined);
+      setReview({ profile: prof, form, estimate, frame: media(prof, "_quick", source) });
+      dialog.current?.showModal();
+    } catch (error) {
+      toastError(String(error));
+    } finally {
+      setChecking(false);
+    }
+  }
 
   const handleGenerate = async () => {
     if (generating || review || !available || !profile) return;
@@ -200,6 +230,7 @@ function QuickComposer({ prof }: { prof: string }) {
 
   return (
     <div className="quick-create">
+      {repeatImage.dialog}
       <JobBanner job={results?.job ?? null} />
       <dialog className="generation-review" ref={dialog} aria-label="Review generation" onClose={() => {
         setReview(null);
@@ -208,6 +239,7 @@ function QuickComposer({ prof }: { prof: string }) {
         {quote && row && <>
           <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
           <div className="review-body">
+          {review.form.has("repeat_clip") && <p>A new take using the saved frame, motion and settings. Your current draft stays unchanged.</p>}
           <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
           {review.frame && <ReviewFrame src={review.frame} onStatus={setFrameStatus}
             filename={row.source?.split("/").pop()} original={quote.frame_preview}
@@ -343,6 +375,8 @@ function QuickComposer({ prof }: { prof: string }) {
                   {resultCost(item.cost_usd, item.reserved_usd)}
                 </small>
               </div>
+              <button type="button" className="ghost" disabled={generating || profile?.can_generate === false}
+                onClick={() => repeat(item)}>Regenerate</button>
               {"scene_id" in item && <button type="button" className="ghost" disabled={generating} onClick={() => {
                 setDrafts(current => ({ ...current, video: { ...current.video, aspect: item.aspect, source: item } }));
                 setMode("video");
