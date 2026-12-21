@@ -8,6 +8,7 @@ import { Picker } from "./Controls";
 import Icon from "./Icon";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 6 });
+const kleinLimit = "No images or personal data of anyone under 18";
 
 function studioTrial(model: ModelInfo) {
   const trial = model.studio_trial;
@@ -15,14 +16,14 @@ function studioTrial(model: ModelInfo) {
   if (trial.revision[0] !== model.route_revision?.[0] || trial.revision[1] !== model.route_revision[1]) return;
   const date = new Date(trial.verified_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   const count = trial.samples ?? 1;
-  const references = trial.with_one_reference ?? 0;
-  const images = (n: number) => n === 1 ? "One image" : n + " images";
+  const one = trial.with_one_reference ?? 0;
+  const two = trial.with_two_references ?? 0;
   const task = trial.input === "first_frame"
     ? [count === 1 ? "One clip from a start frame" : count + " clips from start frames"]
-    : [count > references && images(count - references) + " from text alone",
-       references > 0 && images(references) + " with one reference"];
+    : [count + (count === 1 ? " image" : " images"), count > one + two && (count - one - two) + " from text",
+       one > 0 && one + " with one reference", two > 0 && two + " with two references"];
   const audio = trial.audio == null ? "" : trial.audio ? "Audio on" : "Audio off";
-  return ["Tested " + date, ...task, trial.resolution, trial.aspect,
+  return ["Last tested " + date, ...task, trial.resolution, trial.aspect,
     trial.seconds && trial.seconds + "s", audio].filter(Boolean).join(" · ");
 }
 
@@ -90,6 +91,7 @@ const makers: Record<string, string> = {
 export function reviewName(key: string) {
   if (key === "fake-image") return "Layout preview (non-AI)";
   if (key === "fake-video") return "Camera preview (non-AI)";
+  if (key === "flux-3-klein") return "FLUX 3 Image Klein";
   if (key === "seedream-5-flash") return "Seedream 5.0 Flash";
   if (key === "grok-imagine-1.5-lite") return "Grok Imagine 1.5 Lite";
   return displayName(key);
@@ -274,7 +276,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
   const seconds = duration ?? selected?.seconds;
   const paid = rows.filter(r => !r.reason && r.cost > 0 && Number.isFinite(r.estimate) && r.estimate > 0 &&
     r.model.kind === kind && !r.model.fallback && !models.isError && !directory.isError &&
-    (kind === "image" || ((!seconds || (quick ? r.model.default_seconds ?? 5 : r.seconds) === seconds) &&
+    (kind === "image" || ((!seconds || r.seconds === seconds) &&
       (role === "none" || (role === "reference" ? r.model.reference_only : r.model.supports_i2v && !r.model.reference_only)) &&
       (!saved?.video || r.resolution === saved.video.resolution))))
     .sort((a,b) => a.estimate - b.estimate);
@@ -288,6 +290,14 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       g.end_frame === endFrame && (g.audio ?? undefined) === audio && paid.every(r => r.resolution === g.resolution)));
   const observed = matchedCosts(similar, paid, kind === "image" ? quantity : 1);
   const suggested = observed?.candidate ?? paid[0];
+  const klein = paid.find(r => r.key === "flux-3-klein");
+  const seedream = paid.find(r => r.key === "seedream-5-flash");
+  const savings = klein?.trial && seedream?.trial && !models.isFetching && !directory.isFetching &&
+    klein.resolution === seedream.resolution && !klein.model.variable && !seedream.model.variable
+    ? seedream.estimate - klein.estimate : 0;
+  const savingLabel = savings > 1e-8 && seedream
+    ? formatUsd(savings) + " less than " + seedream.name + " for " + quantity + (quantity === 1 ? " image" : " images")
+    : "";
   const reason = observed
     ? "Suggested · ~" + formatUsd(observed.perSelection) + (kind === "image" ? " per favorite" : " per kept clip") +
       " at current prices · " + observed.kept + " of " + observed.count + " selected across " + observed.briefs + " matched briefs"
@@ -325,7 +335,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         directory.isError || models.isError ? <small>Couldn’t verify prices. Reopen to try again.</small> :
         !alternatives.length ? <small>No other paid model fits these inputs and the available budget.</small> :
         alternatives.map(r => <button key={r.key} type="button" disabled={saved.disabled} onClick={() => choose(r)}>
-          Review {r.name} · {r.price}</button>))}
+          Review {r.name} · {r.price}{r === klein && <small>{kleinLimit}</small>}</button>))}
     </details>;
   }
   return <>
@@ -411,6 +421,8 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           {pair.some(item => item.src) && <div className="model-sample">{example(r,true)}</div>}
           <strong>{r.name}</strong><small>{r.specs}</small>
           <b>{r.price}</b>
+          {r === klein && savingLabel && pair.some(item => item === seedream) && <small className="model-fit">{savingLabel}</small>}
+          {r.key === "flux-3-klein" && <small className="reason">{kleinLimit}</small>}
           {r.showHold && <small>{usd.format(r.cost)} reserved · token billing</small>}
           {r.trial && <small>{r.trial}</small>}
           {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
@@ -427,7 +439,8 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
             title={[r.evidence, r.trial, r.rate].filter(Boolean).join(" · ")}>
             <span className="model-sample">{example(r)}</span>
             <span><strong>{r.name}</strong><small>{r.specs}</small>
-              {r === suggested && <small className="model-fit">{reason}</small>}
+              {r === suggested && <small className="model-fit">{r === klein && savingLabel && !observed ? savingLabel : reason}</small>}
+              {r.key === "flux-3-klein" && <small className="reason">{kleinLimit}</small>}
               <small>{[r.trial && "Tested", r.rate].filter(Boolean).join(" · ")}</small>
               {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
               {r.time != null && <small>Last take · {r.time}s</small>}</span>

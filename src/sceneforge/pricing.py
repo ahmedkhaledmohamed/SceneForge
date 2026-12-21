@@ -77,11 +77,31 @@ def provider_directory(*, refresh=False):
 
 
 def _image(model):
+    from .config import KLEIN_ID, KLEIN_MAX_PIXELS, KLEIN_MIN_EDGE
+
     data = _get("images/models/" + model["id"] + "/endpoints")
     if data["id"] != model["id"]:
         raise ValueError("Unexpected image model")
     opts = model["image_options"]
     variant = "_".join(opts[k].lower() for k in ("quality", "resolution") if k in opts)
+    if model["id"] == KLEIN_ID and os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
+        # Only price the provider we submit to. A different SKU or a new input
+        # fee must not inherit the tested per-image quote.
+        endpoint, = data["endpoints"]
+        params = endpoint["supported_parameters"]
+        refs = params["input_references"]
+        rates = endpoint["pricing"]
+        rows = [r for r in rates if not r.get("variant") or r["variant"] == variant]
+        if (endpoint["provider_slug"] != "black-forest-labs" or endpoint["provider_tag"] != "black-forest-labs"
+                or endpoint["input_image_role"] != "edit" or not params["n"]["min"] <= 1 <= params["n"]["max"]
+                or opts["resolution"] not in params["resolution"]["values"]
+                or not set(model["resolutions"]) <= set(params["aspect_ratio"]["values"])
+                or refs["min"] != 0 or refs["max"] < model["max_refs"]
+                or refs["min_edge"] > KLEIN_MIN_EDGE or refs["max_pixels"] < KLEIN_MAX_PIXELS
+                or len(rows) != 1 or rows[0].get("variant") != "1k"
+                or any(r["billable"] != "output_image" or r["unit"] != "image" for r in rates)
+                or type(rows[0]["cost_usd"]) not in (int, float)):
+            raise ValueError("Review the FLUX 3 Image Klein provider settings and price.")
     totals, holds, input_rates = [], [], []
     variable = False
     for endpoint in data["endpoints"]:

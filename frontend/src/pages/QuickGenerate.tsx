@@ -1,4 +1,4 @@
-import { BetaMediaNotice, ReviewCost, ReviewPrompt } from "../components/GenerationReview";
+import { BetaMediaNotice, ReviewCost, ReviewFrame, ReviewPrompt } from "../components/GenerationReview";
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -12,6 +12,9 @@ import SaveResult from "../components/SaveResult";
 import { Picker } from "../components/Controls";
 import Icon from "../components/Icon";
 import { useModels } from "../hooks";
+import type { QuickImage } from "../types";
+
+type Draft = { prompt: string; aspect?: string; source?: File | QuickImage };
 
 export default function QuickGenerate() {
   const { prof = "" } = useParams();
@@ -21,23 +24,35 @@ export default function QuickGenerate() {
 function QuickComposer({ prof }: { prof: string }) {
   const [mode, setMode] = useState<"image" | "video">("image");
   const [choices, setChoices] = useState<Record<string, string>>({});
-  const [aspect, setAspect] = useState("");
+  const [drafts, setDrafts] = useState<Record<"image" | "video", Draft>>({ image: { prompt: "" }, video: { prompt: "" } });
+  const { prompt, aspect, source } = drafts[mode];
+  const file = source instanceof File ? source : undefined;
+  const result = source instanceof File ? undefined : source;
+  const promptInput = useRef<HTMLTextAreaElement>(null);
+  function edit(change: Partial<Draft>) {
+    setDrafts(current => ({ ...current, [mode]: { ...current[mode], ...change } }));
+  }
   const [options, setOptions] = useState(1);
+  const [duration, setDuration] = useState<number>();
   const [useCharacter, setCharacter] = useState(true);
   const [useStyle, setStyle] = useState(true);
   const [useDirection, setDirection] = useState(true);
-  const [prompt, setPrompt] = useState("");
-  const [file, setFile] = useState<File | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [library, setLibrary] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{
-    profile: string; form: FormData; estimate: Awaited<ReturnType<typeof api.quickEstimate>>;
+    profile: string; form: FormData; estimate: Awaited<ReturnType<typeof api.quickEstimate>>; frame?: string;
   } | null>(null);
   const quote = review?.estimate;
   const row = quote?.rows[0];
+  const [frameStatus, setFrameStatus] = useState<"ready" | "error">();
+  const waitingForFrame = !!review?.frame && frameStatus !== "ready";
+  useEffect(() => {
+    const frame = review?.frame;
+    return () => { if (frame?.startsWith("blob:")) URL.revokeObjectURL(frame); };
+  }, [review?.frame]);
   const fileRef = useRef<HTMLInputElement>(null);
   const { data: models, isError: modelsFailed } = useModels();
   const [thumbnail, setThumbnail] = useState("");
@@ -47,6 +62,8 @@ function QuickComposer({ prof }: { prof: string }) {
     setThumbnail(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
+  const sourceName = result ? reviewName(result.model) + " · Image " + (result.index + 1) : file?.name;
+  const sourcePreview = result ? media(prof, "_quick", result.file) : file && thumbnail;
 
   const { data: profile } = useQuery({ queryKey: ["profile", prof], queryFn: () => api.profile(prof) });
   const model = choices[mode] ?? (mode === "image" ? profile?.defaults.image_model : profile?.defaults.video_model) ?? "";
@@ -54,8 +71,9 @@ function QuickComposer({ prof }: { prof: string }) {
   const format = aspect || profile?.defaults.aspect || "9:16";
   const count = mode === "image" ? options : 1;
   const entry = models?.[model];
-  const refs = Number(!!file) + (mode === "image" && useCharacter ? character?.reference_images.length ?? 0 : 0);
-  const seconds = entry?.default_seconds ?? 5;
+  const refs = Number(!!source) + (mode === "image" && useCharacter ? character?.reference_images.length ?? 0 : 0);
+  const chosenDuration = mode === "video" && duration && entry?.estimates[duration] != null ? duration : undefined;
+  const seconds = chosenDuration ?? entry?.default_seconds ?? 5;
   const estimated = entry && plannedPrice(entry, seconds, Math.min(refs, entry.max_refs ?? 0));
   const stale = entry?.expires_at != null && entry.expires_at * 1000 <= Date.now();
   const total = estimated != null && Number.isFinite(estimated) && !entry?.price_unavailable && !stale &&
@@ -106,7 +124,7 @@ function QuickComposer({ prof }: { prof: string }) {
         "Budget unavailable. Try again in a moment." : "Waiting for the budget.") :
       Math.max(total, reservation) > (remaining ?? Infinity) + 1e-9 ? "This request exceeds the available budget." : "");
   const available = !problem && !!entry;
-  const ready = mode === "image" ? !!prompt.trim() : !!file;
+  const ready = mode === "image" ? !!prompt.trim() : !!source;
 
   const handleGenerate = async () => {
     if (generating || review || !available || !profile) return;
@@ -114,8 +132,8 @@ function QuickComposer({ prof }: { prof: string }) {
       toastError("Enter a prompt");
       return;
     }
-    if (mode === "video" && !file) {
-      toastError("Upload a start image for video");
+    if (mode === "video" && !source) {
+      toastError("Choose a recent image or upload a starting frame");
       return;
     }
     setChecking(true);
@@ -130,10 +148,17 @@ function QuickComposer({ prof }: { prof: string }) {
         form.set("use_character", String(useCharacter && !!character?.reference_images.length));
         form.set("use_style", String(useStyle && !!profile));
         form.set("use_direction", String(useDirection && !!profile));
+      } else {
+        form.set("seconds", String(seconds));
       }
       if (file) form.set("file", file);
+      if (result) form.set("start_image", result.file);
       const estimate = await api.quickEstimate(prof, form);
-      setReview({ profile: prof, form, estimate });
+      // Keep the frame tied to the request even if the draft changed while checking prices.
+      const frame = mode === "video" && estimate.frame_role !== "skipped"
+        ? estimate.frame_preview?.src ?? (file ? URL.createObjectURL(file) : sourcePreview) : undefined;
+      setFrameStatus(undefined);
+      setReview({ profile: prof, form, estimate, frame });
       dialog.current?.showModal();
     } catch (e) {
       toastError(String(e));
@@ -143,7 +168,7 @@ function QuickComposer({ prof }: { prof: string }) {
   };
 
   const confirm = async () => {
-    if (!review || review.profile !== prof || generating) return;
+    if (!review || review.profile !== prof || generating || waitingForFrame) return;
     setSubmitting(true);
     dialog.current?.close();
     try {
@@ -177,10 +202,17 @@ function QuickComposer({ prof }: { prof: string }) {
           <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
           <div className="review-body">
           <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
+          {review.frame && <ReviewFrame src={review.frame} onStatus={setFrameStatus}
+            filename={row.source?.split("/").pop()} original={quote.frame_preview}
+            label={quote.frame_role === "reference" ? "Visual reference" : "Start frame"}
+            aspect={quote.frame_role === "start" ? quote.aspect : undefined} />}
+          {waitingForFrame && (frameStatus === "error"
+            ? <p role="alert">This frame couldn’t be displayed. Cancel and choose a JPEG or PNG to review it.</p>
+            : <p role="status">Loading the frame…</p>)}
           {row.settings?.preview_move && <p>Camera move · {row.settings.preview_move}. The subject stays still.</p>}
           {quote.models?.includes("fake-image") && <p>This creates sample landscapes to try the layout. It won’t depict your subject.</p>}
-          <ReviewPrompt title="Prompt" prompt={row.prompt} />
-          {row.source && <p>{quote.frame_role === "skipped" ? "Image omitted" : quote.frame_role === "reference" ? "Visual reference" : "Starting image"} · {row.source.split("/").pop()}</p>}
+          <ReviewPrompt title={row.seconds ? "Motion prompt" : "Prompt"} prompt={row.prompt} />
+          {row.source && !review.frame && <p>Image omitted · {row.source.split("/").pop()}</p>}
           {!!row.references?.length && <p>Included references · {row.references.join(", ")}</p>}
           {!!row.omitted_references?.length && <p>Skipped by this model · {row.omitted_references.join(", ")}</p>}
           {quote.budget_usd > 0 && <p>Project remaining {formatUsd((quote.budget_usd - quote.spent_usd))}</p>}
@@ -191,7 +223,7 @@ function QuickComposer({ prof }: { prof: string }) {
           </div>
           <div className="review-controls">
             <ReviewCost amount={quote.cost_usd} planned={quote.planned_usd} free={quote.cost_usd === 0} />
-            <button disabled={generating || review?.profile !== prof || (!!quote.cost_usd && !!quote.beta &&
+            <button disabled={generating || waitingForFrame || review.profile !== prof || (!!quote.cost_usd && !!quote.beta &&
               (quote.beta.unavailable || quote.beta.remaining < quote.cost_usd))} onClick={confirm}>Confirm generation</button>
             <button className="ghost" onClick={() => dialog.current?.close()}>Cancel</button>
           </div>
@@ -211,19 +243,19 @@ function QuickComposer({ prof }: { prof: string }) {
           </div>
           <div className="quick-input">
             <textarea
-              value={prompt} onChange={e => setPrompt(e.target.value)} onKeyDown={handleKeyDown}
+              ref={promptInput} value={prompt} onChange={e => edit({ prompt: e.target.value })} onKeyDown={handleKeyDown}
               aria-label={mode === "image" ? "Image prompt" : "Motion prompt"}
               placeholder={mode === "image" ? "Describe the subject, setting and light…" : "Describe how the subject or camera should move…"}
               rows={4}
             />
             <div className="quick-reference">
-              <button className="ghost" onClick={() => fileRef.current?.click()} title={file?.name}>
-                {file && thumbnail ? <img src={thumbnail} alt="" /> : <Icon name="plus" />}
-                <span>{file ? file.name : mode === "image" ? "Add reference" : "Choose a starting image"}</span>
+              <button className="ghost" onClick={() => fileRef.current?.click()} title={sourceName}>
+                {sourcePreview ? <img src={sourcePreview} alt="" /> : <Icon name="plus" />}
+                <span>{sourceName ?? (mode === "image" ? "Add reference" : "Choose a starting image")}</span>
               </button>
-              {file && <button className="icon-close" aria-label="Remove image" onClick={() => setFile(null)}><Icon name="close" /></button>}
+              {source && <button className="icon-close" aria-label="Remove image" onClick={() => edit({ source: undefined })}><Icon name="close" /></button>}
               <input aria-label="Upload image" ref={fileRef} type="file" accept="image/*" hidden onChange={e => {
-                if (e.target.files?.[0]) setFile(e.target.files[0]);
+                if (e.target.files?.[0]) edit({ source: e.target.files[0] });
                 e.target.value = "";
               }} />
             </div>
@@ -241,16 +273,23 @@ function QuickComposer({ prof }: { prof: string }) {
         </div>
         <div className="quick-controls">
           <div className="studio quick-catalog">
-            <ModelCatalog quick={{profile: prof, aspect: format}} kind={mode} value={model} quantity={options}
+            <ModelCatalog quick={{profile: prof, aspect: format}} kind={mode} value={model} quantity={count} duration={chosenDuration}
               refs={refs} textOnly={false} endFrame={false} remaining={remaining}
               onChange={(key, kind) => { setMode(kind); setChoices({ ...choices, [kind]: key }); }} />
           </div>
           <div className="quick-settings">
-            <Picker label="Format" value={format} onChange={setAspect} options={[
+            <Picker label="Format" value={format} onChange={aspect => edit({ aspect })} options={[
               {value:"9:16", label:"9:16 portrait"}, {value:"16:9", label:"16:9 landscape"},
             ]} />
             {mode === "image" && <Picker label="Variations" value={String(options)} onChange={v => setOptions(Number(v))}
               options={[1,2,3,4].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images")}))} />}
+            {mode === "video" && entry && Object.keys(entry.estimates).length > 1 &&
+              <Picker label="Clip length" value={String(seconds)} onChange={v => setDuration(Number(v))}
+                options={Object.keys(entry.estimates).map(value => {
+                  const price = plannedPrice(entry, Number(value), refs);
+                  return { value, label: value + "s", detail: total == null || entry.preview_reason ? undefined :
+                    price === 0 ? "Free" : "~" + formatUsd(price) };
+                })} />}
           </div>
           {problem ? <p className="quick-note" role="status">{problem}</p> :
             entry?.backend === "fake" ? <small>{mode === "image"
@@ -295,6 +334,12 @@ function QuickComposer({ prof }: { prof: string }) {
                   {resultCost(item.cost_usd, item.reserved_usd)}
                 </small>
               </div>
+              {"scene_id" in item && <button type="button" className="ghost" disabled={generating} onClick={() => {
+                setDrafts(current => ({ ...current, video: { ...current.video, aspect: item.aspect, source: item } }));
+                setMode("video");
+                promptInput.current?.focus({ preventScroll: true });
+                promptInput.current?.scrollIntoView({ block: "center" });
+              }}>Use as start frame</button>}
               <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
                 onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
                 {"scene_id" in item ? (item.favorite ? "★ Favorite" : "☆ Favorite") : item.kept ? "Kept" : "Keep clip"}

@@ -5,6 +5,7 @@ import type { Project } from "../types";
 import { toastError } from "./toast";
 import { reviewName } from "./ModelPills";
 import { formatUsd } from "../util";
+import Icon from "./Icon";
 
 export function ReviewCost({ amount, planned, free, reservation = true }: {
   amount?: number; planned?: number | null; free?: boolean; reservation?: boolean;
@@ -39,6 +40,33 @@ export function shotLabel(id: string) {
   return id.replace(/^scene-(\d+)$/, "Shot $1");
 }
 
+export function ReviewFrame({ src, label, aspect, filename, original, onStatus }: {
+  src: string; label: string; aspect?: string; filename?: string; original?: { width: number; height: number };
+  onStatus: (status: "ready" | "error") => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  const [w, h] = (aspect ?? "").split(":").map(Number);
+  const ratio = size && w && h ? (size.width * h) / (size.height * w) : 1;
+  // Ignore small differences caused by rounding generated dimensions to whole blocks.
+  const crop = ratio > 1.01 ? "the sides" : ratio < 0.99 ? "the top or bottom" : "";
+  return <div className="frame-check">
+    <button type="button" className="ghost" aria-expanded={expanded} disabled={!size}
+      aria-label={(expanded ? "Collapse " : "Inspect ") + label.toLowerCase()} onClick={() => setExpanded(!expanded)}>
+      <img src={src} alt={label} onLoad={event => {
+        setSize(original ?? { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight });
+        onStatus("ready");
+      }} onError={() => { setSize(undefined); onStatus("error"); }} />
+      <span><strong>{label}</strong>
+        {filename && <small>{filename}</small>}
+        {size && <small>{size.width} × {size.height} px</small>}
+        <span><Icon name="expand" size={14} />{expanded ? "Collapse" : "Inspect frame"}</span>
+      </span>
+    </button>
+    {crop && <small className="frame-warning">The {aspect} clip may crop {crop}. Check the framing before generating.</small>}
+  </div>;
+}
+
 export function useBatchBalance(project: Project, quote?: ReviewBalances) {
   const paid = !!project.beta_media && !!quote?.cost_usd;
   const shared = useQuery({
@@ -59,13 +87,23 @@ export function useBatchBalance(project: Project, quote?: ReviewBalances) {
 
 export function BetaMediaNotice({ models }: { models: string[] }) {
   const seed = models.includes("seedream-5-flash");
+  const klein = models.includes("flux-3-klein");
   const grok = models.includes("grok-imagine-1.5-lite");
   return <div className="muted sharing-notice">
+    {klein && <p className="klein-notice"><strong>FLUX 3 Image Klein</strong>
+      Don’t send images, video or personal data about anyone under 18. Check saved references too.
+      Get permission from anyone pictured.{" "}
+      <a href="https://openrouter.ai/provider/black-forest-labs" target="_blank" rel="noreferrer">OpenRouter</a> lists
+      up to 30 days of prompt retention for Black Forest Labs.</p>}
     <p>OpenRouter sends your prompt and included files to the model provider. Use only material you have permission to share.
       We request routes that exclude training on media requests. Providers may still retain data.</p>
     <p>Review the applicable terms before generating or sharing results.{" "}
       <a href="https://openrouter.ai/terms" target="_blank" rel="noreferrer">OpenRouter terms</a>
       {" · "}<a href="https://openrouter.ai/privacy" target="_blank" rel="noreferrer">Privacy</a>
+      {klein && <>{" · "}<a href="https://bfl.ai/legal/developer-terms-of-service" target="_blank" rel="noreferrer">FLUX terms</a>
+        {" · "}<a href="https://bfl.ai/legal/flux-api-service-terms" target="_blank" rel="noreferrer">API terms</a>
+        {" · "}<a href="https://bfl.ai/legal/usage-policy" target="_blank" rel="noreferrer">Usage policy</a>
+        {" · "}<a href="https://bfl.ai/legal/privacy-policy" target="_blank" rel="noreferrer">FLUX privacy</a></>}
       {seed && <>{" · "}<a href="https://docs.byteplus.com/en/docs/legal/docs-terms-of-service" target="_blank" rel="noreferrer">Seed terms</a>
         {" · "}<a href="https://docs.byteplus.com/en/docs/legal/docs-service-specific-terms" target="_blank" rel="noreferrer">ModelArk terms</a></>}
       {grok && <>{" · "}<a href="https://x.ai/legal/terms-of-service-enterprise" target="_blank" rel="noreferrer">Grok API terms</a></>}

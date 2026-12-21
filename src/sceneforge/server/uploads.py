@@ -45,6 +45,31 @@ def _invalid(message: str) -> HTTPException:
     return HTTPException(400, detail={"code": "invalid", "message": message})
 
 
+async def converted_frame_preview(file: UploadFile, saved: Path) -> dict | None:
+    """For HEIC/AVIF, show the converted still that will actually be submitted."""
+    if saved.suffix != ".jpg":
+        return None
+    await file.seek(0)
+    if not _sniff(await file.read(16))[1]:
+        return None
+
+    import base64
+    import io
+
+    from PIL import Image
+
+    try:
+        with Image.open(saved, formats=["JPEG"]) as image:
+            width, height = image.size
+            image.thumbnail((900, 900))
+            data = io.BytesIO()
+            image.save(data, format="JPEG", quality=85)
+            return {"width": width, "height": height,
+                    "src": "data:image/jpeg;base64," + base64.b64encode(data.getvalue()).decode("ascii")}
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise _invalid("Could not preview the converted frame. Try PNG or JPEG.") from exc
+
+
 async def save_upload(file: UploadFile, dest_dir: Path, *, root: Path,
                       kinds: tuple[str, ...] = ("image",)) -> Path:
     if (not dest_dir.is_relative_to(root) or ".." in dest_dir.parts

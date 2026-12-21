@@ -9,7 +9,7 @@ import time
 import httpx
 from PIL import Image
 
-from ..config import openrouter_api_key
+from ..config import KLEIN_ID, KLEIN_MAX_PIXELS, KLEIN_MIN_EDGE, openrouter_api_key
 from ..util import image_data_uri
 from .base import ImageBackend, ImageResult, submitted
 
@@ -29,6 +29,7 @@ def media_preferences(model_id):
     # trial routes on a single provider even when the directory changes.
     provider = {"data_collection": "deny"}
     slug = {
+        KLEIN_ID: "black-forest-labs",
         "bytedance-seed/seedream-5-0-flash": "seed",
         "x-ai/grok-imagine-video-1.5-lite": "xai",
     }.get(model_id)
@@ -63,6 +64,22 @@ def begin_media(model, seconds=None):
     return key, settle
 
 
+def validate_klein_reference(path):
+    try:
+        with Image.open(path, formats=["PNG", "JPEG", "WEBP"]) as image:
+            if min(image.size) < KLEIN_MIN_EDGE or image.width * image.height > KLEIN_MAX_PIXELS:
+                raise ValueError
+            animated = getattr(image, "is_animated", False)
+            if not animated:
+                # Header verification alone accepts truncated JPEG references.
+                image.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError(f"Check {path.name}. FLUX 3 Image Klein needs a readable still image at least "
+                         f"{KLEIN_MIN_EDGE} pixels on each side and at most {KLEIN_MAX_PIXELS:,} pixels in total.") from exc
+    if animated:
+        raise ValueError(f"Choose a still frame from {path.name} for FLUX 3 Image Klein.")
+
+
 class OpenRouterImageBackend(ImageBackend):
     def generate_image(self, prompt, out_path, *, width, height, reference_images=None, seed=None, mask=None):
         refs = reference_images or []
@@ -74,6 +91,11 @@ class OpenRouterImageBackend(ImageBackend):
             **self.model.get("image_options", {}),
             **media_preferences(self.model["id"]),
         }
+        klein = self.model["id"] == KLEIN_ID
+        if klein:
+            body["n"] = 1
+            for path in refs:
+                validate_klein_reference(path)
         if refs:
             body["input_references"] = [
                 {"type": "image_url", "image_url": {"url": image_data_uri(path)}} for path in refs
@@ -125,10 +147,18 @@ class OpenRouterImageBackend(ImageBackend):
             with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
                 if image.width * image.height > 24_000_000 or getattr(image, "is_animated", False):
                     raise ValueError
-                result = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
+                if klein:
+                    # Preserve the original file and any embedded content credentials.
+                    image.load()
+                    out_path = out_path.with_suffix({"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}[image.format])
+                else:
+                    result = image.convert("RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB")
         except (IndexError, KeyError, TypeError, ValueError, OSError, Image.DecompressionBombError):
             raise ValueError("OpenRouter did not return a usable still image.") from None
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        result.save(out_path, format="PNG")
+        if klein:
+            out_path.write_bytes(raw)
+        else:
+            result.save(out_path, format="PNG")
         metadata["elapsed_seconds"] = round(time.monotonic() - started, 2)
         return ImageResult(out_path, prompt, self.model["key"], metadata)

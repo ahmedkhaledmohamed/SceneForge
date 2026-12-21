@@ -1,4 +1,4 @@
-import { BetaMediaNotice, ReviewCost, ReviewPrompt, shotLabel, useBatchBalance, useGenerationReview } from "../components/GenerationReview";
+import { BetaMediaNotice, ReviewCost, ReviewFrame, ReviewPrompt, shotLabel, useBatchBalance, useGenerationReview } from "../components/GenerationReview";
 import { Picker, useDecision } from "../components/Controls";
 import Icon from "../components/Icon";
 import { RegionMask } from "../components/MaskEditor";
@@ -1108,14 +1108,9 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
     ? [row.source, ...(row.settings.end_frame ? [row.settings.end_frame] : [])] : []) ?? [];
   const waiting = required.some(path => previews[frameKey(path)] !== "ready");
   const missing = required.some(path => previews[frameKey(path)] === "error");
-  function preview(path: string, label: string) {
-    return <div key={frameKey(path) + label}>
-      <small>{label}</small>
-      <img alt={label} src={media(profile, slug, path)}
-        onLoad={() => setPreviews(all => ({...all, [frameKey(path)]: "ready"}))}
-        onError={() => setPreviews(all => ({...all, [frameKey(path)]: "error"}))}
-        style={{display:"block", width:76, height:92, objectFit:"contain", background:"#08090c", borderRadius:6}} />
-    </div>;
+  function preview(path: string, label: string, aspect?: string) {
+    return <ReviewFrame key={frameKey(path) + label} src={media(profile, slug, path)} label={label} aspect={aspect}
+      onStatus={state => setPreviews(all => ({...all, [frameKey(path)]: state}))} />;
   }
   const recovery = useGenerationRecovery(refresh, quote.refetch, onClose);
   const start = useMutation({
@@ -1154,31 +1149,29 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
         {!estimate.rows.length && <p>No clips are waiting for generation.</p>}
         {estimate.rows.some(row => row.models.includes("local-camera")) && <LocalCameraNote />}
         {estimate.rows.map(row => (
-          <div key={row.clip_id} style={{ display: "flex", gap: 12, marginBottom: 16, overflowWrap: "anywhere" }}>
-            {row.source && <div style={{width:76, flexShrink:0}}>
-              {preview(row.source, row.settings.frame_role === "reference" ? "Reference" :
-                row.settings.frame_role === "skipped" ? "Omitted" : "Start frame")}
-              {row.settings.end_frame && preview(row.settings.end_frame, "Ending frame")}
-            </div>}
-            <div style={{ minWidth: 0 }}>
-              <b>{[row.scene_id && shotLabel(row.scene_id), row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
-              <div>{row.seconds}s · {row.models.map(reviewName).join(" or ")}{!freePreview && <> · {row.planned_usd != null &&
-                <>Est. {formatUsd(row.planned_usd)} · Max </>}{formatUsd(row.unit_usd)}</>}</div>
-              <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
-              {row.settings.preview_move && <p>Camera move · {row.settings.preview_move} over {row.source
-                ? "your selected frame" : "a sample landscape"}. The subject stays still.</p>}
-              {!row.source && !row.settings.preview_move && <p>Text to video · no frame will be sent.</p>}
-              {row.source && !row.settings.preview_move && !row.settings.end_frame && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
-                row.settings.frame_role === "reference" ? "Sent as a visual reference. The first frame may differ." :
-                "Sent as the starting frame."} No separate image references will be sent.</p>}
-              {row.settings.end_frame && <p>The model receives both frames in this order.</p>}
-              {row.settings.generate_audio != null && <p>Generated audio · {row.settings.generate_audio ? "On" : "Off"}</p>}
-              {row.extra_sources && <p>The end image won’t be sent.</p>}
-              {row.original && <p>This creates a separate version. {row.original} stays in place.</p>}
-              {row.previous_attempt && <p role="alert">The previous request may still finish or incur a charge.
-                Check job history before paying for another generation.</p>}
-              <ReviewPrompt title="Motion prompt" prompt={row.prompt} expand={single} />
-            </div>
+          <div key={row.clip_id} className="clip-review-row">
+            <b>{[row.scene_id && shotLabel(row.scene_id), row.shot, row.clip_id].filter(Boolean).join(" · ")}</b>
+            <div>{row.seconds}s · {row.models.map(reviewName).join(" or ")}{!freePreview && <> · {row.planned_usd != null &&
+              <>Est. {formatUsd(row.planned_usd)} · Max </>}{formatUsd(row.unit_usd)}</>}</div>
+            <div>{[row.settings.aspect, row.settings.resolution, row.settings.quality].filter(Boolean).join(" · ")}</div>
+            {row.source && row.settings.frame_role !== "skipped" && <>
+              {row.settings.frame_role === "reference" ? preview(row.source, "Visual reference")
+                : preview(row.source, "Start frame", row.settings.aspect)}
+              {row.settings.end_frame && preview(row.settings.end_frame, "Ending frame", row.settings.aspect)}
+            </>}
+            {row.settings.preview_move && <p>Camera move · {row.settings.preview_move} over {row.source
+              ? "your selected frame" : "a sample landscape"}. The subject stays still.</p>}
+            {!row.source && !row.settings.preview_move && <p>Text to video · no frame will be sent.</p>}
+            {row.source && !row.settings.preview_move && !row.settings.end_frame && <p>{row.settings.frame_role === "skipped" ? "This model skips the selected frame." :
+              row.settings.frame_role === "reference" ? "Sent as a visual reference. The first frame may differ." :
+              "Sent as the starting frame."} No separate image references will be sent.</p>}
+            {row.settings.end_frame && <p>The model receives both frames in this order.</p>}
+            {row.settings.generate_audio != null && <p>Generated audio · {row.settings.generate_audio ? "On" : "Off"}</p>}
+            {row.extra_sources && <p>The end image won’t be sent.</p>}
+            {row.original && <p>This creates a separate version. {row.original} stays in place.</p>}
+            {row.previous_attempt && <p role="alert">The previous request may still finish or incur a charge.
+              Check job history before paying for another generation.</p>}
+            <ReviewPrompt title="Motion prompt" prompt={row.prompt} expand={single} />
           </div>
         ))}
         {estimate.priced_at != null && <div>Prices checked {new Date(estimate.priced_at * 1000).toLocaleString()}</div>}

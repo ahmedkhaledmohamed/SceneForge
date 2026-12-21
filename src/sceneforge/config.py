@@ -211,6 +211,10 @@ def _video(model_id, rate, low, high, *, fee=0, durations=None, quality=None,
     }
 
 
+KLEIN_ID = "black-forest-labs/flux-3-image-klein"
+KLEIN_MIN_EDGE = 256
+KLEIN_MAX_PIXELS = 16_777_216
+
 # Token-priced images use planning allowances, never a promised flat fee.
 _TOKEN_NOTE = "Token billing. Estimate assumes 4,096 output tokens and 1,024 tokens per input, including each allowed reference. Actual usage varies."
 MODELS.update({
@@ -223,7 +227,8 @@ MODELS.update({
     "seedream-5-lite": _image("bytedance-seed/seedream-5-0-lite", 0.035, 14, resolution="2K"),
     "nano-banana-3": _image("google/gemini-nano-banana-3", 0.129024, 14, resolution="1K", note=_TOKEN_NOTE),
     "flux-3.1": _image("black-forest-labs/flux-3-1-image", 0.0225, 10, resolution="1K", quality="high"),
-    "flux-3-klein": _image("black-forest-labs/flux-3-image-klein", 0.009, 10, resolution="1K"),
+    "flux-3-klein": _image(KLEIN_ID, 0.009, 10, resolution="1K",
+                           note="1K · Product variations. Check the edges of the frame before animating."),
     "seedream-5.5": _image("bytedance-seed/seedream-5-5", 0.10, 10, resolution="1K",
                            note="1K · estimate includes all 10 reference slots at $0.008 each."),
     "seedream-5-flash": _image("bytedance-seed/seedream-5-0-flash", 0.018, 14, resolution="1K"),
@@ -284,12 +289,19 @@ for _name, _rate, _limit in [
 # Completed Studio trials, scoped to the provider, requested model and
 # published revision. They describe past results and never authorize a route.
 MEDIA_TRIALS = {
+    ("openrouter", KLEIN_ID): {
+        "revision": [KLEIN_ID, 1792083863],
+        "verified_at": "2026-12-21T02:40:44Z", "input": "text", "resolution": "1K", "aspect": "9:16",
+        "samples": 3, "with_one_reference": 1, "with_two_references": 1,
+        "observation": "The product photo preserved the label and badge. The other images cropped "
+                       "the pastry and the tip of the mascot’s tail.",
+    },
     ("openrouter", "bytedance-seed/seedream-5-0-flash"): {
         "revision": ["bytedance-seed/seedream-5-0-flash", 1790889880],
-        "verified_at": "2026-12-20T02:19:01Z", "input": "text", "resolution": "1K", "aspect": "9:16",
-        "samples": 4, "with_one_reference": 2,
-        "observation": "In three illustrated scenes, the character kept its colors and emblem. "
-                       "A prop switched hands and a requested close-up came back full-length.",
+        "verified_at": "2026-12-21T02:40:44Z", "input": "text", "resolution": "1K", "aspect": "9:16",
+        "samples": 7, "with_one_reference": 3, "with_two_references": 1,
+        "observation": "The poster kept the whole mascot and product in frame. In three earlier shots, "
+                       "the character kept its colors and emblem, but a prop switched hands.",
     },
     ("openrouter", "x-ai/grok-imagine-video-1.5-lite"): {
         "revision": ["x-ai/grok-imagine-video-1.5-lite-20261001", 1791309778],
