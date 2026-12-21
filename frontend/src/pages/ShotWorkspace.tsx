@@ -11,7 +11,7 @@ import GenerationLibrary from "../components/GenerationLibrary";
 import Storyboard from "../components/Storyboard";
 import CreativeAssistant from "../components/CreativeAssistant";
 import { useGenerationReview } from "../components/GenerationReview";
-import { ModelCatalog, plannedPrice, reviewName, withAudioPrice } from "../components/ModelPills";
+import { ModelCatalog, plannedPrice, reviewName, SingleImage, withAudioPrice } from "../components/ModelPills";
 import { useModels } from "../hooks";
 import type { Direction, Project, ProfileDoc } from "../types";
 import Icon, { Brand } from "../components/Icon";
@@ -38,7 +38,7 @@ type Props = {
     refine?: { file: string; instruction: string; mask?: string };
     options: number;
   }) => void;
-  reviewVideo: (id: string) => void;
+  reviewVideo: (id: string, compare?: { model: string; compare_from: string }) => void;
   openDirection: (id: string) => void;
 };
 type MotionControls = { subject?: string; camera?: string; end?: string; audio?: boolean };
@@ -146,6 +146,7 @@ export default function ShotWorkspace(props: Props) {
   const refs = useRef<HTMLInputElement>(null);
   const refineDialog = useRef<HTMLDialogElement>(null);
   const historyDialog = useRef<HTMLDialogElement>(null);
+  const [historyOpen, showHistory] = useState(false);
   const upload = useRef<HTMLInputElement>(null);
   const repeat = useGenerationReview(() => { void refresh(); });
   const locked = pending || repeat.pending || props.reviewingImages || p.job?.status === "running";
@@ -755,7 +756,7 @@ export default function ShotWorkspace(props: Props) {
                   <strong>
                     {stills.length} {stills.length === 1 ? "image" : "images"} · {clips.length} {clips.length === 1 ? "clip" : "clips"}
                   </strong>
-                  {view && <button onClick={() => historyDialog.current?.showModal()}>Details</button>}
+                  {view && <button onClick={() => { showHistory(true); historyDialog.current?.showModal(); }}>Details</button>}
                   {other && (
                     <>
                       <button title="Previous take" aria-label="Previous take" onClick={() => step(-1)}>
@@ -804,9 +805,28 @@ export default function ShotWorkspace(props: Props) {
                       </button>}
                   </form>
                 </dialog>}
-                <dialog ref={historyDialog} className="take-history" aria-label="Take history">
+                <dialog ref={historyDialog} className="take-history" aria-label="Take history" onClose={() => showHistory(false)}>
                   <div className="section-line"><strong>Take history</strong>
                     <button onClick={() => historyDialog.current?.close()}>Close</button></div>
+                  {historyOpen && view && !denied && typeof view.meta.cost_usd === "number" && view.meta.cost_usd > 0 &&
+                    (priorClip && clipInput && clipInput.frame_role !== "skipped" && clipInput.aspect === settings.aspect ?
+                      <ModelCatalog key={view.file} project={p} kind="video" value={view.model} quantity={1}
+                        saved={{ aspect: clipInput.aspect, disabled: locked, video: clipInput }} duration={clipInput.seconds}
+                        refs={0} textOnly={clipInput.frame_role === "none"} endFrame={!!clipInput.end_frame}
+                        audio={clipInput.generate_audio} remaining={budgetPending ? undefined : remaining}
+                        onChange={model => {
+                          historyDialog.current?.close();
+                          props.reviewVideo(priorClip.id, { model, compare_from: view.file });
+                        }} /> :
+                      !playing && frame && !frame.inpainted_from && frame.prompt && typeof frame.meta.aspect === "string" &&
+                      Array.isArray(frame.meta.reference_hashes) &&
+                      <ModelCatalog key={view.file} project={p} kind="image" value={view.model} quantity={1}
+                        saved={{ aspect: frame.meta.aspect, disabled: locked }} refs={frame.meta.reference_hashes.length}
+                        textOnly={false} endFrame={false} remaining={budgetPending ? undefined : remaining}
+                        onChange={model => {
+                          historyDialog.current?.close();
+                          repeat.open(() => api.upgradeImage(prof, slug, sc.id, frame.index, { model, compare_from: frame.file }));
+                        }} />)}
                   {takes.map((t,i) => <article key={t.file}>
                     <div className="section-line">
                       <button disabled={t === anchor} onClick={() => { pick(t.file); historyDialog.current?.close(); }}>
@@ -1341,7 +1361,10 @@ export default function ShotWorkspace(props: Props) {
                   {models.isError && <button onClick={() => models.refetch()}>Retry price lookup</button>}
                   {!video && direction && <small>Save or reset your changes in Saved context before generating.</small>}
                   {unsupported && <small>{info?.preview_reason ?? "Choose an available model to generate."}</small>}
-                  {info?.planned_price != null && price != null &&
+                  {!video && !noPrice && !unsupported && !denied && info &&
+                    <SingleImage count={quantity} estimate={plannedPrice(info, seconds, refCount)} disabled={locked}
+                      choose={() => setVariations(1)} />}
+                  {!noPrice && info?.planned_price != null && price != null &&
                     <small>Estimated {money(quantity * (plannedPrice(info, seconds, refCount) + endFee))} · {money(quantity * price)} reserved at submission.
                       Token charges can vary. Unconfirmed amounts stay reserved.</small>}
                   {over && <p role="alert">This request exceeds the remaining budget.</p>}

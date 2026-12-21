@@ -89,11 +89,9 @@ function TopBar() {
               <NavLink to={`/${prof}/settings`}>
                 Settings
               </NavLink>
-              <NavLink to={`/${prof}/analytics`}>
-                Analytics
-              </NavLink>
             </>
           )}
+          <NavLink to={`/${prof}/analytics`}>Analytics</NavLink>
           {prof && slug && (
             <>
               <NavLink to={`/${prof}/p/${slug}`} end>
@@ -147,7 +145,7 @@ export default function App() {
       <Route path="/:prof" element={<AuthRoute profileOnly><ProjectList /></AuthRoute>} />
       <Route path="/:prof/generate" element={<AuthRoute profileOnly><QuickGenerate /></AuthRoute>} />
       <Route path="/:prof/settings" element={<AuthRoute><Settings /></AuthRoute>} />
-      <Route path="/:prof/analytics" element={<AuthRoute profileOnly><Analytics /></AuthRoute>} />
+      <Route path="/:prof/analytics" element={<AuthRoute><Analytics /></AuthRoute>} />
       <Route path="/:prof/p/:slug" element={<AuthRoute><ProjectBoard /></AuthRoute>} />
       <Route path={guidePath} element={<AuthRoute><ProjectGuide /></AuthRoute>} />
       <Route path="/:prof/p/:slug/scenes/:sid/takes" element={<AuthRoute><TakeCompare /></AuthRoute>} />

@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, media } from "../api";
-import type { ModelInfo, Project } from "../types";
+import type { Comparison, ModelInfo, Project, VideoSettings } from "../types";
+import { formatUsd } from "../util";
 import { useModels } from "../hooks";
 import { Picker } from "./Controls";
 import Icon from "./Icon";
@@ -111,15 +112,45 @@ export function withAudioPrice(model: ModelInfo, audio?: boolean) {
   return estimates ? { ...model, estimates } : model;
 }
 
-export function ModelCatalog({ kind, value, duration, remaining, onChange, project, quick, refs, quantity, textOnly, endFrame, audio }: (
+export function SingleImage({ count, estimate, disabled, choose }: {
+  count: number; estimate?: number; disabled: boolean; choose: () => void;
+}) {
+  if (count < 2 || !estimate || estimate <= 0 || !Number.isFinite(estimate)) return null;
+  return <button type="button" className="single-image" onClick={choose} disabled={disabled}>
+    Try one for ~{formatUsd(estimate)} · {formatUsd(estimate * (count - 1))} less
+  </button>;
+}
+
+// Compare the same briefs for every candidate. Apply observed selection rates
+// to the latest quote so an old discount cannot determine today's choice.
+function matchedCosts<T extends { key: string; estimate: number }>(groups: Comparison[], candidates: T[], quantity: number) {
+  if (candidates.length < 2) return;
+  const keys = new Set(candidates.map(r => r.key));
+  const shared = groups.filter(g => candidates.every(r => g.results.some(t => t.model === r.key)) &&
+    g.results.every(t => !keys.has(t.model) || t.state === "confirmed"));
+  if (shared.length < 3) return;
+  const costs = candidates.map(candidate => {
+    const runs = shared.flatMap(g => g.results.filter(t => t.model === candidate.key));
+    const kept = runs.filter(t => t.accepted).length;
+    const perSelection = kept ? candidate.estimate / quantity * runs.length / kept : Infinity;
+    return { candidate, kept, count: runs.length, perSelection };
+  });
+  if (costs.some(item => !item.kept)) return;
+  costs.sort((a,b) => a.perSelection - b.perSelection);
+  if (costs[0].perSelection + 1e-9 >= costs[1].perSelection) return;
+  return { ...costs[0], briefs: shared.length };
+}
+
+export function ModelCatalog({ kind, value, duration, remaining, onChange, project, quick, refs, quantity, textOnly, endFrame, audio, saved }: (
   { project: Project; quick?: never } | { quick: { profile: string; aspect: string }; project?: never }
 ) & {
   refs: number; quantity: number; textOnly: boolean; endFrame: boolean; audio?: boolean;
   kind: MediaKind; value: string; duration?: number; remaining?: number;
+  saved?: { aspect: string; video?: VideoSettings; disabled: boolean };
   onChange: (id: string, kind: MediaKind) => void;
 }) {
   const profile = project ? project.profile : quick.profile;
-  const aspect = project ? project.settings.aspect : quick.aspect;
+  const aspect = saved?.aspect ?? (project ? project.settings.aspect : quick.aspect);
   const models = useModels();
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -188,7 +219,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const capacity = model.max_refs ?? 0;
     const mismatch = model.aspect_ratios?.length && !model.aspect_ratios.includes(aspect)
       ? "Doesn’t support " + aspect :
-      !video ? (capacity < refs ? "Only " + capacity + " of " + refs + " references fit" : "") :
+      !video ? (capacity < refs ? capacity === 0 ? "Doesn’t accept references" : "Only " + capacity + " of " + refs + " references fit" : "") :
       endFrame && !model.supports_last_frame ? "Doesn’t support an ending frame" :
       audio != null && !model.supports_audio ? "Can’t apply the selected audio setting" :
       textOnly && !model.supports_text_video ? "Requires a starting frame" :
@@ -199,14 +230,13 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
       cost > 0 && cost > (remaining ?? Infinity) + 1e-9 ? "Exceeds available budget" : "");
     const samples = examples.filter(t => t.model === key && t.file);
     const sample = samples[0];
-    const liked = samples.some(t => t.meta.favorite === true || ("kept" in t && t.kept));
     const time = sample?.meta.elapsed_seconds;
     const resolution = model.kind === "video" ? model.resolutions?.[0] : model.image_options?.resolution;
     const trial = listing && !changed && !directory.isError && !noPrice ? studioTrial(model) : undefined;
-    const detail = video ? roles + (extra ? " · Ending frame included" : "") : capacity + " refs";
+    const detail = video ? roles + (extra ? " · Ending frame included" : "") : capacity + (capacity === 1 ? " ref" : " refs");
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
-    return { key, model, maker, price, preview, route, rate, trial, liked, showHold: !noPrice && !changed && model.planned_price != null,
-      evidence: sample ? "Project result · " + sample.created_at.slice(0,10) : project ? "No project result yet" : "",
+    return { key, model, maker, price, preview, route, rate, trial, resolution, showHold: !noPrice && !changed && model.planned_price != null,
+      evidence: sample ? "Latest example · inputs may differ · " + sample.created_at.slice(0,10) : project ? "No project result yet" : "",
       name: reviewName(key), reason, fits, cost, specs,
       estimate, seconds,
       time: typeof time === "number" ? time : undefined,
@@ -240,10 +270,43 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
        sort === "speed" ? (a.time ?? Infinity) - (b.time ?? Infinity) :
        Number(b.model.kind === kind) - Number(a.model.kind === kind) || Number(b.fits) - Number(a.fits) ||
        Number(!!b.src) - Number(!!a.src)) || a.name.localeCompare(b.name));
-  const bestValue = results.filter(r => r.fits && !r.reason && r.cost > 0 && r.model.kind === kind)
-    .sort((a,b) => Number(b.liked) - Number(a.liked) || a.estimate - b.estimate || (a.time ?? Infinity) - (b.time ?? Infinity))[0];
+  const role = saved?.video?.frame_role ?? (textOnly ? "none" : selected?.model.reference_only ? "reference" : "start");
+  const seconds = duration ?? selected?.seconds;
+  const paid = rows.filter(r => !r.reason && r.cost > 0 && Number.isFinite(r.estimate) && r.estimate > 0 &&
+    r.model.kind === kind && !r.model.fallback && !models.isError && !directory.isError &&
+    (kind === "image" || ((!seconds || (quick ? r.model.default_seconds ?? 5 : r.seconds) === seconds) &&
+      (role === "none" || (role === "reference" ? r.model.reference_only : r.model.supports_i2v && !r.model.reference_only)) &&
+      (!saved?.video || r.resolution === saved.video.resolution))))
+    .sort((a,b) => a.estimate - b.estimate);
+  const history = useQuery({
+    queryKey: ["analytics", profile, "catalog"], queryFn: () => api.profileAnalytics(profile),
+    enabled: opened && !saved && (paid.length > 1 || compare.length === 2), staleTime: 0, gcTime: 0, retry: false,
+  });
+  const groups = !opened || history.isError || history.isFetching ? [] : (history.data?.comparisons ?? []);
+  const similar = groups.filter(g => g.kind === kind && g.aspect === aspect && (kind === "image"
+    ? !g.mask && g.references === refs : g.seconds === seconds && g.frame_role === role &&
+      g.end_frame === endFrame && (g.audio ?? undefined) === audio && paid.every(r => r.resolution === g.resolution)));
+  const observed = matchedCosts(similar, paid, kind === "image" ? quantity : 1);
+  const suggested = observed?.candidate ?? paid[0];
+  const reason = observed
+    ? "Suggested · ~" + formatUsd(observed.perSelection) + (kind === "image" ? " per favorite" : " per kept clip") +
+      " at current prices · " + observed.kept + " of " + observed.count + " selected across " + observed.briefs + " matched briefs"
+    : paid.length === 1 ? "Only paid match for these settings" : "Lowest paid estimate for these settings";
+  if (suggested && sort === "fit" && results.includes(suggested)) {
+    const first = results.findIndex(r => r.model.kind === kind && r.cost > 0);
+    results.splice(results.indexOf(suggested), 1);
+    results.splice(first, 0, suggested);
+  }
   const pair = rows.filter(r => compare.includes(r.key));
   const comparing = pair.length === 2;
+  const match = comparing && groups.find(g => g.slug === (project?.slug ?? "_quick") &&
+    pair.every(r => g.results.some(t => t.model === r.key)));
+  if (match) for (const item of pair) {
+    const take = match.results.find(t => t.model === item.key)!;
+    item.src = media(profile, match.slug, take.file);
+    item.evidence = "Same inputs · " + formatUsd(take.usd) + " " + take.state + (take.accepted ? " · Selected" : "");
+    item.time = undefined;
+  }
   function choose(r: typeof rows[number]) {
     onChange(r.key, r.model.kind);
     dialog.current?.close();
@@ -252,6 +315,18 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     if (!opened || !r.src) return <span className="sample-placeholder">{full ? "No project take yet" : r.maker.slice(0,2).toUpperCase()}</span>;
     return r.model.kind === "image" ? <img loading="lazy" alt={r.name + " project example"} src={r.src} /> :
       <video muted playsInline controls={full} preload="metadata" src={r.src} />;
+  }
+  if (saved) {
+    const alternatives = paid.filter(r => r.key !== value);
+    return <details className="matched-choices" onToggle={e => setOpened(e.currentTarget.open)}>
+      <summary>Try another model with these inputs</summary>
+      <p>Reuse the saved prompt, format and files for one {kind === "image" ? "image" : "clip"}. Review the cost before generating.</p>
+      {opened && (directory.isFetching || models.isFetching ? <small>Checking prices…</small> :
+        directory.isError || models.isError ? <small>Couldn’t verify prices. Reopen to try again.</small> :
+        !alternatives.length ? <small>No other paid model fits these inputs and the available budget.</small> :
+        alternatives.map(r => <button key={r.key} type="button" disabled={saved.disabled} onClick={() => choose(r)}>
+          Review {r.name} · {r.price}</button>))}
+    </details>;
   }
   return <>
     <button ref={trigger} type="button" className="model-trigger" id="shot-model" aria-haspopup="dialog"
@@ -299,7 +374,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
         }}>Favorites</button>
         {refs > 0 && <button type="button" aria-pressed={compatible} onClick={() => {
           setCompare([]); setFilter("image"); setTask(""); setCompatible(!compatible);
-        }}>Fits all {refs} refs</button>}
+        }}>{refs === 1 ? "Fits 1 reference" : "Fits all " + refs + " refs"}</button>}
       </div>
       </>}
       <div className="catalog-tasks">
@@ -314,7 +389,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
           {value:"other", label:"Unverified and retired routes"},
         ]} />}
         <button type="button" disabled={directory.isFetching || models.isFetching}
-          onClick={() => { directory.refetch(); models.refetch(); }}>Refresh</button>
+          onClick={() => { directory.refetch(); models.refetch(); if (history.isEnabled) history.refetch(); }}>Refresh</button>
       </div>
       {!comparing && task !== "other" && <div className="catalog-order">
         <Picker label="Model order" value={sort} onChange={setSort}
@@ -352,7 +427,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
             title={[r.evidence, r.trial, r.rate].filter(Boolean).join(" · ")}>
             <span className="model-sample">{example(r)}</span>
             <span><strong>{r.name}</strong><small>{r.specs}</small>
-              {r === bestValue && <small className="model-fit">{r.liked ? "Lowest cost among saved models" : "Lowest paid estimate"}</small>}
+              {r === suggested && <small className="model-fit">{reason}</small>}
               <small>{[r.trial && "Tested", r.rate].filter(Boolean).join(" · ")}</small>
               {r.reason && <small className="reason">{r.preview && "Preview only · "}{r.reason}</small>}
               {r.time != null && <small>Last take · {r.time}s</small>}</span>

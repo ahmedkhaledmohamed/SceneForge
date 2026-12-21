@@ -1,12 +1,12 @@
 import { BetaMediaNotice, ReviewCost, ReviewPrompt } from "../components/GenerationReview";
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
 import { formatUsd, resultCost } from "../util";
-import { ModelCatalog, plannedPrice, reviewName } from "../components/ModelPills";
+import { ModelCatalog, plannedPrice, reviewName, SingleImage } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
 import SaveResult from "../components/SaveResult";
 import { Picker } from "../components/Controls";
@@ -63,7 +63,8 @@ function QuickComposer({ prof }: { prof: string }) {
   const resultsQuery = useQuery({
     queryKey: ["quick-results", prof],
     queryFn: () => api.quickResults(prof),
-    refetchInterval: query => query.state.data?.job?.status === "running" ? 2000 : false,
+    refetchInterval: query => query.state.data?.job?.status === "running" ? 2000 :
+      query.state.data?.profile_remaining != null || query.state.data?.project_remaining != null ? 30000 : false,
   });
 
   const results = resultsQuery.data;
@@ -72,6 +73,13 @@ function QuickComposer({ prof }: { prof: string }) {
   const generating = submitting || checking || running;
   const recent = [...(results?.images ?? []), ...(results?.clips ?? [])]
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const mark = useMutation({
+    mutationFn: (item: typeof recent[number]) => "scene_id" in item
+      ? api.favoriteImage(prof, "_quick", item.scene_id, item.file, item.created_at, !item.favorite)
+      : api.keepClip(prof, "_quick", item.id, !item.kept, item),
+    onSuccess: async () => { await resultsQuery.refetch(); },
+    onError: error => toastError(error.message), retry: false,
+  });
   const newest = recent[0]?.file;
   const previousFile = useRef<string>();
   const gallery = useRef<HTMLDivElement>(null);
@@ -85,15 +93,18 @@ function QuickComposer({ prof }: { prof: string }) {
     queryFn: api.betaBudget, refetchInterval: query => query.state.data === null ? false : 30000, retry: false,
   });
   // A local Studio returns null because it has no shared beta allowance.
-  const remaining = budgetError || budget?.unavailable ? undefined : budget === null ? Infinity : budget?.remaining;
+  const shared = budget === null ? Infinity : budget?.remaining;
+  const remaining = budgetError || budget?.unavailable || shared == null || !results || resultsQuery.isError
+    ? undefined : Math.min(shared, results.profile_remaining ?? Infinity, results.project_remaining ?? Infinity);
+  const reservation = (entry?.estimates[seconds] ?? Infinity) * count;
   const problem = profile?.can_generate === false ? "The profile owner needs to allow generation in Settings." :
     !models ? (modelsFailed ? "Couldn’t load models. Open the catalog to refresh." : "Checking prices…") :
     entry?.kind !== mode ? "Choose an available model." :
-    entry.preview_reason || (total == null ? "Price unavailable. Refresh the model catalog." :
+    entry.preview_reason || (total == null || !Number.isFinite(reservation) ? "Price unavailable. Refresh the model catalog." :
       entry.aspect_ratios?.length && !entry.aspect_ratios.includes(format) ? "Choose a format supported by this model." :
-      total > 0 && remaining == null ? (budgetError || budget?.unavailable ?
-        "Shared budget unavailable. Try again in a moment." : "Waiting for the shared budget.") :
-      total > (remaining ?? Infinity) + 1e-9 ? "This estimate exceeds the shared budget." : "");
+      reservation > 0 && remaining == null ? (budgetError || budget?.unavailable || resultsQuery.isError ?
+        "Budget unavailable. Try again in a moment." : "Waiting for the budget.") :
+      Math.max(total, reservation) > (remaining ?? Infinity) + 1e-9 ? "This request exceeds the available budget." : "");
   const available = !problem && !!entry;
   const ready = mode === "image" ? !!prompt.trim() : !!file;
 
@@ -247,7 +258,16 @@ function QuickComposer({ prof }: { prof: string }) {
               : "Preview camera movement over your image. The subject stays still."}</small> :
             !!entry?.priced_at && <small>Price checked {new Date(entry.priced_at * 1000).toLocaleString()}</small>}
           {!problem && entry?.variable && <small>Usage can change the final charge. Check the reservation before you confirm.</small>}
+          {entry && reservation > 0 && (budgetError || budget?.unavailable || resultsQuery.isError) &&
+            <button type="button" className="ghost" onClick={() => { refreshBudget(); resultsQuery.refetch(); }}>Check budget again</button>}
+          {total != null && !entry?.preview_reason && !modelsFailed && <SingleImage count={count} estimate={estimated}
+            disabled={generating} choose={() => setOptions(1)} />}
+          {mode === "image" && entry && refs > (entry.max_refs ?? 0) &&
+            <small className="reference-warning">{entry.max_refs ? "Only " + entry.max_refs + " of " + refs +
+              " references fit. Check the included files before confirming." : "This model won’t use your references."}</small>}
           <div className="quick-submit">
+            {!resultsQuery.isError && results?.profile_remaining != null && <small>Profile remaining <b>{formatUsd(results.profile_remaining)}</b></small>}
+            {!resultsQuery.isError && results?.project_remaining != null && <small>Quick Generate remaining <b>{formatUsd(results.project_remaining)}</b></small>}
             {budget && !budgetError && !budget.unavailable && <small>Shared budget remaining <b>{formatUsd(budget.remaining)}</b></small>}
             <button ref={reviewButton} aria-live="polite" onClick={handleGenerate} disabled={generating || !available || !profile || !ready}>
               {running || submitting ? "Generating…" : checking ? "Checking price…" : "Review"}
@@ -275,6 +295,10 @@ function QuickComposer({ prof }: { prof: string }) {
                   {resultCost(item.cost_usd, item.reserved_usd)}
                 </small>
               </div>
+              <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
+                onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
+                {"scene_id" in item ? (item.favorite ? "★ Favorite" : "☆ Favorite") : item.kept ? "Kept" : "Keep clip"}
+              </button>
               <SaveResult prof={prof} file={item.file} />
             </article>
           ))}

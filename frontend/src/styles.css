@@ -1444,3 +1444,72 @@ dialog.generation-review[open] { display:flex; flex-direction:column; overflow:h
  .studio .model-browser[open] { overflow:auto; }
  .studio .model-browser .catalog-rows { flex:none; overflow:visible; }
 }
+
+/* Generation costs */
+.cost-report { max-width:1000px; margin:24px auto 0; font-size:14px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.cost-report header { margin-bottom:28px; }
+.cost-report h1 { font-size:clamp(24px,4vw,34px); line-height:1.14; font-weight:580; margin:0; }
+.cost-report h2 { margin:0; font-weight:575; font-size:19px; line-height:1.3; letter-spacing:-.025em; }
+.cost-report section { margin:32px 0; }
+.cost-report section>h2 { margin-bottom:16px; }
+.cost-report p,.cost-report small { color:var(--taupe); font-size:13px; line-height:1.6; }
+.cost-report p { margin:14px 0 22px; max-width:82ch; }
+.cost-report small { display:block; }
+.cost-report b { font-weight:590; }
+.cost-report a { font-weight:520; text-decoration:none; }
+.cost-report a:hover { text-decoration:underline; }
+.cost-report button:not(.primary) { background:transparent; border-color:var(--stroke); color:var(--cream); font-size:13px; font-weight:500; min-height:38px; }
+.cost-report button:not(:disabled):hover { border-color:var(--accent); }
+.report-line,.fee-actions { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; }
+.report-line>* { min-width:0; max-width:100%; }
+.report-totals { display:grid; grid-template-columns:1.4fr 1fr 1fr; gap:24px; }
+.report-totals strong { display:block; margin-top:5px; letter-spacing:-.05em; font-size:clamp(22px,3.5vw,42px); font-weight:530; }
+.report-totals i { font-style:normal; font-size:.76em; color:var(--taupe); }
+.report-totals>div:first-child strong,.cost-report .profit { color:var(--accent); }
+.cost-report .loss,.cost-report [role=alert] { color:#ffa798; }
+.report-tabs { display:flex; gap:28px; margin:30px 0 18px; border-bottom:1px solid var(--stroke); }
+.cost-report .report-tabs button { border:none; border-bottom:2px solid transparent; border-radius:0; font-size:15px; padding:10px 0; color:var(--taupe); }
+.cost-report .report-tabs button[aria-pressed=true] { border-color:var(--accent); color:var(--cream); }
+.model-balance,.project-balance { padding:18px 0; border-bottom:1px solid var(--line); }
+.model-balance { display:grid; grid-template-columns:minmax(0,1.65fr) 1fr 1fr 1fr; gap:14px; align-items:baseline; font-size:15px; }
+.model-balance>div:last-child { text-align:right; }
+.spend-line { height:4px; border-radius:4px; overflow:hidden; background:var(--line); margin-top:7px; }
+.spend-line i { display:block; height:100%; background:#acbcfb; }
+.week-spend { display:grid; grid-template-columns:75px 1fr minmax(90px,auto); gap:16px; align-items:center; color:var(--taupe); margin:12px 0; text-align:right; font-size:13px; }
+.week-spend .spend-line { margin-top:0; }
+.report-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; }
+.report-sample { display:flex; flex-direction:column; gap:6px; }
+.report-sample :is(img,video) { width:100%; height:clamp(230px,40vw,48vh); object-fit:contain; background:#09090a; border-radius:10px; margin:6px 0; }
+.report-sample>.report-line:last-child { min-height:40px; font-size:13px; }
+.report-sample small { margin-bottom:auto; }
+.report-sample button[aria-pressed=true]:not(.primary) { border-color:var(--gold-dim); color:var(--accent); }
+.cost-report .play-pair { margin:0 0 20px; }
+.project-balance .report-line a { flex:1; min-width:min(100%,165px); }
+.project-fees { display:grid; grid-template-columns:1fr 1fr 1.6fr; align-items:end; gap:15px; margin:14px 0 0; padding:18px; border-radius:12px; background:var(--surface); }
+.project-fees label { display:grid; gap:8px; min-width:0; color:var(--cream); font:inherit; text-transform:none; letter-spacing:0; margin:0; }
+.project-fees input { width:100%; min-width:0; font-size:16px; }
+.project-fees [aria-live] { padding-bottom:10px; }
+.fee-actions,.project-fees [role=alert] { grid-column:1/-1; justify-content:flex-start; }
+.fee-actions .primary { min-height:38px; }
+@media(max-width:650px) {
+ .report-totals,.model-balance { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 10px; }
+ .report-totals>div:first-child { grid-column:1/-1; }
+ .report-totals>div:first-child strong { font-size:32px; }
+ .cost-report .report-tabs { justify-content:space-between; gap:8px; }
+ .cost-report .report-tabs button { font-size:14px; }
+ .model-balance>div:nth-child(2) { text-align:right; }
+ .report-pair,.project-fees { grid-template-columns:minmax(0,1fr); }
+ .project-balance .report-line { display:grid; justify-content:stretch; }
+ .project-fees { padding:14px; }
+ .week-spend { gap:8px; }
+}
+
+.quick-controls button.single-image,.studio button.single-image,.studio .matched-choices button {
+  width:fit-content; max-width:100%; min-height:36px; white-space:normal; text-align:left; padding:8px 11px;
+  background:#242b21; color:var(--accent); font-size:13px; font-weight:520; border:1px solid #444d30; border-radius:9px;
+}
+.quick-controls .reference-warning { color:#ffbf99; }
+.quick-gallery .quick-mark[aria-pressed=true] { color:var(--accent); border-color:var(--gold-dim); }
+.studio .matched-choices { margin:12px 0; padding:12px; border-radius:10px; background:var(--surface); }
+.studio .matched-choices summary { color:var(--accent); cursor:pointer; line-height:1.5; }
+.studio .matched-choices button { display:block; margin-top:6px; }

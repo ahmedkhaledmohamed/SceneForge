@@ -1,4 +1,4 @@
-import type { VisualMemory, Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, PublishedWork, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
+import type { VisualMemory, Asset, AudioTypeInfo, CaptionResult, ConsistencyResult, DashboardData, HistoryRow, Job, ModelInfo, PlatformSpec, ProfileAnalytics, ProfileDoc, PublishedWork, ProfileSummary, Project, ProjectClip, ProjectAnalytics, ProjectCost, ProjectFees, ProjectSummary, QuickClip, QuickImage, SavedPrompt, Scene, ShotListItem, ShotTypeInfo } from "./types";
 
 type ProjectTemplate = {
   name: string; slug: string; scenes: number; shots: number; builtin: boolean;
@@ -205,7 +205,8 @@ export const api = {
   quickGenerate: (prof: string, form: FormData) =>
     request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
   quickResults: (prof: string) =>
-    request<{ images: QuickImage[]; clips: QuickClip[]; job?: Job | null }>(`/profiles/${prof}/quick-generate/results`),
+    request<{ images: QuickImage[]; clips: QuickClip[]; job?: Job | null; project_remaining?: number; profile_remaining?: number }>(
+      `/profiles/${prof}/quick-generate/results`),
   saveQuickToProject: (prof: string, file: string, targetSlug: string, scene?: string, shot?: string) =>
     request<{scene: string; saved: string}>(`/profiles/${prof}/quick-generate/save-to-project`,
       json({ file, target_slug: targetSlug, scene_id: scene || null, shot_id: shot || null })),
@@ -289,8 +290,12 @@ export const api = {
       `/profiles/${prof}/prompts/${pid}/use`, { method: "POST" }),
 
   // analytics
-  profileAnalytics: (prof: string) =>
-    request<ProfileAnalytics>(`/profiles/${prof}/analytics`),
+  profileAnalytics: (prof: string, fees = false) =>
+    request<ProfileAnalytics>(`/profiles/${prof}/analytics${fees ? "?include_fees=true" : ""}`),
+  updateFees: (prof: string, project: ProjectCost, terms: ProjectFees | null) =>
+    request(`${p(prof, project.slug)}/fees`, {
+      ...json({ created_at: project.created_at, previous: project.terms, terms }), method: "PUT",
+    }),
   projectAnalytics: (prof: string, slug: string) =>
     request<ProjectAnalytics>(`${p(prof, slug)}/analytics`),
 
@@ -457,8 +462,8 @@ export const api = {
     request(`${p(prof, slug)}/clips/${cid}?uses=${uses}`, { method: "DELETE" }),
   lastFrame: (prof: string, slug: string, cid: string, body: object) =>
     request<{ file: string }>(`${p(prof, slug)}/clips/${cid}/last-frame`, json(body)),
-  keepClip: (prof: string, slug: string, cid: string, kept: boolean) =>
-    request(`${p(prof, slug)}/clips/${cid}/keep`, json({ kept })),
+  keepClip: (prof: string, slug: string, cid: string, kept: boolean, expected?: {file: string; created_at: string}) =>
+    request(`${p(prof, slug)}/clips/${cid}/keep`, json({ kept, file: expected?.file, created_at: expected?.created_at })),
   addClipAudio: (prof: string, slug: string, cid: string, form: FormData) =>
     request(`${p(prof, slug)}/clips/${cid}/add-audio`, { method: "POST", body: form }),
   mergeClipAudio: (prof: string, slug: string, cid: string) =>

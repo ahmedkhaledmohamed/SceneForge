@@ -1062,7 +1062,7 @@ function ImageBatchDialog({ project, batch, onClose, refresh }: {
   );
 }
 
-type VideoBatch = { cid: string; action: "generate" | "upgrade"; model?: string } | { pending: true; queue_id?: string } | {
+type VideoBatch = { cid: string; action: "generate" | "upgrade"; model?: string; compare_from?: string } | { pending: true; queue_id?: string } | {
   pending: false; model: string; seconds: number; named_shots: boolean; targets: ClipTarget[]; unit_price: number;
 };
 
@@ -1145,7 +1145,8 @@ function VideoBatchDialog({ project, batch, onClose, refresh }: {
       if (start.isPending) event.preventDefault();
       else onClose();
     }}>
-      <h2 id="video-title">{upgrade ? "Review clip upgrade" : single ? "Review clip" : "Review video batch"}</h2>
+      <h2 id="video-title">{upgrade && batch.compare_from ? "Review model comparison" :
+        upgrade ? "Review clip upgrade" : single ? "Review clip" : "Review video batch"}</h2>
       <div className="review-body">
       {quote.isFetching ? <p role="status">Checking the batch…</p> : quote.error ? (
         <p role="alert">{quote.error.message}</p>
@@ -1687,7 +1688,7 @@ export default function ProjectBoard() {
       <ShotWorkspace reviewingImages={!!imageBatch} key={prof + "/" + slug} project={proj} profile={profileDoc} refresh={refresh}
         openSettings={() => setSettingsOpen(true)}
         reviewImage={setImageBatch}
-        reviewVideo={cid => setVideoBatch({ cid, action: "generate" })}
+        reviewVideo={(cid, compare) => setVideoBatch(compare ? { cid, action: "upgrade", ...compare } : { cid, action: "generate" })}
         openDirection={setDirectionScene}
         editing={tab === "sequence"}>
         <div className="section-line sequence-tools"><h1>Sequence</h1>
