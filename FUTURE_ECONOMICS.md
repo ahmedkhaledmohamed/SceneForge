@@ -18,17 +18,18 @@ A favorite or kept clip signals a creator’s choice. Client approval and delive
 
 ## Evidence from the private beta
 
-The beta uses two approved OpenRouter media routes, a shared $50 monthly limit, price confirmation and disabled paid text. The optional [RunPod worker](runpod-worker/README.md) supports self-hosted experiments. The [Mac preview](README.md#mac-preview) connects to a local Studio session. It does not yet process jobs submitted remotely.
+The beta uses four approved OpenRouter media routes, a shared $50 monthly limit, price confirmation and disabled paid text. The optional [RunPod worker](runpod-worker/README.md) supports self-hosted experiments. The [Mac preview](README.md#mac-preview) connects to a local Studio session. It does not yet process jobs submitted remotely.
 
 | Evidence | Observed cost | Interpretation |
 | --- | ---: | --- |
 | Seedream 5 Flash 1K, three images with zero, one and two references | $0.018 each | Active image baseline. |
-| FLUX.3 Image Klein, same reference counts | $0.009 each | Half the price in this trial. Test identity and reference fidelity before enabling it. |
+| FLUX.3 Image Klein, same reference counts | $0.009 each | Enabled for drafts. Compare identity and reference fidelity across repeated takes. |
 | Grok Imagine 1.5 Lite, three silent three-second clips | $0.30 total | Two usable clips in a manual review, or $0.15 each. |
+| Veo 3.1 Lite, one silent four-second portrait clip at 720p | $0.12 | Enabled. The subject lifted the lantern in place. Quick Generate leaves audio unspecified and reserves $0.20 for four seconds. Only silent four-second output was tested. |
 | Pruna P-Video, same three motion briefs | $0.18 total | One usable clip, or $0.18 per keeper. |
 | [WaveSpeed Wan 2.2 I2V 5B 720p](https://wavespeed.ai/docs/docs-api/wavespeed-ai/wan-2.2/i2v-5b-720p) | $0.05 per advertised output | Five public examples decoded and supported seeking. All were landscape, 1264 × 704, about 5.04 seconds. No matched generation trial yet. |
 
-The three-shot comparison tested a character lifting a lantern, walking along a jetty and tilting its head as a light changed. Both models missed the path constraint. Pruna also added unwanted movement to the lantern shot. Three examples help identify failure modes but cannot establish a general ranking. The public Wan examples give no evidence of portrait fidelity. The published request fields specify image, prompt and optional seed, leaving duration and aspect control to verify.
+The three-shot comparison tested a character lifting a lantern, walking along a jetty and tilting its head as a light changed. Grok and Pruna both missed the path constraint. Pruna also added unwanted movement to the lantern shot. Three examples help identify failure modes but cannot establish a general ranking. The public Wan examples give no evidence of portrait fidelity. The published request fields specify image, prompt and optional seed, leaving duration and aspect control to verify.
 
 **Draft economics.** At the observed Grok rate of $0.01 per input plus $0.03 per second, a three-second Draft costs $0.10 and a five-second Final costs $0.16. Both use the same resolution. A Final is a new generation and may change the performance. Making both costs $0.26. If every concept gets one draft, screening saves money against one final per concept only when fewer than 37.5% advance to a final. For ten concepts with three advancing, spend is $1.48 versus $1.60. A usable draft can also be kept directly.
 
@@ -204,6 +205,38 @@ The example assumes 100 paying workspaces split 60% Creator, 30% Studio and 10% 
 All four rows describe the starting inputs. The workbook recalculates one selection at a time. Break-even rounds up combined overhead and free costs divided by average paid contribution, holding the mix and free volume fixed. At typical usage a 25% provider increase reduces monthly surplus before acquisition to $892. An extra 100 free users cost $20 per month under these assumptions.
 
 With 200 signups, 5% same-month conversion and $35 acquisition cost per new payer, acquisition costs $350. Four percent monthly churn removes four of the original 100 payers. The six net additions affect the next month. Typical monthly surplus after acquisition is $641 before payroll, taxes, financing and founder time. Annualized revenue is the current monthly subscription revenue multiplied by twelve. Lifetime contribution uses constant monthly contribution divided by churn, ignoring expansion and discounting. Replace these approximations with observed cohorts before relying on them.
+
+### Audience mix and repeated generations
+
+A creator who keeps refining a shot pays for every attempt. Compare the cost and time to get an acceptable clip with the creator’s actual Higgsfield subscription, top-ups and waiting time. A subscription price alone cannot establish how many equivalent clips either product delivers.
+
+The original three paid plans have a pricing problem for solo users. With flat $1 top-ups per thousand credits, 35,000 credits cost $45 on Creator, $55 on Studio and $79 on Agency. Higher tiers only make sense if customers value the additional workspace features. The workbook therefore includes a separate volume-based alternative. Neither proposal changes the beta.
+
+| Alternative | Monthly fee | Credits | Extra 1,000 | Contribution at full use | Proposed reason to upgrade |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Creator | $15 | 10,000 | $1.45 | $7.18 | Solo generation and saved references |
+| Pro | $35 | 30,000 | $1.35 | $13.98 | Frequent takes and reusable client profiles |
+| Studio | $69 | 65,000 | $1.25 | $24.29 | Shared client projects and budgets |
+| Max | $129 | 130,000 | $1.15 | $40.19 | Higher volume and delegated access |
+
+Keep the same model choices on every paid plan and charge by output. Test premium access through explicit quotes before promising it. Full use assumes the highest modeled cost per credit, service costs of $1 to $6 and processing of 3.5% plus $0.30. The extra rate applies proportionally to the shortfall, billed once. A separate 1,000-credit Max purchase leaves only $0.21 after processing and compute.
+
+Start on **Audience**. In **Demand**, change attempt counts, shares of each segment, plan preferences, routing, top-up uptake and extra churn. Each column of audience shares and each row of preferences or routes must total 100%. **Offers** controls pricing and costs. **Delivery** compares all 24 segment and plan combinations. **Outcomes** weights those combinations by plan preference. The original Summary selector affects only the three-plan study.
+
+| Illustrative month with 1,000 payers | Uncapped standard compute | Credit demand funded | Surplus after acquisition | Surplus if compute doubles |
+| --- | ---: | ---: | ---: | ---: |
+| Balanced | $21,560 | 83.9% | $21,031 | $2,947 |
+| Creator-heavy | $56,670 | 80.8% | $37,053 | −$8,730 |
+| Heavy-led, including teams | $105,330 | 78.2% | $58,541 | −$23,860 |
+| Everyone heavy | $82,000 | 82.9% | $43,642 | −$24,320 |
+
+These are scenarios before payroll and taxes. The assumed 3,000 free accounts, overhead and acquisition cost $1,950 combined. Customers who decline a top-up stop at their allowance. In the all-heavy case, half buy the shortfall. Churn reaches 14% under the assumed penalty for unmet demand. Ten conversions replace only a fraction of 140 departures. Positive surplus in a shrinking customer base gives little confidence in retention.
+
+A heavy workspace requests 1,000 images and 400 five-second clips including retries. At Seedream and Grok rates this costs $82 in compute alone. The cheapest full bill across the four offers is $138.20 for 138,000 credits. Compare with the $59 Plus renewal only after adding the creator’s actual extras and checking output eligibility. At a $59 subscription with a 40% contribution target, $6 service and the modeled processing fee, compute must fall below $27.04 per month.
+
+To test a cheaper mix, change the Heavy row in Demand to 70% Economy and 30% Standard. Compute falls to $44.90 with Klein and hypothetical hosted Wan drafts. Routing 70% locally instead leaves $24.60 in managed compute, excluding hardware, electricity and time. All premium attempts would cost $327 at assumed [OpenRouter](https://openrouter.ai/models) rates of $0.087 per Seedream Pro image and $0.60 per Runway clip. These scenarios assume identical retry counts and routing shares for images and video. Replace both with evidence from matched briefs before choosing a route.
+
+For a switching trial, let the creator repeat the same briefs in both products, choose keepers without model labels and report any lost reference detail. Record attempts, exact settings, elapsed time, receipts and exports per keeper with consent. Prioritize fewer rejected takes and affordable draft video. Keep prepaid limits until observed retention and full-use costs support a larger allowance.
 
 ### Commercial decision gates
 
