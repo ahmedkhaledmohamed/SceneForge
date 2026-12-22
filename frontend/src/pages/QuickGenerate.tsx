@@ -421,7 +421,7 @@ function QuickComposer({ prof }: { prof: string }) {
           {quote.comparison ? <>
             <p>One take per model{row.seconds && ` · ${row.seconds}s each`}. Both use the same prompt and references.</p>
             {quote.comparison.map(part => <div className="model-subtotal" key={part.model}>
-              <strong>{reviewName(part.model)} {part.resolution}</strong>
+              <strong>{reviewName(part.model)}{part.resolution && !reviewName(part.model).includes(part.resolution) && " · " + part.resolution}</strong>
               <span>{part.planned_usd < part.cost_usd && `~${formatUsd(part.planned_usd)} · max `}{formatUsd(part.cost_usd)}</span>
             </div>)}
             <small>Runs in order. If one fails, completed takes still count toward your budget.</small>

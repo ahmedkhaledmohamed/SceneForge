@@ -4,6 +4,7 @@ import { api, type MediaAction, type ReviewBalances } from "../api";
 import type { Project } from "../types";
 import { toastError } from "./toast";
 import { reviewName } from "./ModelPills";
+import { useModels } from "../hooks";
 import { formatUsd } from "../util";
 import Icon from "./Icon";
 
@@ -86,6 +87,13 @@ export function useBatchBalance(project: Project, quote?: ReviewBalances) {
 }
 
 export function BetaMediaNotice({ models }: { models: string[] }) {
+  const { data: catalog } = useModels();
+  // A review can open before the catalog loads. The private beta routes
+  // Seedance Mini through WaveSpeed and other paid media through OpenRouter.
+  const providers = models.filter(key => key !== "fake-image" && key !== "fake-video").map(key =>
+    catalog?.[key]?.backend ?? (key === "seedance-mini-480p" || key === "seedance-mini-720p" ? "wavespeed" : "openrouter"));
+  const wave = providers.includes("wavespeed");
+  const router = providers.includes("openrouter");
   const seed = models.includes("seedream-5-flash");
   const klein = models.includes("flux-3-klein");
   const grok = models.includes("grok-imagine-1.5-lite");
@@ -95,11 +103,16 @@ export function BetaMediaNotice({ models }: { models: string[] }) {
       Get permission from anyone pictured.{" "}
       <a href="https://openrouter.ai/provider/black-forest-labs" target="_blank" rel="noreferrer">OpenRouter</a> lists
       up to 30 days of prompt retention for Black Forest Labs.</p>}
-    <p>OpenRouter sends your prompt and included files to the model provider. Use only material you have permission to share.
-      We request routes that exclude training on media requests. Providers may still retain data.</p>
+    {wave && <p>WaveSpeed receives your prompt and starting image for Seedance Mini.</p>}
+    {router && <p>OpenRouter sends your prompt and included files to the model provider.
+      We request OpenRouter routes that exclude training on media requests. Providers may still retain data.</p>}
+    <p>Use only material you have permission to share.</p>
     <p>Review the applicable terms before generating or sharing results.{" "}
-      <a href="https://openrouter.ai/terms" target="_blank" rel="noreferrer">OpenRouter terms</a>
-      {" · "}<a href="https://openrouter.ai/privacy" target="_blank" rel="noreferrer">Privacy</a>
+      {wave && <><a href="https://wavespeed.ai/static/terms" target="_blank" rel="noreferrer">WaveSpeed terms</a>
+        {" · "}<a href="https://wavespeed.ai/static/privacy" target="_blank" rel="noreferrer">WaveSpeed privacy</a></>}
+      {wave && router && " · "}
+      {router && <><a href="https://openrouter.ai/terms" target="_blank" rel="noreferrer">OpenRouter terms</a>
+      {" · "}<a href="https://openrouter.ai/privacy" target="_blank" rel="noreferrer">OpenRouter privacy</a></>}
       {klein && <>{" · "}<a href="https://bfl.ai/legal/developer-terms-of-service" target="_blank" rel="noreferrer">FLUX terms</a>
         {" · "}<a href="https://bfl.ai/legal/flux-api-service-terms" target="_blank" rel="noreferrer">API terms</a>
         {" · "}<a href="https://bfl.ai/legal/usage-policy" target="_blank" rel="noreferrer">Usage policy</a>
