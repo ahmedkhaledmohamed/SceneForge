@@ -12,18 +12,25 @@ const filename = (row: LibraryItem, index: number) =>
   String(index + 1).padStart(4, "0") + "." + row.file.split(".").at(-1)?.toLowerCase();
 
 type LibraryProps = { close: () => void } & (
-  | { profile: string }
+  | { profile: string; workspace?: {
+      useImage: (file: File, mode: "image" | "video") => void;
+      usePrompt: (prompt: string, mode: "image" | "video") => void;
+      initialFile?: string;
+    } }
   | { project: Project; scene?: Scene; locked: boolean; refresh: () => Promise<void> }
 );
 
 export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
   const profile = "profile" in scope ? scope.profile : scope.project.profile;
+  const workspace = "profile" in scope ? scope.workspace : undefined;
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, search] = useState("");
   const [favorite, favorites] = useState(false);
   const [filter, change] = useState<Record<string, string>>({});
   const [day, date] = useState("");
-  const [focus, preview] = useState("");
+  const [focus, preview] = useState<string>();
+  const [limit, setLimit] = useState(24);
+  useEffect(() => { setLimit(24); }, [query, favorite, filter, day]);
   const [order, select] = useState<LibraryItem[]>([]);
   const [review, show] = useState(false);
   const [busy, wait] = useState(false);
@@ -33,12 +40,19 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     gcTime: 0, retry: false, refetchOnWindowFocus: false,
   });
   useEffect(() => {
+    if (workspace) return;
     const el = dialog.current!;
     el.showModal();
     return () => el.close();
   }, []);
   const rows = library.data ?? [];
-  const current = rows.find(row => row.id === focus);
+  const current = focus === undefined && workspace?.initialFile
+    ? rows.find(row => row.project === "_quick" && row.file === workspace.initialFile)
+    : rows.find(row => row.id === focus);
+  function top() {
+    if (workspace) dialog.current?.scrollIntoView({ block: "start" });
+    else dialog.current?.scrollTo(0, 0);
+  }
   const chosen = new Set(order.map(row => row.id));
   const available = new Set(rows.filter(row => row.available).map(row => row.id));
   const visible = rows.filter(row =>
@@ -70,14 +84,18 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     if (!checked.data?.some(r => r.id === row.id && r.available))
       throw new Error("The original changed or was removed. Choose it again in the library.");
   }
+  async function originalFile(row: LibraryItem) {
+    const response = await fetch(url(row));
+    if (!response.ok) throw new Error("Could not read this original. Refresh the library.");
+    const blob = await response.blob();
+    await checkOriginal(row);
+    return new File([blob], row.file.split("/").at(-1)!, { type: blob.type });
+  }
   async function copy(row: LibraryItem) {
     if (!("project" in scope) || scope.locked) return;
     const { project, scene, refresh } = scope;
     const { slug } = project;
-    const response = await fetch(url(row));
-    if (!response.ok) throw new Error("Could not read this original. Refresh the library.");
-    await checkOriginal(row);
-    const file = new File([await response.blob()], row.file.split("/").at(-1)!, { type: response.headers.get("content-type") ?? "" });
+    const file = await originalFile(row);
     if (row.kind === "clip") {
       await api.importFootage(profile, slug, file);
     } else if (scene) {
@@ -96,7 +114,7 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     const relation = !current ? "" : row.file && row.file === current.source ? "Source" :
       row.source && row.source === current.file ? (video ? "Child clip" : "Variation") : "Related take";
     return <article key={row.id}>
-      <button className="asset-preview" onClick={() => { preview(row.id); dialog.current?.scrollTo(0, 0); }}>
+      <button className="asset-preview" onClick={() => { preview(row.id); top(); }}>
         {!row.available ? <span>{row.status}</span> : video && !poster ?
           <video preload="metadata" muted playsInline src={url(row) + "#t=0.001"} /> :
           <img loading="lazy" src={url(poster ?? row)} alt="" />}
@@ -115,15 +133,15 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     (current.shot && current.shot === row.shot && current.kind === row.kind) ||
     (current.file && row.source === current.file) || (current.source && [row.file, row.source].includes(current.source))
   )) : [];
-  return <dialog className="generation-library" aria-label="Generation library" ref={dialog}
+  return <dialog open={workspace ? true : undefined} className={"generation-library" + (workspace ? " inline-library" : "")} aria-label="Generation library" ref={dialog}
     onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
     <header>
-      <strong>Library</strong>
+      <strong>{workspace ? "Profile gallery" : "Library"}</strong>
       {(review || current) && <button disabled={busy} onClick={() => { preview(""); show(false); fail(""); }}>Browse</button>}
       {!review && !!order.length && <button disabled={busy} onClick={() => {
-        show(true); dialog.current?.scrollTo(0,0); library.refetch();
+        show(true); top(); library.refetch();
       }}>Review {order.length} clips</button>}
-      <button disabled={busy} onClick={close}>Close</button>
+      <button disabled={busy} onClick={close}>{workspace ? "Recent takes" : "Close"}</button>
     </header>
     {library.isFetching && <p role="status">Checking files…</p>}
     {library.error && <p role="alert">Could not load the library. <button onClick={() => library.refetch()}>Retry</button></p>}
@@ -150,6 +168,15 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
           <h2>{current.title}</h2>
           <small>{[current.project_name, current.kind, reviewName(current.model), current.created.slice(0,10)].filter(Boolean).join(" · ")}</small>
           <p>{current.prompt}</p>
+          {workspace && current.prompt && <button disabled={busy}
+            onClick={() => workspace.usePrompt(current.prompt, current.kind === "clip" ? "video" : "image")}>
+            Use {current.kind === "clip" ? "motion" : "prompt"}</button>}
+          {workspace && current.available && current.kind !== "clip" && <>
+            <button className="action" disabled={busy} onClick={() => run(async () =>
+              workspace.useImage(await originalFile(current), "image"))}>Use as reference</button>
+            <button disabled={busy} onClick={() => run(async () =>
+              workspace.useImage(await originalFile(current), "video"))}>Use as start frame</button>
+          </>}
           {current.available && <>
             <button disabled={busy} onClick={() => run(() => api.original(profile, current, () => checkOriginal(current)))}>
               Download original
@@ -186,7 +213,9 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
         <button onClick={() => { change({}); date(""); favorites(false); search(""); }}>Clear filters</button></div>
       </details>
       {!visible.length && !library.isFetching && <p>No matching assets.</p>}
-      <div className="asset-grid">{visible.map(tile)}</div>
+      <div className="asset-grid">{visible.slice(0, limit).map(tile)}</div>
+      {visible.length > limit && <button className="asset-more" onClick={() => setLimit(n => n + 24)}>
+        Show more · {visible.length - limit} remaining</button>}
     </>}
   </dialog>;
 }

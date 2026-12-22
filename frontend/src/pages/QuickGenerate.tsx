@@ -2,7 +2,8 @@ import { ClipModes, MotionCues } from "../components/MotionTools";
 import { BetaMediaNotice, ReviewCost, ReviewFrame, ReviewPrompt, useGenerationReview } from "../components/GenerationReview";
 import GenerationLibrary from "../components/GenerationLibrary";
 import JobBanner from "../components/JobBanner";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAuth } from "../AuthProvider";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, media } from "../api";
@@ -40,8 +41,23 @@ function QuickComposer({ prof }: { prof: string }) {
   const [useStyle, setStyle] = useState(true);
   const [useDirection, setDirection] = useState(true);
   const [checking, setChecking] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [library, setLibrary] = useState(false);
+  const [library, setLibrary] = useState<{ file?: string }>();
+  const [dragging, setDragging] = useState(false);
+  const { user } = useAuth();
+  const client = useQueryClient();
+  const mutationKey = ["quick-submit", user?.id, prof];
+  const submitting = useIsMutating({ mutationKey }) > 0;
+  const submission = useMutation({
+    mutationKey, retry: false, networkMode: "always", gcTime: 0,
+    mutationFn: (form: FormData) => api.quickGenerate(prof, form),
+    onSettled: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["quick-results", prof] }),
+        client.invalidateQueries({ queryKey: ["generation-library", prof] }),
+        client.invalidateQueries({ queryKey: ["beta-budget"] }),
+      ]);
+    },
+  });
   const dialog = useRef<HTMLDialogElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const [review, setReview] = useState<{
@@ -111,7 +127,6 @@ function QuickComposer({ prof }: { prof: string }) {
   const generating = submitting || checking || running || repeatImage.pending;
   const recent = [...(results?.images ?? []), ...(results?.clips ?? [])]
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const client = useQueryClient();
   const mark = useMutation({
     mutationFn: (item: typeof recent[number]) => "scene_id" in item
       ? api.favoriteImage(prof, "_quick", item.scene_id, item.file, item.created_at, !item.favorite)
@@ -122,11 +137,33 @@ function QuickComposer({ prof }: { prof: string }) {
   const newest = recent[0]?.file;
   const previousFile = useRef<string>();
   const gallery = useRef<HTMLDivElement>(null);
+  function browse(file?: string) {
+    setLibrary({ file });
+    requestAnimationFrame(() => gallery.current?.scrollIntoView({ block: "start" }));
+  }
+  function reuse(kind: "image" | "video", change: Partial<Draft>) {
+    setDrafts(current => ({ ...current, [kind]: { ...current[kind], ...change } }));
+    setMode(kind);
+    promptInput.current?.focus({ preventScroll: true });
+    promptInput.current?.scrollIntoView({ block: "center" });
+  }
+  function attach(files: FileList) {
+    if (files.length !== 1 || !files[0].type.startsWith("image/")) {
+      toastError("Choose one image file.");
+      return;
+    }
+    edit({ source: files[0] });
+  }
+  useEffect(() => {
+    if (newest && !running) void client.invalidateQueries({ queryKey: ["generation-library", prof] });
+  }, [newest, running, prof, client]);
   useEffect(() => {
     if (previousFile.current == null || generating) return;
-    if (newest && newest !== previousFile.current) gallery.current?.scrollIntoView({ block: "start" });
+    if (!library && document.activeElement !== promptInput.current && newest && newest !== previousFile.current) {
+      gallery.current?.scrollIntoView({ block: "start" });
+    }
     previousFile.current = undefined;
-  }, [generating, newest]);
+  }, [generating, newest, library]);
   const { data: budget, isError: budgetError, refetch: refreshBudget } = useQuery({
     queryKey: ["beta-budget", "quick", prof, results?.job?.status],
     queryFn: api.betaBudget, refetchInterval: query => query.state.data === null ? false : 30000, retry: false,
@@ -245,20 +282,16 @@ function QuickComposer({ prof }: { prof: string }) {
 
   const confirm = async () => {
     if (!review || review.profile !== prof || generating || waitingForFrame) return;
-    setSubmitting(true);
+    editor.current?.close();
     dialog.current?.close();
     try {
       review.form.set("confirmation", review.estimate.confirmation);
-      await api.quickGenerate(prof, review.form);
-      editor.current?.close();
+      await submission.mutateAsync(review.form);
       setKeepers(false);
       previousFile.current = newest ?? "";
       toastOk("Generation submitted");
     } catch (e) {
       toastError(String(e));
-    } finally {
-      await Promise.all([resultsQuery.refetch(), review.estimate.beta && refreshBudget()]);
-      setSubmitting(false);
     }
   };
 
@@ -335,9 +368,11 @@ function QuickComposer({ prof }: { prof: string }) {
         previous={earlier && earlier !== pair[1] ? () => setPair([earlier, pair[0]]) : undefined} close={() => setPair(undefined)} />}
       <div className="quick-heading">
         <h1>Quick Generate</h1>
-        <button className="ghost" onClick={() => setLibrary(true)}><Icon name="grid" /> Library</button>
+        <button className="ghost" onClick={() => browse()}><Icon name="grid" /> Library</button>
       </div>
-      {library && <GenerationLibrary profile={prof} close={() => setLibrary(false)} />}
+      {submitting && <p className="quick-progress" role="status">
+        Generating in this tab. You can browse the gallery or write your next prompt.
+      </p>}
       <section className="quick-composer" aria-label="Quick generation">
         <div className="quick-idea">
           <div className="quick-tabs" role="group" aria-label="Create">
@@ -345,7 +380,21 @@ function QuickComposer({ prof }: { prof: string }) {
             <button aria-pressed={mode === "video"} onClick={() => setMode("video")}><Icon name="video" /> Video</button>
             <small>⌘ / Ctrl + Enter to review</small>
           </div>
-          <div className="quick-input">
+          <div className={"quick-input" + (dragging ? " drop-ready" : "")}
+            onDragOver={e => {
+              if (e.dataTransfer.types.includes("Files")) {
+                e.preventDefault();
+                setDragging(true);
+              }
+            }}
+            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
+            onDrop={e => {
+              setDragging(false);
+              if (e.dataTransfer.types.includes("Files")) {
+                e.preventDefault();
+                attach(e.dataTransfer.files);
+              }
+            }}>
             <textarea
               ref={promptInput} value={prompt} onChange={e => edit({ prompt: e.target.value })} onKeyDown={handleKeyDown}
               aria-label={mode === "image" ? "Image prompt" : "Motion prompt"}
@@ -357,9 +406,10 @@ function QuickComposer({ prof }: { prof: string }) {
                 {sourcePreview ? <img src={sourcePreview} alt="" /> : <Icon name="plus" />}
                 <span>{sourceName ?? (mode === "image" ? "Add reference" : "Choose a starting image")}</span>
               </button>
+              {!source && <button className="ghost" onClick={() => browse()}>From gallery</button>}
               {source && <button className="icon-close" aria-label="Remove image" onClick={() => edit({ source: undefined })}><Icon name="close" /></button>}
               <input aria-label="Upload image" ref={fileRef} type="file" accept="image/*" hidden onChange={e => {
-                if (e.target.files?.[0]) edit({ source: e.target.files[0] });
+                if (e.target.files?.length) attach(e.target.files);
                 e.target.value = "";
               }} />
             </div>
@@ -395,6 +445,22 @@ function QuickComposer({ prof }: { prof: string }) {
                   value, label: value + "s", detail: clipQuote(Number(value)),
                 }))} />}
           </div>
+          {mode === "image" && entry?.backend === "openrouter" && !modelsFailed &&
+            <div className="clip-modes" role="group" aria-label="Image presets">
+              {([["Draft", "flux-3-klein"], ["Standard", "seedream-5-flash"], ["Final", "flux-3.1"]] as const)
+                .map(([label, key]) => {
+                  const route = models?.[key];
+                  if (!route?.priced_at || route.preview_reason || route.price_unavailable || !route.expires_at ||
+                    route.expires_at * 1000 <= Date.now() || refs > (route.max_refs ?? 0) ||
+                    (route.aspect_ratios?.length && !route.aspect_ratios.includes(format))) return null;
+                  const cost = plannedPrice(route, 5, refs) * count;
+                  if (!Number.isFinite(cost)) return null;
+                  return <button key={key} type="button" aria-pressed={model === key}
+                    title={reviewName(key)} onClick={() => setChoices(current => ({ ...current, image: key }))}>
+                    <strong>{label}</strong><span>{reviewName(key)} · {formatUsd(cost)}</span>
+                  </button>;
+                })}
+            </div>}
           {mode === "video" && entry?.backend === "openrouter" &&
             <ClipModes model={entry} seconds={seconds} change={setDuration} quote={clipQuote} disabled={generating} />}
           {problem ? <p className="quick-note" role="status">{problem}</p> :
@@ -402,6 +468,8 @@ function QuickComposer({ prof }: { prof: string }) {
               ? "Preview a sample landscape. Your prompt won’t change the picture."
               : "Preview camera movement over your image. The subject stays still."}</small> :
             !!entry?.priced_at && <small>Price checked {new Date(entry.priced_at * 1000).toLocaleString()}</small>}
+          {!problem && total != null && total < reservation && !entry?.variable &&
+            <small>The estimate includes the selected references. Up to {formatUsd(reservation)} will be reserved.</small>}
           {!problem && entry?.variable && <small>Usage can change the final charge. Check the reservation before you confirm.</small>}
           {entry && reservation > 0 && (budgetError || budget?.unavailable || resultsQuery.isError) &&
             <button type="button" className="ghost" onClick={() => { refreshBudget(); resultsQuery.refetch(); }}>Check budget again</button>}
@@ -423,7 +491,14 @@ function QuickComposer({ prof }: { prof: string }) {
         </div>
       </section>
       <div className="quick-recent" ref={gallery}>
-        <small>Results appear here for up to 24 hours. Find older generations in this profile’s Library.</small>
+        {library ? <GenerationLibrary key={library.file ?? "all"} profile={prof} close={() => setLibrary(undefined)}
+          workspace={{ initialFile: library.file, useImage: (source, kind) => reuse(kind, { source }),
+            usePrompt: (prompt, kind) => reuse(kind, { prompt }) }} /> : <>
+        <div className="quick-heading">
+          <h2>Recent takes</h2>
+          <button className="ghost" onClick={() => browse()}>All projects <Icon name="right" /></button>
+        </div>
+        <small>Last 24 hours · Open the gallery for earlier images and clips.</small>
         {!!recent.length && <div className="take-tools">
           <button className="ghost" aria-pressed={keepers} onClick={() => setKeepers(!keepers)}>
             {keepers ? "Show all takes" : "Favorites & kept clips"}</button>
@@ -436,7 +511,12 @@ function QuickComposer({ prof }: { prof: string }) {
             const parent = parentOf(item);
             return (
               <article key={item.file}>
-                <TakeMedia prof={prof} item={item} />
+                <div className="quick-preview">
+                  <TakeMedia prof={prof} item={item} />
+                  <button type="button" aria-label="Open large preview" onClick={() => browse(item.file)}>
+                    <Icon name="expand" />
+                  </button>
+                </div>
                 <div>
                   <strong>{reviewName(item.model)}</strong>
                   <small>
@@ -461,10 +541,7 @@ function QuickComposer({ prof }: { prof: string }) {
                 <button type="button" className="ghost" disabled={generating || profile?.can_generate === false}
                   onClick={() => repeat(item)}>Regenerate</button>
                 {"scene_id" in item && <button type="button" className="ghost" disabled={generating} onClick={() => {
-                  setDrafts(current => ({ ...current, video: { ...current.video, aspect: item.aspect, source: item } }));
-                  setMode("video");
-                  promptInput.current?.focus({ preventScroll: true });
-                  promptInput.current?.scrollIntoView({ block: "center" });
+                  reuse("video", { aspect: item.aspect, source: item });
                 }}>Use as start frame</button>}
                 <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
                   onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
@@ -475,6 +552,7 @@ function QuickComposer({ prof }: { prof: string }) {
             );
           })}
         </div>}
+        </>}
       </div>
     </div>
   );

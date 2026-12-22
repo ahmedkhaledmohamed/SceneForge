@@ -289,6 +289,27 @@ for _name, _rate, _limit in [
 # Completed Studio trials, scoped to the provider, requested model and
 # published revision. They describe past results and never authorize a route.
 MEDIA_TRIALS = {
+    ("openrouter", "recraft/recraft-v4.1-flash-v2"): {
+        "revision": ["recraft/recraft-v4.1-flash-v2", 1794608385],
+        "verified_at": "2026-12-22T02:06:28Z", "input": "text", "resolution": "768 × 1344", "aspect": "9:16",
+        "samples": 1,
+        "observation": "One illustrated portrait showed the full robot and lantern in a loose painted style. "
+                       "This route accepts text only.",
+    },
+    ("openrouter", "meta/muse-image-2"): {
+        "revision": ["meta/muse-image-2", 1797460676],
+        "verified_at": "2026-12-22T02:06:35Z", "input": "text", "resolution": "1152 × 2048", "aspect": "9:16",
+        "samples": 1,
+        "observation": "One portrait kept the robot, lantern and sunset visible through the doorway. "
+                       "Reference fidelity has not been tested.",
+    },
+    ("openrouter", "black-forest-labs/flux-3-1-image"): {
+        "revision": ["black-forest-labs/flux-3-1-image", 1796323632],
+        "verified_at": "2026-12-22T01:24:08Z", "input": "text", "resolution": "1K", "aspect": "9:16",
+        "samples": 1,
+        "observation": "One portrait kept the entire robot in frame, including the lantern and chest marking. "
+                       "Reference fidelity has not been tested.",
+    },
     ("openrouter", KLEIN_ID): {
         "revision": [KLEIN_ID, 1792083863],
         "verified_at": "2026-12-21T02:40:44Z", "input": "text", "resolution": "1K", "aspect": "9:16",

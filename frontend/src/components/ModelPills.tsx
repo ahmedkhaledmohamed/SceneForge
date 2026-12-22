@@ -237,7 +237,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const trial = listing && !changed && !directory.isError && !noPrice ? studioTrial(model) : undefined;
     const detail = video ? roles + (extra ? " · Ending frame included" : "") : capacity + (capacity === 1 ? " ref" : " refs");
     const specs = [maker, model.kind, resolution, model.image_options?.quality, detail].filter(Boolean).join(" · ");
-    return { key, model, maker, price, preview, route, rate, trial, resolution, showHold: !noPrice && !changed && model.planned_price != null,
+    return { key, model, maker, price, preview, route, rate, trial, resolution, showHold: !noPrice && !changed && (model.planned_price != null || estimate < cost),
       evidence: sample ? "Latest example · inputs may differ · " + sample.created_at.slice(0,10) : project ? "No project result yet" : "",
       name: reviewName(key), reason, fits, cost, specs,
       estimate, seconds,

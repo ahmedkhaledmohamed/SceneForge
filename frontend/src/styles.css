@@ -1560,3 +1560,22 @@ dialog.take-compare { width:min(1060px,96vw); max-width:96vw; margin:auto; borde
 .take-pair strong, .take-pair small { display:block; margin-bottom:6px; }
 .take-pair p { white-space:pre-wrap; font-size:14px; }
 .take-editor .review-body { display:grid; gap:14px; align-content:start; }
+
+.quick-create .quick-heading h2 { font-size:19px; margin:0; }
+.quick-recent .quick-heading { margin:0 0 4px; }
+.quick-input.drop-ready { border-color:var(--accent); background:#24291b; }
+.quick-reference { flex-wrap:wrap; }
+.quick-progress { color:var(--accent); font-size:14px; }
+.quick-preview { position:relative; }
+.quick-preview button { position:absolute; top:8px; right:8px; width:40px; height:40px; display:grid; place-items:center; background:#101015db; color:white; padding:0; border:1px solid #ffffff35; }
+.quick-controls [aria-label="Image presets"] { grid-template-columns:repeat(auto-fit,minmax(75px,1fr)); }
+.quick-controls [aria-label="Image presets"]:empty { display:none; }
+.quick-controls [aria-label="Image presets"] button { padding:10px 8px; align-content:start; white-space:normal; overflow-wrap:anywhere; }
+dialog.inline-library { position:relative; inset:auto; width:100%; max-width:none; max-height:none; height:auto; margin:0; overflow:visible; scroll-margin-top:18px; }
+.inline-library .asset-detail :is(img,video) { max-height:74dvh; border-radius:10px; }
+.inline-library header { border-radius:12px 12px 0 0; }
+.asset-more { display:block; margin:20px auto 0; }
+@media (min-width:761px) {
+  .quick-recent, dialog.inline-library { scroll-margin-top:92px; }
+  .inline-library header { top:78px; }
+}

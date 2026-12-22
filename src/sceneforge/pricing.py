@@ -141,7 +141,7 @@ def _image(model):
         and endpoint.get("input_image_role") == "edit" for endpoint in data["endpoints"]
     ):
         result["supports_mask"] = True
-    if variable and any(input_rates):
+    if any(input_rates):
         # The most expensive endpoint can change with the number of inputs.
         # Only the planning estimate varies. Keep the full reservation.
         limit = model["max_refs"]
