@@ -6,37 +6,128 @@ import { useAuth } from "../AuthProvider";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, media } from "../api";
+import { api, media, profileMedia, getAuthToken } from "../api";
 import { formatUsd, resultCost } from "../util";
 import { ModelCatalog, plannedPrice, reviewName, SingleImage } from "../components/ModelPills";
 import { toastError, toastOk } from "../components/toast";
 import SaveResult from "../components/SaveResult";
-import { Picker } from "../components/Controls";
+import { Picker, useDecision } from "../components/Controls";
 import Icon from "../components/Icon";
 import { useModels } from "../hooks";
-import type { QuickImage, QuickClip } from "../types";
+import type { QuickImage, QuickClip, ProfileDoc } from "../types";
 
 type Take = QuickImage | QuickClip;
-type Draft = { prompt: string; aspect?: string; source?: File | QuickImage };
+type Draft = { prompt: string; aspect?: string; source?: File | Pick<QuickImage, "file" | "scene_id" | "model" | "index"> };
+
+type Kind = "image" | "video";
+type Workspace = {
+  mode: Kind; drafts: Record<Kind, Draft>; choices: Record<string, string>; against: Record<string, string>;
+  options: number; duration?: number; useCharacter: boolean; useStyle: boolean; useDirection: boolean;
+};
+type SavedDraft = { revision: string; state: Workspace | null; files: Record<string, File> };
 
 export default function QuickGenerate() {
   const { prof = "" } = useParams();
-  return <QuickComposer key={prof} prof={prof} />;
+  const { user } = useAuth();
+  const draft = useQuery({
+    queryKey: ["quick-draft", user?.id, prof], queryFn: () => api.quickDraft<Workspace>(prof),
+    staleTime: Infinity, gcTime: 0, retry: false,
+  });
+  if (!draft.data) return <div className="quick-create" role="status">
+    {draft.isError ? <>Couldn’t restore your private draft. <button onClick={() => draft.refetch()}>Retry</button></>
+      : "Loading your draft…"}
+  </div>;
+  return <QuickComposer key={JSON.stringify([user?.id, prof, draft.data.revision])} prof={prof}
+    initial={draft.data} reload={() => draft.refetch()} />;
 }
 
-function QuickComposer({ prof }: { prof: string }) {
-  const [mode, setMode] = useState<"image" | "video">("image");
-  const [against, setAgainst] = useState<Record<string, string>>({});
+function DraftSync({ prof, initial, value, reload }: {
+  prof: string; initial: SavedDraft; value: Workspace; reload: () => void;
+}) {
+  const decision = useDecision();
+  const token = useRef(getAuthToken());
+  const { image, video } = value.drafts;
+  const picture = image.source instanceof File ? image.source : undefined;
+  const frame = video.source instanceof File ? video.source : undefined;
+  const state = JSON.stringify(value, (key, v) => {
+    if (v instanceof File) return undefined;
+    if (key === "source" && v) return { file: v.file, scene_id: v.scene_id, model: v.model, index: v.index };
+    return v;
+  });
+  const [saved, setSaved] = useState({ state, picture, frame, revision: initial.revision });
+  const [saving, setSaving] = useState(false);
+  const inFlight = useRef(false);
+  const [error, setError] = useState("");
+  const dirty = state !== saved.state || picture !== saved.picture || frame !== saved.frame;
+  async function save(clear = false) {
+    if (inFlight.current || token.current !== getAuthToken()) return;
+    inFlight.current = true;
+    const form = new FormData();
+    form.set("revision", saved.revision);
+    if (!clear) {
+      form.set("state", state);
+      if (picture) picture === saved.picture ? form.set("keep_image", "true") : form.set("image", picture);
+      if (frame) frame === saved.frame ? form.set("keep_video", "true") : form.set("video", frame);
+    }
+    setSaving(true);
+    try {
+      const { revision } = await api.saveQuickDraft(prof, form);
+      if (clear) reload();
+      else setSaved({ revision, state, picture, frame });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn’t save draft.");
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+  // Flush the debounce on internal navigation, but never after an account change.
+  const flush = useRef<(() => void) | undefined>();
+  useEffect(() => () => flush.current?.(), []);
+  useEffect(() => {
+    flush.current = dirty && !saving && !error ? () => { void save(); } : undefined;
+    if (!flush.current) return;
+    const timeout = window.setTimeout(flush.current, 900);
+    return () => clearTimeout(timeout);
+  }, [state, picture, frame, dirty, saving, error]);
+  useEffect(() => {
+    if (!dirty && !saving) return;
+    function warn(e: BeforeUnloadEvent) { e.preventDefault(); e.returnValue = true; }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, saving]);
+  return <div className="draft-sync">
+    {decision.dialog}
+    <small role="status">{error ? "Draft not saved. " + error : saving ? "Saving private draft…" :
+      dirty ? "Unsaved changes" : initial.state || saved.revision !== initial.revision ?
+        "Private draft saved" : "Drafts are private to you"}</small>
+    {error && <button className="ghost" onClick={() => decision.ask({ title: "Reload saved draft?",
+      detail: "This replaces your local changes with the last saved draft.", accept: "Reload", apply: reload })}>Reload</button>}
+    {dirty && <button className="ghost" disabled={saving} onClick={() => { setError(""); void save(); }}>Save now</button>}
+    {!error && (initial.state || dirty || initial.revision !== saved.revision) &&
+      <button className="ghost" disabled={saving} onClick={() => decision.ask({ title: "Clear private draft?",
+        detail: "Remove both prompts, references and settings from this draft on all devices. Your takes and profile memory stay saved.",
+        destructive: true, accept: "Clear draft", apply: () => void save(true) })}>Clear draft</button>}
+  </div>;
+}
+
+function QuickComposer({ prof, initial, reload }: { prof: string; initial: SavedDraft; reload: () => void }) {
+  const saved = initial.state;
+  const [mode, setMode] = useState<Kind>(saved?.mode ?? "image");
+  const [against, setAgainst] = useState<Record<string, string>>(saved?.against ?? {});
   const [history, setHistory] = useState("");
   const [focus, setFocus] = useState("");
   const [instruction, setInstruction] = useState("");
-  const [choices, setChoices] = useState<Record<string, string>>({});
+  const [choices, setChoices] = useState<Record<string, string>>(saved?.choices ?? {});
   function chooseModel(key: string, kind: "image" | "video") {
     setMode(kind);
     setChoices(current => ({ ...current, [kind]: key }));
     setAgainst(current => current[kind] === key ? { ...current, [kind]: "" } : current);
   }
-  const [drafts, setDrafts] = useState<Record<"image" | "video", Draft>>({ image: { prompt: "" }, video: { prompt: "" } });
+  const [drafts, setDrafts] = useState<Record<Kind, Draft>>(() => ({
+    image: { prompt: "", ...saved?.drafts.image, source: initial.files.image },
+    video: { prompt: "", ...saved?.drafts.video, source: initial.files.video ?? saved?.drafts.video.source },
+  }));
   const { prompt, aspect, source } = drafts[mode];
   const file = source instanceof File ? source : undefined;
   const result = source instanceof File ? undefined : source;
@@ -44,12 +135,13 @@ function QuickComposer({ prof }: { prof: string }) {
   function edit(change: Partial<Draft>) {
     setDrafts(current => ({ ...current, [mode]: { ...current[mode], ...change } }));
   }
-  const [options, setOptions] = useState(1);
-  const [duration, setDuration] = useState<number>();
-  const [useCharacter, setCharacter] = useState(true);
-  const [useStyle, setStyle] = useState(true);
-  const [useDirection, setDirection] = useState(true);
+  const [options, setOptions] = useState(saved?.options ?? 1);
+  const [duration, setDuration] = useState<number | undefined>(saved?.duration);
+  const [useCharacter, setCharacter] = useState(saved?.useCharacter ?? true);
+  const [useStyle, setStyle] = useState(saved?.useStyle ?? true);
+  const [useDirection, setDirection] = useState(saved?.useDirection ?? true);
   const [checking, setChecking] = useState(false);
+  const [memory, setMemory] = useState<{ take?: QuickImage }>();
   const [library, setLibrary] = useState<{ file?: string }>();
   const [dragging, setDragging] = useState(false);
   const { user } = useAuth();
@@ -409,6 +501,10 @@ function QuickComposer({ prof }: { prof: string }) {
   return (
     <div className="quick-create">
       {repeatImage.dialog}
+      {memory && profile && <QuickMemory prof={prof} profile={profile} take={memory.take}
+        replacing={!!source} close={() => setMemory(undefined)}
+        apply={(image, note) => edit({ ...(image && { source: image }),
+          prompt: note && !prompt.includes(note) ? [prompt.trim(), note].filter(Boolean).join("\n") : prompt })} />}
       <JobBanner job={results?.job ?? null} />
       <dialog className="generation-review" ref={dialog} aria-label="Review generation" onClose={() => {
         setReview(null);
@@ -417,6 +513,7 @@ function QuickComposer({ prof }: { prof: string }) {
         {quote && row && <>
           <h2>Review {row.seconds ? quote.comparison ? "2 clips" : "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
           <div className="review-body">
+          <small>Generating saves the take and its inputs to this profile. Anyone with profile access can see them.</small>
           {review.form.has("repeat_clip") && <p>A new take using the saved frame with the settings below. Your current draft stays unchanged.</p>}
           {quote.comparison ? <>
             <p>One take per model{row.seconds && ` · ${row.seconds}s each`}. Both use the same prompt and references.</p>
@@ -489,6 +586,8 @@ function QuickComposer({ prof }: { prof: string }) {
         <h1>Quick Generate</h1>
         <button className="ghost" onClick={() => browse()}><Icon name="grid" /> Library</button>
       </div>
+      <DraftSync prof={prof} initial={initial} reload={reload}
+        value={{ mode, drafts, choices, against, options, duration, useCharacter, useStyle, useDirection }} />
       {submitting && <p className="quick-progress" role="status">
         {secondStarted ? "First clip saved. Generating the second clip…" :
           submission.variables?.get("compare_model") && submission.variables.get("mode") === "video"
@@ -536,6 +635,9 @@ function QuickComposer({ prof }: { prof: string }) {
               }} />
             </div>
           </div>
+          {profile && profile.visual_memory?.some(item => !item.archived) &&
+            <button type="button" className="ghost memory-open" onClick={() => setMemory({})}>
+              <Icon name="grid" /> Use profile memory</button>}
           {mode === "video" && (entry?.backend === "openrouter" || entry?.backend === "wavespeed") &&
             <MotionCues text={prompt} edit={prompt => edit({ prompt })} disabled={generating} />}
           {mode === "image" && <div className="quick-context">
@@ -680,6 +782,8 @@ function QuickComposer({ prof }: { prof: string }) {
                 {pick(item)}
                 {!history && <button className="ghost" onClick={() => showHistory(item.file)}>View history</button>}
                 <DownloadTake prof={prof} item={item} />
+                {"scene_id" in item && profile && <button className="ghost" disabled={generating}
+                  onClick={() => setMemory({ take: item })}>Save to memory</button>}
                 <SaveResult prof={prof} file={item.file} />
               </article>
             );
@@ -756,6 +860,97 @@ function CompareTakes({ prof, pair, previous, close, actions }: {
     <div className="review-controls">
       {"id" in pair[0] && <button onClick={toggle}>{playing ? "Pause both" : "Play both from start"}</button>}
       <button className="ghost" onClick={() => dialog.current?.close()}>Close</button>
+    </div>
+  </dialog>;
+}
+
+function QuickMemory({ prof, profile, take, replacing, apply, close }: {
+  prof: string; profile: ProfileDoc; take?: QuickImage; replacing: boolean;
+  apply: (file: File | undefined, instructions: string) => void; close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const client = useQueryClient();
+  const [creation] = useState(() => crypto.randomUUID().replaceAll("-", ""));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState("Character");
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  const items = (profile.visual_memory ?? []).filter(item => !item.archived)
+    .map(item => ({ id: item.id, ...item.versions[item.versions.length - 1] }))
+    .filter(item => (item.name + " " + item.kind).toLowerCase().includes(search.trim().toLowerCase()));
+
+  async function image(url: string, name: string) {
+    const response = await fetch(url);
+    if (!response.ok) throw Error("The saved image is unavailable. Refresh and choose another.");
+    const blob = await response.blob();
+    return new File([blob], name, { type: blob.type });
+  }
+  async function run(task: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await task();
+      close();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  }
+  return <dialog ref={dialog} className="generation-review quick-memory" aria-label="Profile memory"
+    onCancel={e => { if (busy) e.preventDefault(); }} onClose={close}>
+    <h2>{take ? "Save to profile memory" : "Profile memory"}</h2>
+    <div className="review-body">
+      {take ? <form id="save-visual" onSubmit={event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        data.set("kind", kind);
+        data.set("scope", "profile");
+        data.set("creation_id", creation);
+        run(async () => {
+          data.set("files", await image(media(prof, "_quick", take.file), take.file.split("/").pop()!));
+          try {
+            await api.saveMemory(prof, "_quick", data);
+          } catch (e) {
+            const list = await api.memory(prof, "_quick");
+            if (!list.some(item => item.creation_id === creation)) throw e;
+          }
+          await Promise.all(["profile", "visual-memory"].map(key =>
+            client.invalidateQueries({ queryKey: [key, prof] })));
+          toastOk("Saved to profile memory");
+        });
+      }}>
+        <TakeMedia prof={prof} item={take} />
+        <p>Everyone with access to {profile.name} can use this image and its instructions across projects.</p>
+        <label>Name<input name="name" required maxLength={80} placeholder="e.g. Green ceramic cup" /></label>
+        <Picker label="Category" value={kind} onChange={setKind}
+          options={["Character", "Product", "Place", "Style", "Object", "Reference"].map(value => ({ value, label:value }))} />
+        <label>Instructions (optional)<textarea name="instructions" maxLength={1000} rows={3}
+          placeholder="What should stay consistent?" /></label>
+      </form> : <>
+        <input type="search" aria-label="Find a memory" placeholder="Search by name or category"
+          value={search} onChange={e => setSearch(e.target.value)} />
+        <p>Choose a view to {replacing ? "replace your current image" : "use as a reference"}. Saved instructions are added to your prompt for review.</p>
+        {!items.length && <p>No matching memories.</p>}
+        {items.map(item => <section key={item.id}>
+          <strong>{item.name}</strong> · {item.kind}
+          {item.instructions && <p>{item.instructions}</p>}
+          <div className="memory-views">
+            {item.files.map((file, i) => <button className="ghost" disabled={busy} key={file} onClick={() =>
+              run(async () => apply(await image(profileMedia(prof, file), file.split("/").pop()!), item.instructions))}>
+              <img loading="lazy" src={profileMedia(prof, file)} alt={item.name + " view " + (i + 1)} />
+              Use view {i + 1}</button>)}
+          </div>
+          {!item.files.length && item.instructions && <button className="ghost" onClick={() => {
+            apply(undefined, item.instructions); close();
+          }}>Use instructions</button>}
+        </section>)}
+      </>}
+    </div>
+    {error && <p role="alert">{error}</p>}
+    <div className="review-controls">
+      {take && <button type="submit" form="save-visual" disabled={busy}>Save to profile</button>}
+      <button className="ghost" disabled={busy} onClick={close}>Cancel</button>
     </div>
   </dialog>;
 }
