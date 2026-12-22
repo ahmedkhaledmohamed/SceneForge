@@ -523,6 +523,7 @@ function QuickComposer({ prof }: { prof: string }) {
                   <strong>{reviewName(item.model)}</strong>
                   <small>
                     {"camera" in item && item.camera && item.camera + " · "}
+                    {"output_size" in item && item.output_size && item.output_size + " · "}
                     {"duration_s" in item && item.duration_s != null && item.duration_s.toFixed(1) + "s · "}
                     {resultCost(item.cost_usd, item.reserved_usd)}
                   </small>
