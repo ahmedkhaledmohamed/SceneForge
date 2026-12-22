@@ -1,4 +1,4 @@
-"""Seedance Mini via WaveSpeed. Keep generation and itemized billing credentials separate."""
+"""Seedance Mini via WaveSpeed. Team accounts can supply a separate billing credential."""
 
 import math
 import os
@@ -29,12 +29,13 @@ SAMPLE = "https://interactive-examples.mdn.mozilla.net/media/cc0-images/painted-
 
 
 def configured():
-    return bool(beta_budget.limit() and os.getenv(DEVELOPER) and os.getenv(BILLING)
-                and os.getenv(DEVELOPER) != os.getenv(BILLING))
+    return bool(beta_budget.limit() and os.getenv(DEVELOPER))
 
 
 def _request(path, *, billing=False, **kwargs):
-    key = os.environ[BILLING if billing else DEVELOPER]
+    key = os.environ[DEVELOPER]
+    if billing:
+        key = os.getenv(BILLING) or key
     response = httpx.request("POST" if kwargs else "GET", API + path,
                              headers={"Authorization": f"Bearer {key}"},
                              timeout=45 if path in (MODEL, "media/upload/binary") else 8, **kwargs)
