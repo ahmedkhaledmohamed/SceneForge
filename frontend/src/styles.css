@@ -1545,3 +1545,18 @@ dialog.generation-review[open] { display:flex; flex-direction:column; overflow:h
 :is(.quick-controls,.studio) .clip-modes button[aria-pressed=true] {
   border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,transparent);
 }
+
+.take-tools { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+.quick-gallery .take-tools { margin:0; }
+.quick-gallery .take-tools button { flex:1; padding:8px; font-size:14px; min-height:42px; }
+.take-tools [aria-pressed=true], .quick-gallery .take-parent { color:var(--accent); border-color:var(--gold-dim); }
+.quick-gallery .take-parent { background:transparent; font-size:13px; padding:5px; }
+.take-editor :is(img,video), .take-pair :is(img,video) { display:block; width:100%; height:24dvh; object-fit:contain; background:#101012; border-radius:9px; }
+.take-editor textarea { display:block; width:100%; margin-top:8px; font:400 16px/1.5 var(--font-body); }
+dialog.take-compare { width:min(1060px,96vw); max-width:96vw; margin:auto; border-radius:16px; }
+.take-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:clamp(8px,2vw,20px); }
+.take-pair section { min-width:0; overflow-wrap:anywhere; }
+.take-pair :is(img,video) { height:min(52dvh,70vw); margin-bottom:12px; }
+.take-pair strong, .take-pair small { display:block; margin-bottom:6px; }
+.take-pair p { white-space:pre-wrap; font-size:14px; }
+.take-editor .review-body { display:grid; gap:14px; align-content:start; }

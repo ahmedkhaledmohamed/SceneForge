@@ -145,8 +145,7 @@ export function useGenerationReview(onStarted: () => void) {
         <p>{quote.models.map(reviewName).join(" → ")}</p>
         {quote.rows.map((row, i) => (
           <div key={i}>
-            {row.saved_aspect && <p>Saved inputs · {row.saved_aspect}. This creates a new take using the original
-              prompt and references. Changes to memory won’t apply.</p>}
+            {row.saved_aspect && <p>Saved inputs · {row.saved_aspect}. This creates a new take using the prompt below and the saved references. Changes to memory won’t apply.</p>}
             <ReviewPrompt title={shotLabel(row.scene) + " · " + row.count + " × " + (row.seconds ? row.seconds + "s video" : "image")}
               prompt={row.prompt} references={row.references} omitted={row.omitted_references} expand={quote.rows.length === 1} />
           </div>

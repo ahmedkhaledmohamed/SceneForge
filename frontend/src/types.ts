@@ -454,6 +454,7 @@ interface ResultCost {
 }
 
 export interface QuickImage extends ResultCost {
+  parent?: string | null;
   favorite?: boolean;
   aspect?: string;
   scene_id: string;
@@ -465,6 +466,8 @@ export interface QuickImage extends ResultCost {
 }
 
 export interface QuickClip extends ResultCost {
+  seconds?: number;
+  parent?: string | null;
   kept?: boolean;
   camera?: string | null;
   id: string;
