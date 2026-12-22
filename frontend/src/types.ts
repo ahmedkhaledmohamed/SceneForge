@@ -466,6 +466,7 @@ export interface QuickImage extends ResultCost {
 }
 
 export interface QuickClip extends ResultCost {
+  frame?: string | null;
   output_size?: string | null;
   seconds?: number;
   parent?: string | null;

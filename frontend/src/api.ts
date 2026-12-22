@@ -195,6 +195,7 @@ export const api = {
   // quick generate
   quickEstimate: (prof: string, form: FormData) =>
     request<{
+      comparison?: { model: string; cost_usd: number; planned_usd: number; resolution?: string }[];
       aspect: string; images?: number; frame_role?: string; priced_at?: number;
       frame_preview?: { src: string; width: number; height: number };
       confirmation: string; cost_usd: number; planned_usd?: number; models?: string[];
@@ -204,10 +205,11 @@ export const api = {
         references?: string[]; omitted_references?: string[] }[];
     }>(`/profiles/${prof}/quick-generate/estimate`, { method: "POST", body: form }),
   quickGenerate: (prof: string, form: FormData) =>
-    request(`/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
-  quickResults: (prof: string) =>
+    request<{ started: string; next_clip?: string; next_confirmation?: string; note?: string }>(
+      `/profiles/${prof}/quick-generate`, { method: "POST", body: form }),
+  quickResults: (prof: string, history?: string) =>
     request<{ images: QuickImage[]; clips: QuickClip[]; total_usd?: number; job?: Job | null; project_remaining?: number; profile_remaining?: number }>(
-      `/profiles/${prof}/quick-generate/results`),
+      `/profiles/${prof}/quick-generate/results` + (history ? "?history=" + encodeURIComponent(history) : "")),
   saveQuickToProject: (prof: string, file: string, targetSlug: string, scene?: string, shot?: string) =>
     request<{scene: string; saved: string}>(`/profiles/${prof}/quick-generate/save-to-project`,
       json({ file, target_slug: targetSlug, scene_id: scene || null, shot_id: shot || null })),
