@@ -20,6 +20,13 @@ def download_media(provider, job_id, result, profile, target, *, video_key=None)
     if provider == "OpenRouter":
         url = f"https://openrouter.ai/api/v1/videos/{job_id}/content?index=0"
         headers = {"Authorization": f"Bearer {video_key or config.openrouter_api_key(profile)}"}
+    elif provider == "WaveSpeed":
+        output, = result["outputs"]
+        url = httpx.URL(output)
+        if (url.scheme != "https" or url.port is not None or url.userinfo
+                or not url.host.endswith(".wavespeed.ai")):
+            raise ValueError("Unsupported WaveSpeed media host")
+        headers = {}
     elif provider == "Together":
         url = httpx.URL(_extract_video_url(result))
         if (url.scheme != "https" or url.port is not None or url.userinfo
@@ -52,7 +59,7 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
                 raise ValueError("Missing or oversized output")
             target.write(base64.b64decode(encoded, validate=True))
         else:
-            if provider == "OpenRouter" and metadata is not None:
+            if provider in ("OpenRouter", "WaveSpeed") and metadata is not None:
                 from .openrouter_image import usage_metadata
                 metadata.update(usage_metadata(result))
             key = video_read_key(profile, submission) if provider == "OpenRouter" else None
@@ -63,6 +70,10 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
             image.verify()
             return {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[image.format], None
 
+    return "mp4", movie_duration(path)
+
+
+def movie_duration(path):
     # Restrict the probe to a local movie, excluding playlists and remote references.
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
@@ -74,4 +85,4 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
     if not any(stream.get("codec_type") == "video" for stream in info["streams"]):
         raise ValueError("No video stream")
     duration = float(info.get("format", {}).get("duration") or 0)
-    return "mp4", duration if math.isfinite(duration) and duration > 0 else None
+    return duration if math.isfinite(duration) and duration > 0 else None

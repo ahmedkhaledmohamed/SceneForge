@@ -21,7 +21,7 @@ function CheckSubmission({ jobId, index, receipt }: {
   const check = useQuery({
     queryKey: ["submission-status", prof, slug, jobId, index],
     queryFn: () => api.submissionStatus(prof, slug, jobId, index),
-    enabled: !!receipt.job_id && (!!restorable || !!receipt.shared_hold) && receipt.provider === "OpenRouter",
+    enabled: !!receipt.job_id && (!!restorable || !!receipt.shared_hold) && ["OpenRouter", "WaveSpeed"].includes(receipt.provider),
     refetchInterval: query => query.state.data?.status === "pending" && !query.state.error ? 30000 : false,
     refetchOnWindowFocus: false, staleTime: 15000, retry: false,
   });

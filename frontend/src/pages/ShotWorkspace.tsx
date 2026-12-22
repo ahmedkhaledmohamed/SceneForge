@@ -445,7 +445,7 @@ export default function ShotWorkspace(props: Props) {
   const denied = profile?.can_generate === false;
   const canAssist = Object.keys(p.assistant_models ?? {}).length > 0;
   const unsupported = p.private_beta && info && info.backend !== "fake" &&
-    (!!info.preview_reason || !(p.beta_media && info.backend === "openrouter" && (info.variable === false || info.planned_price != null)));
+    (!!info.preview_reason || !(p.beta_media && (info.backend === "openrouter" || info.backend === "wavespeed") && (info.variable === false || info.planned_price != null)));
   const blocked = unsupported || (budgetPending && info?.backend !== "fake") || (!video && !!direction) ||
     locked || denied || noPrice || over || (video ? !!unsupportedMotion ||
       (textOnly ? !info?.supports_text_video || !!movement.end || ![text, movement.subject, movement.camera].some(v => v?.trim())
@@ -1060,7 +1060,7 @@ export default function ShotWorkspace(props: Props) {
                       if (!blocked && (e.metaKey || e.ctrlKey) && e.key === "Enter") run(generate);
                     }}
                   />
-                  {video && info?.backend === "openrouter" &&
+                  {video && (info?.backend === "openrouter" || info?.backend === "wavespeed") &&
                     <MotionCues text={text} disabled={locked}
                       edit={text => setDrafts({ ...drafts, [key]: { text, base: draft?.base ?? saved } })} />}
                   {shot && !video && (
@@ -1104,6 +1104,8 @@ export default function ShotWorkspace(props: Props) {
                           detail:estimateFor(seconds, n)}))} onChange={n => setVariations(Number(n))} />
                     )}
                   </div>
+                  {info?.backend === "wavespeed" &&
+                    <small>WaveSpeed receives your starting image and prompt for a silent four-second clip.</small>}
                   {video && priced?.backend === "openrouter" &&
                     <ClipModes model={priced} seconds={seconds} change={setLength} disabled={locked}
                       quote={s => estimateFor(s, 1)} />}

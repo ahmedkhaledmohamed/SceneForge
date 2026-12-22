@@ -45,7 +45,7 @@ export function ModelPills({ kind, value, onChange, duration }: {
         style={{ width: "100%", maxWidth: "100%" }} onChange={e => onChange(e.target.value)}>
         {!selected && <option disabled value={value}>{models ? (kind === "video" && value === "auto" ? "Automatic selection" : value + " unavailable · choose a model") : "Loading models…"}</option>}
         {providers.map(provider => (
-          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider === "local" ? "On this server" : provider === "fake" ? "Free previews" : provider}>
+          <optgroup key={provider} label={provider === "openrouter" ? "OpenRouter" : provider === "wavespeed" ? "WaveSpeed" : provider === "local" ? "On this server" : provider === "fake" ? "Free previews" : provider}>
             {entries.filter(([, m]) => (m.backend ?? "Demo") === provider).map(([key, m]) => {
               const seconds = duration && m.estimates?.[duration] !== undefined
                 ? duration : m.default_seconds ?? 5;
@@ -91,6 +91,8 @@ const makers: Record<string, string> = {
 export function reviewName(key: string) {
   if (key === "fake-image") return "Layout preview (non-AI)";
   if (key === "fake-video") return "Camera preview (non-AI)";
+  if (key === "seedance-mini-480p") return "Seedance 2.0 Mini · 480p draft";
+  if (key === "seedance-mini-720p") return "Seedance 2.0 Mini · 720p";
   if (key === "flux-3-klein") return "FLUX 3 Image Klein";
   if (key === "seedream-5-flash") return "Seedream 5.0 Flash";
   if (key === "grok-imagine-1.5-lite") return "Grok Imagine 1.5 Lite";
@@ -195,7 +197,7 @@ export function ModelCatalog({ kind, value, duration, remaining, onChange, proje
     const estimate = (plannedPrice(model, seconds, refs) + extra) * count;
     const expired = model.expires_at != null && model.expires_at * 1000 <= Date.now();
     const noPrice = model.price_unavailable || !Number.isFinite(cost) || expired ||
-      (model.backend === "openrouter" && (!model.priced_at || models.isError));
+      ((model.backend === "openrouter" || model.backend === "wavespeed") && (!model.priced_at || models.isError));
     const backend = model.backend ?? "";
     const info = directory.data;
     const catalog = info?.catalog[model.kind];

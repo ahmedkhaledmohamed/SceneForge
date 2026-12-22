@@ -564,7 +564,9 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         profile = load_profile(prof)
         keys = profile.keys
+        from ..backends.wavespeed import configured as wavespeed_configured
         configured = {
+            "wavespeed": wavespeed_configured(),
             "fake": True, "local": bool(config.ollama_model()),
             "openrouter": bool(beta_limit() if invite_only else keys.openrouter),
             "together": bool(not invite_only and keys.together),
@@ -603,7 +605,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     continue
             rate = media_rate(key)
             result[key] = {**model, **rate, "estimates": prices}
-            if model["backend"] == "openrouter" and rate.get("priced_at"):
+            if model["backend"] in ("openrouter", "wavespeed") and rate.get("priced_at"):
                 result[key]["expires_at"] = rate["priced_at"] + TTL
                 trial = config.MEDIA_TRIALS.get((model["backend"], model["id"]))
                 if trial and trial["revision"] == rate.get("route_revision"):
@@ -622,7 +624,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             elif rate.get("price_expired"):
                 result[key]["preview_reason"] = "The price expired. Refresh models before generating."
             elif invite_only and model["backend"] != "fake":
-                if model["backend"] != "openrouter":
+                if model["backend"] not in ("openrouter", "wavespeed"):
                     reason = "This provider isn’t connected to the private beta."
                 elif not rate.get("priced_at") or not prices:
                     reason = "A current price couldn’t be verified."
@@ -2713,7 +2715,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 raise _err(400, "invalid", catalog[key]["preview_reason"])
             rate = media_rate(key)
             stamp = rate.get("priced_at")
-            if config.MODELS[key]["backend"] == "openrouter" and (
+            if config.MODELS[key]["backend"] in ("openrouter", "wavespeed") and (
                 not stamp or not 0 <= time.time() - stamp < TTL
             ):
                 raise _err(400, "invalid", "Refresh the model price before generating.")
@@ -3568,7 +3570,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             status, result = inspect_submission(load_profile(prof), submission)
         except Exception:
             raise _err(502, "provider", "Could not verify status. Check provider activity.") from None
-        if submission["provider"] == "OpenRouter" and status in ("completed", "failed"):
+        if submission["provider"] in ("OpenRouter", "WaveSpeed") and status in ("completed", "failed"):
             amount = usage_metadata(result).get("cost_usd")
             project = load_project(prof, slug)
             cost = project.submission_cost(submission.get("attempt"))
@@ -3613,7 +3615,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         require_owner(request, prof)
         receipt = saved_submission(prof, slug, job_id, index, request, billing=True)
-        if invite_only and receipt["provider"] == "OpenRouter":
+        if invite_only and receipt["provider"] in ("OpenRouter", "WaveSpeed"):
             raise _err(409, "pending", "Shared charges require provider verification.")
         project = load_project(prof, slug)
         cost = project.submission_cost(receipt.get("attempt"))
@@ -4010,7 +4012,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             else:
                 role = "start"
         settings = {"frame_role": role, "aspect": project.settings.aspect}
-        if route["backend"] == "openrouter":
+        if route["backend"] in ("openrouter", "wavespeed"):
             settings["resolution"] = route.get("resolutions", ["720p"])[0]
             settings["quality"] = route.get("quality")
         else:
@@ -4096,7 +4098,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             rates = [config.resolve_model(key, "video") for key in quote["models"]]
             for rate in rates:
                 stamp = rate.get("priced_at")
-                if rate["backend"] == "openrouter" and (not stamp or not 0 <= time.time() - stamp < TTL):
+                if rate["backend"] in ("openrouter", "wavespeed") and (not stamp or not 0 <= time.time() - stamp < TTL):
                     raise _err(409, "expired", "Refresh video prices before generating.")
                 if stamp:
                     stamps.append(stamp)
@@ -4106,7 +4108,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 quote["planned_usd"] = round(quote["unit_usd"] - margin * clip.seconds, 8)
             cost = round(cost + quote["unit_usd"], 8)
             source = clip.source_images[0] if clip.source_images else None
-            if not source and model == "local-camera":
+            if not source and (model == "local-camera" or rates[0]["backend"] == "wavespeed"):
                 raise _err(400, "invalid", f"Choose a still image for {clip.id}.")
             if source is not None:
                 review_video_source(project, source, clip.id, digests)

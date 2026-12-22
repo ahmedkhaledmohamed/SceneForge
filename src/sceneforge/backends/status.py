@@ -27,6 +27,16 @@ def inspect_submission(profile, submission: dict):
         client = RunPodClient(endpoint, config.runpod_api_key(profile))
         result = client.status(job_id)
         raw = result.get("status")
+    elif provider == "WaveSpeed":
+        from ..beta_budget import reconcile, recovery_key
+        from .wavespeed import prediction
+
+        recovery_key(profile, submission)
+        result = prediction(job_id)
+        raw = result["status"]
+        amount = result.get("usage", {}).get("cost")
+        if amount is not None:
+            reconcile(submission, amount)
     elif provider == "OpenRouter":
         from .openrouter_video import video_status
 
