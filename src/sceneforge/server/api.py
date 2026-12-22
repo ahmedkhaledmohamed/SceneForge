@@ -698,7 +698,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                              file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
         import hashlib
         import time
-        from datetime import UTC, datetime, timedelta
+        from datetime import UTC, datetime
 
         preview = request.url.path.endswith("/estimate")
         if mode not in ("image", "video"):
@@ -738,9 +738,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             original = find_or_404(project.find_clip, repeat_clip)
             saved = video_brief(original.meta.get("video_input") or {})
             if (original.status != "completed" or (original.model != model and remix_motion is None) or not saved
-                    or len(original.source_images) != 1 or saved[1]["frame_role"] not in ("start", "reference")
-                    or original.created_at <= (datetime.now(UTC) - timedelta(hours=24)).isoformat()):
-                raise _err(409, "changed", "Choose a recent clip with its original frame and settings.")
+                    or len(original.source_images) != 1 or saved[1]["frame_role"] not in ("start", "reference")):
+                raise _err(409, "changed", "Choose a clip with its original frame and settings.")
             aspect = saved[1]["aspect"]
             if aspect not in config.ASPECTS:
                 raise _err(409, "changed", "The original format is no longer supported.")
@@ -753,12 +752,10 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             scene = Scene(id=scene_id, description=prompt or "quick generation")
             source = None
             if start_image:
-                # Only recent results in this profile can be selected. The video
+                # Only saved results in this profile can be selected. The video
                 # review binds the file contents to the price and confirmation.
-                cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
-                if not any(img.file == start_image and img.created_at > cutoff
-                           for sc in project.scenes for img in sc.images):
-                    raise _err(409, "changed", "This image is no longer available. Choose a recent result.")
+                if not any(img.file == start_image for sc in project.scenes for img in sc.images):
+                    raise _err(409, "changed", "This image is no longer available. Choose another result.")
                 source = start_image
             elif file and file.filename:
                 folder = project.scene_refs_dir(scene) if mode == "image" else project.root / "uploads"
@@ -847,8 +844,6 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     @router.get("/profiles/{prof}/quick-generate/results")
     def quick_results(prof: str):
-        from datetime import UTC, datetime, timedelta
-
         from ..pricing import profile_total
         profile = load_profile(prof)
         root = profile.projects_dir / "_quick"
@@ -862,11 +857,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             balances["project_remaining"] = max(0, project.budget_usd - project.spent_usd)
 
         job = jobs.get(root)
-        # Filter expired entries without overwriting worker progress during polling.
-        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
-        project.scenes = [s for s in project.scenes
-                          if any(img.created_at > cutoff for img in s.images) or not s.images]
-        project.clips = [c for c in project.clips if c.created_at > cutoff]
+        # Bound the response without expiring saved work or hiding picks after a new batch.
+        def recent_with_picks(rows, flag):
+            rows.sort(key=lambda row: row["created_at"], reverse=True)
+            picks = [row for row in rows if row[flag]][:20]
+            files = {row["file"] for row in rows[:20]}
+            selected = rows[:20] + [row for row in picks if row["file"] not in files]
+            for row in selected:
+                row.update(result_cost(project, row.pop("_meta")))
+            return selected
 
         images = []
         for scene in project.scenes:
@@ -880,7 +879,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "prompt": img.prompt,
                     "model": img.model,
                     "favorite": img.meta.get("favorite") is True,
-                    **result_cost(project, img.meta),
+                    "_meta": img.meta,
                     "created_at": img.created_at,
                 })
         clips = []
@@ -897,17 +896,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "camera": clip.meta.get("camera"),
                     "output_size": clip.meta.get("output_size"),
                     "duration_s": clip.duration_s,
-                    **result_cost(project, clip.meta),
+                    "_meta": clip.meta,
                     "created_at": clip.created_at,
                 })
-        images.sort(key=lambda x: x["created_at"], reverse=True)
-        clips.sort(key=lambda x: x["created_at"], reverse=True)
-        return {"images": images[:20], "clips": clips[:20], "job": job.summary(project) if job else None, **balances}
+        return {"images": recent_with_picks(images, "favorite"), "clips": recent_with_picks(clips, "kept"),
+                "total_usd": project.spent_usd, "job": job.summary(project) if job else None, **balances}
 
     @router.post("/profiles/{prof}/quick-generate/save-to-project", dependencies=project_write)
     def save_quick_to_project(prof: str, payload: dict):
         import shutil
-        from datetime import UTC, datetime, timedelta
         from uuid import uuid4
 
         from ..project import ImageArtifact
@@ -917,12 +914,11 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 or not isinstance(file, str) or not file):
             raise _err(400, "invalid", "Choose a result and a destination project.")
         quick = load_project(prof, "_quick")
-        cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
         quick_scene, image = next(((sc, img) for sc in quick.scenes for img in sc.images
                                    if img.file == file), (None, None))
         video = next((c for c in quick.clips if c.file == file and c.status == "completed"), None)
         asset = image or video
-        if not asset or asset.created_at <= cutoff:
+        if not asset:
             raise _err(404, "not_found", "This result is no longer available.")
         root = project_root(prof, slug)
         if root == quick.root:

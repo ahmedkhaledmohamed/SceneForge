@@ -1558,6 +1558,9 @@ dialog.take-compare { width:min(1060px,96vw); max-width:96vw; margin:auto; borde
 .take-pair section { min-width:0; overflow-wrap:anywhere; }
 .take-pair :is(img,video) { height:min(52dvh,70vw); margin-bottom:12px; }
 .take-pair strong, .take-pair small { display:block; margin-bottom:6px; }
+.take-download { display:grid; place-items:center; min-height:42px; font-size:14px; color:var(--accent); }
+.take-pair .take-tools { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,105px),1fr)); gap:6px; }
+.take-pair .take-tools button { min-width:0; min-height:42px; padding:6px; font-size:14px; white-space:normal; }
 .take-pair p { white-space:pre-wrap; font-size:14px; }
 .take-editor .review-body { display:grid; gap:14px; align-content:start; }
 
