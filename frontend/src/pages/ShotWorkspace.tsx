@@ -1371,9 +1371,9 @@ export default function ShotWorkspace(props: Props) {
                   {!video && !noPrice && !unsupported && !denied && info &&
                     <SingleImage count={quantity} estimate={plannedPrice(info, seconds, refCount)} disabled={locked}
                       choose={() => setVariations(1)} />}
-                  {!noPrice && info?.planned_price != null && price != null &&
+                  {!noPrice && info && (info.planned_price != null || info.reference_prices) && price != null &&
                     <small>Estimated {money(quantity * (plannedPrice(info, seconds, refCount) + endFee))} · {money(quantity * price)} reserved at submission.
-                      Token charges can vary. Unconfirmed amounts stay reserved.</small>}
+                      Unconfirmed amounts stay reserved.</small>}
                   {over && <p role="alert">This request exceeds the remaining budget.</p>}
                   {denied && <p>Editing only. Ask the owner for generation access.</p>}
                   {info?.price_unavailable && (

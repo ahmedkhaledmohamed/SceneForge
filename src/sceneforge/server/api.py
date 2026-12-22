@@ -3117,7 +3117,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 allowance = planning_allowance(profile, [row["prompt"]]) if enhancement else 0
                 text += allowance
                 expected = price
-                if rate.get("planned_price") is not None and len(quote["models"]) == 1:
+                if len(quote["models"]) == 1 and (rate.get("reference_prices") or rate.get("planned_price") is not None):
                     prices = rate.get("reference_prices")
                     expected = prices[len(row["references"])] if prices else rate["planned_price"]
                 row.update(max_usd=round(price + allowance, 8), predicted_usd=round(expected + allowance, 8))
@@ -3132,7 +3132,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             estimate["serial"] = True
             estimate["route_revision"] = config.resolve_model(model_key, "image").get("route_revision")
         rate = config.resolve_model(model_key, "image")
-        if rate.get("planned_price") is not None and len(quote["models"]) == 1:
+        if len(quote["models"]) == 1 and (rate.get("reference_prices") or rate.get("planned_price") is not None):
             prices = rate.get("reference_prices")
             estimate["planned_usd"] = round(sum(
                 row["images"] * (prices[len(row["references"])] if prices else rate["planned_price"])
