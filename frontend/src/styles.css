@@ -1587,3 +1587,15 @@ dialog.inline-library { position:relative; inset:auto; width:100%; max-width:non
   .quick-recent, dialog.inline-library { scroll-margin-top:92px; }
   .inline-library header { top:78px; }
 }
+
+.draft-sync { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:-4px 0 14px; }
+.draft-sync small { color:var(--taupe); font-size:13px; margin-right:auto; overflow-wrap:anywhere; }
+.quick-create .draft-sync button.ghost { font-size:13px; min-height:36px; padding:6px 10px; }
+.quick-idea button.memory-open { align-self:flex-start; display:flex; align-items:center; gap:8px; }
+.quick-memory .review-body :is(form, label, section) { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+.quick-memory .review-body section { display:block; padding:14px 0; border-top:1px solid var(--stroke); }
+.quick-memory form img { width:100%; height:21dvh; object-fit:contain; background:#101012; border-radius:10px; }
+.quick-memory :is(input, textarea) { font-size:16px; width:100%; min-width:0; }
+.quick-memory .memory-views { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr)); gap:10px; margin-top:10px; }
+.quick-memory .memory-views button { display:grid; gap:8px; font-size:14px; padding:6px; }
+.quick-memory .memory-views img { width:100%; height:120px; object-fit:contain; background:#101012; border-radius:6px; }

@@ -673,6 +673,90 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
     # ------------------------------------------------ quick generate
 
+    # Keep private uploads outside the profile media tree, including on shared profiles.
+    def draft_root(prof: str) -> Path:
+        return home / ".quick-drafts" / hashlib.sha256(prof.encode()).hexdigest()
+
+    def creator_draft(prof: str, request: Request) -> Path:
+        actor = get_user(request)["id"]
+        return draft_root(prof) / hashlib.sha256(actor.encode()).hexdigest()
+
+    def read_draft(root):
+        path = root / "draft.json"
+        return json.loads(path.read_text()) if path.is_file() else {"revision": "", "files": {}, "state": None}
+
+    @router.get("/profiles/{prof}/quick-draft")
+    def get_draft(prof: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "private, no-store"
+        return read_draft(creator_draft(prof, request))
+
+    @router.get("/profiles/{prof}/quick-draft/{mode}")
+    def draft_reference(prof: str, request: Request, mode: str, revision: str):
+        root = creator_draft(prof, request)
+        saved = read_draft(root)
+        if saved["revision"] != revision or mode not in saved["files"]:
+            raise _err(409, "changed", "Reopen the draft to load its current reference.")
+        return media_response(root, saved["files"][mode])
+
+    @router.post("/profiles/{prof}/quick-draft", dependencies=profile_write)
+    async def save_draft(prof: str, request: Request, revision: str = Form(""), state: str = Form(""),
+                         image: Annotated[UploadFile | None, File()] = None,
+                         video: Annotated[UploadFile | None, File()] = None,
+                         keep_image: bool = Form(False), keep_video: bool = Form(False)):
+        root = creator_draft(prof, request)
+        old = read_draft(root)
+        if revision != old["revision"]:
+            raise _err(409, "changed", "Another tab or device saved a newer draft. Reload to use it.")
+        try:
+            if len(state) > 64000:
+                raise ValueError
+            data = json.loads(state) if state else None
+            if data is not None:
+                json.dumps(data, allow_nan=False)
+                if (data["mode"] not in ("image", "video")
+                        or ("duration" in data and type(data["duration"]) is not int)
+                        or data["options"] not in (1, 2, 3, 4, 8)
+                        or any(type(data[k]) is not bool for k in ("useCharacter", "useStyle", "useDirection"))):
+                    raise ValueError
+                for field in ("choices", "against"):
+                    if not isinstance(data[field], dict) or not all(isinstance(v, str) for v in data[field].values()):
+                        raise TypeError
+                for key in ("image", "video"):
+                    draft = data["drafts"][key]
+                    if not isinstance(draft["prompt"], str) or draft.get("aspect") not in (None, *config.ASPECTS):
+                        raise TypeError
+                    source = draft.get("source")
+                    if source is not None:
+                        if key != "video" or video or keep_video:
+                            raise ValueError
+                        project = load_project(prof, "_quick")
+                        draft["source"] = next(
+                            {"file": img.file, "scene_id": sc.id, "model": img.model, "index": index}
+                            for sc in project.scenes for index, img in enumerate(sc.images) if img.file == source["file"]
+                        )
+        except (ValueError, TypeError, KeyError, StopIteration, RecursionError) as exc:
+            raise _err(400, "invalid", "Check the draft and its starting frame.") from exc
+
+        root.mkdir(parents=True, exist_ok=True)
+        files = {}
+        with ExitStack() as cleanup:
+            if data is not None:
+                for key, upload, keep in (("image", image, keep_image), ("video", video, keep_video)):
+                    if upload:
+                        path = await save_upload(upload, root, root=root)
+                        cleanup.callback(path.unlink, missing_ok=True)
+                        files[key] = path.name
+                    elif keep and key in old["files"]:
+                        files[key] = old["files"][key]
+            saved = {"revision": secrets.token_hex(16), "state": data, "files": files}
+            temporary = root / "draft.tmp"
+            temporary.write_text(json.dumps(saved, allow_nan=False))
+            temporary.replace(root / "draft.json")
+            cleanup.pop_all()
+        for name in set(old["files"].values()) - set(files.values()):
+            (root / name).unlink(missing_ok=True)
+        return {"revision": saved["revision"]}
+
     def _quick_project(prof: str) -> Project:
         """Get or create the _quick scratch project for standalone generation."""
         root = profile_root(prof) / "projects" / "_quick"
@@ -1241,6 +1325,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     raise _err(409, "busy", "Wait for all projects to finish before deleting this profile.")
                 locks.enter_context(lock)
                 project_for_deletion(path.parent)
+            if draft_root(prof).exists():
+                shutil.rmtree(draft_root(prof))
             shutil.rmtree(root)
         return {"deleted": prof}
 

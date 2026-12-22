@@ -193,6 +193,25 @@ export const api = {
   dashboard: () => request<DashboardData>("/dashboard"),
 
   // quick generate
+  quickDraft: async <T,>(prof: string) => {
+    const path = `/profiles/${prof}/quick-draft`;
+    const token = getAuthToken();
+    const data = await request<{revision: string; state: T | null; files: Record<string, string>}>(path);
+    const files: Record<string, File> = {};
+    for (const [kind, name] of Object.entries(data.files)) {
+      checkSession(token);
+      const res = await fetch(`${API_BASE}${path}/${kind}?revision=${data.revision}`, {
+        headers: { Authorization: "Bearer " + token }, cache: "no-store",
+      });
+      if (!res.ok) throw new Error("Couldn’t restore the draft reference. Reload to try again.");
+      const blob = await res.blob();
+      checkSession(token);
+      files[kind] = new File([blob], name, { type: blob.type });
+    }
+    return { revision: data.revision, state: data.state, files };
+  },
+  saveQuickDraft: (prof: string, form: FormData) =>
+    request<{revision: string}>(`/profiles/${prof}/quick-draft`, { method: "POST", body: form }),
   quickEstimate: (prof: string, form: FormData) =>
     request<{
       comparison?: { model: string; cost_usd: number; planned_usd: number; resolution?: string }[];
