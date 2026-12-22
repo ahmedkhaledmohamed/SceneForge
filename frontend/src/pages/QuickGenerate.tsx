@@ -26,7 +26,16 @@ export default function QuickGenerate() {
 
 function QuickComposer({ prof }: { prof: string }) {
   const [mode, setMode] = useState<"image" | "video">("image");
+  const [against, setAgainst] = useState<Record<string, string>>({});
+  const [history, setHistory] = useState("");
+  const [focus, setFocus] = useState("");
+  const [instruction, setInstruction] = useState("");
   const [choices, setChoices] = useState<Record<string, string>>({});
+  function chooseModel(key: string, kind: "image" | "video") {
+    setMode(kind);
+    setChoices(current => ({ ...current, [kind]: key }));
+    setAgainst(current => current[kind] === key ? { ...current, [kind]: "" } : current);
+  }
   const [drafts, setDrafts] = useState<Record<"image" | "video", Draft>>({ image: { prompt: "" }, video: { prompt: "" } });
   const { prompt, aspect, source } = drafts[mode];
   const file = source instanceof File ? source : undefined;
@@ -47,10 +56,21 @@ function QuickComposer({ prof }: { prof: string }) {
   const client = useQueryClient();
   const mutationKey = ["quick-submit", user?.id, prof];
   const submitting = useIsMutating({ mutationKey }) > 0;
+  const [secondStarted, setSecondStarted] = useState(false);
   const submission = useMutation({
     mutationKey, retry: false, networkMode: "always", gcTime: 0,
-    mutationFn: (form: FormData) => api.quickGenerate(prof, form),
+    mutationFn: async (form: FormData) => {
+      const receipt = await api.quickGenerate(prof, form);
+      if (!receipt?.started) throw new Error("Check your recent takes before submitting again.");
+      if (receipt.note) throw new Error(receipt.note);
+      if (receipt.next_clip && receipt.next_confirmation) {
+        setSecondStarted(true);
+        await api.startVideoBatch(prof, "_quick", { cid: receipt.next_clip, action: "generate" },
+          { confirmation: receipt.next_confirmation });
+      }
+    },
     onSettled: async () => {
+      setSecondStarted(false);
       await Promise.all([
         client.invalidateQueries({ queryKey: ["quick-results", prof] }),
         client.invalidateQueries({ queryKey: ["generation-library", prof] }),
@@ -87,23 +107,39 @@ function QuickComposer({ prof }: { prof: string }) {
   const model = choices[mode] ?? (mode === "image" ? profile?.defaults.image_model : profile?.defaults.video_model) ?? "";
   const character = profile?.characters.find(c => c.main) ?? profile?.characters[0];
   const format = aspect || profile?.defaults.aspect || "9:16";
-  const count = mode === "image" ? options : 1;
+  const second = against[mode] ?? "";
+  const count = mode === "image" && !second ? options : 1;
   const entry = models?.[model];
   const refs = Number(!!source) + (mode === "image" && useCharacter ? character?.reference_images.length ?? 0 : 0);
   const chosenDuration = mode === "video" && duration && entry?.estimates[duration] != null ? duration : undefined;
   const seconds = chosenDuration ?? entry?.default_seconds ?? 5;
   const estimated = entry && plannedPrice(entry, seconds, Math.min(refs, entry.max_refs ?? 0));
   const stale = entry?.expires_at != null && entry.expires_at * 1000 <= Date.now();
+  const alternatives = Object.entries(models ?? {}).flatMap(([key, m]) => {
+    if (!entry || key === model || m.kind !== mode || m.preview_reason || m.price_unavailable ||
+        (entry.backend === "fake") !== (m.backend === "fake") ||
+        (m.expires_at && m.expires_at * 1000 <= Date.now()) ||
+        ((m.backend === "openrouter" || m.backend === "wavespeed") && !m.priced_at) ||
+        (m.aspect_ratios?.length && !m.aspect_ratios.includes(format)) ||
+        (mode === "image" && refs > Math.min(entry.max_refs ?? 0, m.max_refs ?? 0)) ||
+        (mode === "video" && (m.supports_i2v === false || entry.supports_i2v === false ||
+          !!entry.reference_only !== !!m.reference_only))) return [];
+    const price = plannedPrice(m, seconds, refs);
+    if (!Number.isFinite(price) || !Number.isFinite(m.estimates[seconds])) return [];
+    return [{ value: key, label: reviewName(key), detail: price ? "+" + formatUsd(price) : "Free",
+      price, max: m.estimates[seconds] }];
+  });
+  const extra = alternatives.find(option => option.value === second);
   const total = estimated != null && Number.isFinite(estimated) && !entry?.price_unavailable && !stale &&
-    !((entry?.backend === "openrouter" || entry?.backend === "wavespeed") && (modelsFailed || !entry.priced_at)) ? estimated * count : undefined;
+    !((entry?.backend === "openrouter" || entry?.backend === "wavespeed") && (modelsFailed || !entry.priced_at)) ? estimated * count + (extra?.price ?? 0) : undefined;
   function clipQuote(length: number) {
     if (!entry || total == null || entry.preview_reason) return "Price unavailable";
     const price = plannedPrice(entry, length, refs);
     return price === 0 ? "Free" : "~" + formatUsd(price);
   }
   const resultsQuery = useQuery({
-    queryKey: ["quick-results", prof],
-    queryFn: () => api.quickResults(prof),
+    queryKey: ["quick-results", prof, history],
+    queryFn: () => api.quickResults(prof, history),
     refetchInterval: query => query.state.data?.job?.status === "running" ? 2000 :
       query.state.data?.profile_remaining != null || query.state.data?.project_remaining != null ? 30000 : false,
   });
@@ -120,6 +156,7 @@ function QuickComposer({ prof }: { prof: string }) {
   const [keepers, setKeepers] = useState(false);
   const repeatImage = useGenerationReview(() => {
     setKeepers(false);
+    void client.invalidateQueries({ queryKey: ["quick-results", prof] });
     editor.current?.close();
     void resultsQuery.refetch();
     void refreshBudget();
@@ -131,7 +168,7 @@ function QuickComposer({ prof }: { prof: string }) {
     mutationFn: (item: typeof recent[number]) => "scene_id" in item
       ? api.favoriteImage(prof, "_quick", item.scene_id, item.file, item.created_at, !item.favorite)
       : api.keepClip(prof, "_quick", item.id, !item.kept, item),
-    onSuccess: async () => { await Promise.all([resultsQuery.refetch(), client.invalidateQueries({ queryKey: ["analytics", prof] })]); },
+    onSuccess: async () => { await Promise.all([client.invalidateQueries({ queryKey: ["quick-results", prof] }), client.invalidateQueries({ queryKey: ["analytics", prof] })]); },
     onError: error => toastError(error.message), retry: false,
   });
   const newest = recent[0]?.file;
@@ -172,10 +209,11 @@ function QuickComposer({ prof }: { prof: string }) {
   const shared = budget === null ? Infinity : budget?.remaining;
   const remaining = budgetError || budget?.unavailable || shared == null || !results || resultsQuery.isError
     ? undefined : Math.min(shared, results.profile_remaining ?? Infinity, results.project_remaining ?? Infinity);
-  const reservation = (entry?.estimates[seconds] ?? Infinity) * count;
+  const reservation = (entry?.estimates[seconds] ?? Infinity) * count + (extra?.max ?? 0);
   const problem = profile?.can_generate === false ? "The profile owner needs to allow generation in Settings." :
     !models ? (modelsFailed ? "Couldn’t load models. Open the catalog to refresh." : "Checking prices…") :
     entry?.kind !== mode ? "Choose an available model." :
+    second && !extra ? "Choose a compatible second model or switch back to one model." :
     entry.preview_reason || (total == null || !Number.isFinite(reservation) ? "Price unavailable. Refresh the model catalog." :
       entry.aspect_ratios?.length && !entry.aspect_ratios.includes(format) ? "Choose a format supported by this model." :
       reservation > 0 && remaining == null ? (budgetError || budget?.unavailable || resultsQuery.isError ?
@@ -186,7 +224,7 @@ function QuickComposer({ prof }: { prof: string }) {
 
   const visible = keepers ? recent.filter(item => "scene_id" in item ? item.favorite : item.kept) : recent;
   const remixRoutes = Object.entries(models ?? {}).filter(([, m]) =>
-    remix && m.kind === ("scene_id" in remix ? "image" : "video") &&
+    remix && (!focus || "id" in remix || !!m.max_refs) && m.kind === ("scene_id" in remix ? "image" : "video") &&
     (m.kind !== "video" || m.supports_i2v !== false) && !m.preview_reason && !m.price_unavailable &&
     (!m.expires_at || m.expires_at * 1000 > Date.now()) && ((m.backend !== "openrouter" && m.backend !== "wavespeed") || !!m.priced_at))
     .map(([key, m]) => {
@@ -206,6 +244,8 @@ function QuickComposer({ prof }: { prof: string }) {
   function remixButton(item: Take) {
     return <button className="ghost" disabled={generating || profile?.can_generate === false} onClick={() => {
       setPair(undefined);
+      setFocus("");
+      setInstruction("");
       setRemix(item);
       setRevision(item.prompt);
       setRoute(item.model);
@@ -225,6 +265,12 @@ function QuickComposer({ prof }: { prof: string }) {
       <DownloadTake prof={prof} item={item} />
     </div>;
   }
+  function showHistory(file: string) {
+    setAnchor(undefined);
+    setKeepers(false);
+    setHistory(file);
+    gallery.current?.scrollIntoView({ block: "start" });
+  }
   function parentOf(item: Take) {
     return item.parent ? recent.find(other => "scene_id" in item
       ? other.file === item.parent : "id" in other && other.id === item.parent) : undefined;
@@ -240,6 +286,26 @@ function QuickComposer({ prof }: { prof: string }) {
 
   async function repeat(item: Take, change?: { text: string; model: string }) {
     if (generating || review) return;
+    if (change && focus && "scene_id" in item) {
+      const form = new FormData();
+      form.set("mode", "image");
+      form.set("vary_image", item.file);
+      form.set("aspect", item.aspect!);
+      form.set("model", change.model);
+      form.set("prompt", change.text);
+      setChecking(true);
+      try {
+        const estimate = await api.quickEstimate(prof, form);
+        setFrameStatus(undefined);
+        setReview({ profile: prof, form, estimate, frame: media(prof, "_quick", item.file) });
+        dialog.current?.showModal();
+      } catch (error) {
+        toastError(String(error));
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
     if ("scene_id" in item) {
       const model = change?.model ?? item.model;
       repeatImage.open(() => api.upgradeImage(prof, "_quick", item.scene_id, item.index,
@@ -282,6 +348,7 @@ function QuickComposer({ prof }: { prof: string }) {
       const form = new FormData();
       form.set("prompt", prompt);
       form.set("model", model);
+      if (second) form.set("compare_model", second);
       form.set("mode", mode);
       form.set("aspect", format);
       form.set("options", String(count));
@@ -316,12 +383,21 @@ function QuickComposer({ prof }: { prof: string }) {
       review.form.set("confirmation", review.estimate.confirmation);
       await submission.mutateAsync(review.form);
       setKeepers(false);
+      if (!review.form.has("vary_image") && !review.form.has("repeat_clip")) {
+        setHistory("");
+        setAnchor(undefined);
+      }
       previousFile.current = newest ?? "";
       toastOk("Generation submitted");
     } catch (e) {
-      toastError(String(e));
+      toastError(review.form.has("compare_model")
+        ? `${String(e)} Check your saved takes before submitting another comparison.` : String(e));
     }
   };
+
+  const variation = !focus ? revision : remix && "scene_id" in remix
+    ? `Change only the ${focus.toLowerCase()}. Keep all other details of the reference image unchanged.\n${instruction.trim()}`
+    : `${revision.trim()}\nChange only the ${focus.toLowerCase()}. ${instruction.trim()}`;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -339,13 +415,20 @@ function QuickComposer({ prof }: { prof: string }) {
         reviewButton.current?.focus({ preventScroll: true });
       }}>
         {quote && row && <>
-          <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
+          <h2>Review {row.seconds ? quote.comparison ? "2 clips" : "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
           <div className="review-body">
           {review.form.has("repeat_clip") && <p>A new take using the saved frame with the settings below. Your current draft stays unchanged.</p>}
-          <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}{row.settings?.resolution && " · " + row.settings.resolution}</p>
+          {quote.comparison ? <>
+            <p>One take per model{row.seconds && ` · ${row.seconds}s each`}. Both use the same prompt and references.</p>
+            {quote.comparison.map(part => <div className="model-subtotal" key={part.model}>
+              <strong>{reviewName(part.model)} {part.resolution}</strong>
+              <span>{part.planned_usd < part.cost_usd && `~${formatUsd(part.planned_usd)} · max `}{formatUsd(part.cost_usd)}</span>
+            </div>)}
+            <small>Runs in order. If one fails, completed takes still count toward your budget.</small>
+          </> : <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}{row.settings?.resolution && " · " + row.settings.resolution}</p>}
           {review.frame && <ReviewFrame src={review.frame} onStatus={setFrameStatus}
             filename={row.source?.split("/").pop()} original={quote.frame_preview}
-            label={quote.frame_role === "reference" ? "Visual reference" : "Start frame"}
+            label={review.form.has("vary_image") ? "Original image" : quote.frame_role === "reference" ? "Visual reference" : "Start frame"}
             aspect={quote.frame_role === "start" ? quote.aspect : undefined} />}
           {waitingForFrame && (frameStatus === "error"
             ? <p role="alert">This frame couldn’t be displayed. Cancel and choose a JPEG or PNG to review it.</p>
@@ -376,18 +459,26 @@ function QuickComposer({ prof }: { prof: string }) {
           <h2>Remix {"scene_id" in remix ? "image" : "clip"}</h2>
           <div className="review-body">
             <TakeMedia prof={prof} item={remix} />
-            <label>{"scene_id" in remix ? "Image prompt" : "Motion"}
+            {("id" in remix || remix.aspect) && <Picker label="What to change" value={focus} onChange={setFocus}
+              options={[{value:"", label:"Edit full prompt"}, ...("scene_id" in remix
+                ? ["Pose", "Camera angle", "Lighting", "Background"] : ["Camera movement", "Subject motion", "Pace"])
+                .map(value => ({ value, label: value }))]} />}
+            {focus ? <label>Describe the new {focus.toLowerCase()}
+              <textarea rows={3} value={instruction} onChange={e => setInstruction(e.target.value)} maxLength={1500} />
+            </label> : <label>{"scene_id" in remix ? "Image prompt" : "Motion"}
               <textarea rows={5} value={revision} onChange={e => setRevision(e.target.value)}
                 maxLength={"scene_id" in remix ? 12000 : 4000} />
-            </label>
+            </label>}
             <Picker label="Model" value={route} onChange={setRoute} options={remixRoutes} />
             <strong>{remixRoutes.find(option => option.value === route)?.detail ?? "Choose an available model"}</strong>
-            <small>{"scene_id" in remix ? "Keep the saved references and format. Switch models to try a different finish."
+            {focus && "id" in remix && variation.length > 4000 && <small role="alert">Shorten the motion prompt to 4,000 characters.</small>}
+            {focus && <small>Other details may still change. Review the full prompt before generating.</small>}
+            <small>{focus && "scene_id" in remix ? "Use this image as the visual reference with its saved direction and format." : "scene_id" in remix ? "Keep the saved references and format. Switch models to try a different finish."
               : "Keep the original frame. If the new model needs a different duration, review its default before confirming."} The original take stays in your gallery.</small>
           </div>
           <div className="review-controls">
-            <button disabled={generating || !revision.trim() || !remixRoutes.some(option => option.value === route)}
-              onClick={() => repeat(remix, { text: revision, model: route })}>Review new take</button>
+            <button disabled={generating || !(focus ? instruction : revision).trim() || variation.length > ("id" in remix ? 4000 : 12000) || !remixRoutes.some(option => option.value === route)}
+              onClick={() => repeat(remix, { text: variation, model: route })}>Review new take</button>
             <button className="ghost" onClick={() => editor.current?.close()}>Cancel</button>
           </div>
         </>}
@@ -399,7 +490,10 @@ function QuickComposer({ prof }: { prof: string }) {
         <button className="ghost" onClick={() => browse()}><Icon name="grid" /> Library</button>
       </div>
       {submitting && <p className="quick-progress" role="status">
-        Generating in this tab. You can browse the gallery or write your next prompt.
+        {secondStarted ? "First clip saved. Generating the second clip…" :
+          submission.variables?.get("compare_model") && submission.variables.get("mode") === "video"
+            ? "Keep this tab open so the second clip can start after the first."
+            : "Generating in this tab. You can browse the gallery or write your next prompt."}
       </p>}
       <section className="quick-composer" aria-label="Quick generation">
         <div className="quick-idea">
@@ -459,13 +553,13 @@ function QuickComposer({ prof }: { prof: string }) {
           <div className="studio quick-catalog">
             <ModelCatalog quick={{profile: prof, aspect: format}} kind={mode} value={model} quantity={count} duration={chosenDuration}
               refs={refs} textOnly={false} endFrame={false} remaining={remaining}
-              onChange={(key, kind) => { setMode(kind); setChoices({ ...choices, [kind]: key }); }} />
+              onChange={chooseModel} />
           </div>
           <div className="quick-settings">
             <Picker label="Format" value={format} onChange={aspect => edit({ aspect })} options={[
               {value:"9:16", label:"9:16 portrait"}, {value:"16:9", label:"16:9 landscape"},
             ]} />
-            {mode === "image" && <Picker label="Variations" value={String(options)} onChange={v => setOptions(Number(v))}
+            {mode === "image" && !second && <Picker label="Variations" value={String(options)} onChange={v => setOptions(Number(v))}
               options={[1,2,3,4,8].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images")}))} />}
             {mode === "video" && entry && Object.keys(entry.estimates).length > 1 &&
               <Picker label="Clip length" value={String(seconds)} onChange={v => setDuration(Number(v))}
@@ -473,6 +567,12 @@ function QuickComposer({ prof }: { prof: string }) {
                   value, label: value + "s", detail: clipQuote(Number(value)),
                 }))} />}
           </div>
+          {(!!alternatives.length || !!second) && <div className="quick-compare-model">
+            <Picker label="Compare models" value={second} disabled={generating}
+              options={[{value:"", label:second ? "Use primary model only" : "Compare with another model"}, ...alternatives]}
+              onChange={key => setAgainst({ ...against, [mode]: key })} />
+            {extra && <small>{mode === "image" ? "One image per model" : `One ${seconds}s clip per model`} · {reviewName(model)} + {extra.label}</small>}
+          </div>}
           {mode === "image" && entry?.backend === "openrouter" && !modelsFailed &&
             <div className="clip-modes" role="group" aria-label="Image presets">
               {([["Draft", "flux-3-klein"], ["Standard", "seedream-5-flash"], ["Final", "flux-3.1"]] as const)
@@ -484,12 +584,12 @@ function QuickComposer({ prof }: { prof: string }) {
                   const cost = plannedPrice(route, 5, refs) * count;
                   if (!Number.isFinite(cost)) return null;
                   return <button key={key} type="button" aria-pressed={model === key}
-                    title={reviewName(key)} onClick={() => setChoices(current => ({ ...current, image: key }))}>
+                    title={reviewName(key)} onClick={() => chooseModel(key, "image")}>
                     <strong>{label}</strong><span>{reviewName(key)} · {formatUsd(cost)}</span>
                   </button>;
                 })}
             </div>}
-          {entry?.backend === "wavespeed" &&
+          {(entry?.backend === "wavespeed" || models?.[second]?.backend === "wavespeed") &&
             <small>WaveSpeed receives your starting image and prompt for a silent four-second clip.</small>}
           {mode === "video" && entry?.backend === "openrouter" &&
             <ClipModes model={entry} seconds={seconds} change={setDuration} quote={clipQuote} disabled={generating} />}
@@ -503,7 +603,7 @@ function QuickComposer({ prof }: { prof: string }) {
           {!problem && entry?.variable && <small>Usage can change the final charge. Check the reservation before you confirm.</small>}
           {entry && reservation > 0 && (budgetError || budget?.unavailable || resultsQuery.isError) &&
             <button type="button" className="ghost" onClick={() => { refreshBudget(); resultsQuery.refetch(); }}>Check budget again</button>}
-          {total != null && !entry?.preview_reason && !modelsFailed && <SingleImage count={count} estimate={estimated}
+          {!second && total != null && !entry?.preview_reason && !modelsFailed && <SingleImage count={count} estimate={estimated}
             disabled={generating} choose={() => setOptions(1)} />}
           {mode === "image" && entry && refs > (entry.max_refs ?? 0) &&
             <small className="reference-warning">{entry.max_refs ? "Only " + entry.max_refs + " of " + refs +
@@ -513,8 +613,8 @@ function QuickComposer({ prof }: { prof: string }) {
             {!resultsQuery.isError && results?.project_remaining != null && <small>Quick Generate remaining <b>{formatUsd(results.project_remaining)}</b></small>}
             {budget && !budgetError && !budget.unavailable && <small>Shared budget remaining <b>{formatUsd(budget.remaining)}</b></small>}
             <button ref={reviewButton} aria-live="polite" onClick={handleGenerate} disabled={generating || !available || !profile || !ready}>
-              {running || submitting ? "Generating…" : checking ? "Checking price…" : "Review"}
-              {!generating && total != null && !entry?.preview_reason &&
+              {running || submitting ? "Generating…" : checking ? "Checking price…" : extra ? "Review both" : "Review"}
+              {!generating && (!second || extra) && total != null && !entry?.preview_reason &&
                 <span> · {total === 0 ? "Free" : "~" + formatUsd(total)}</span>}
             </button>
           </div>
@@ -525,11 +625,14 @@ function QuickComposer({ prof }: { prof: string }) {
           workspace={{ initialFile: library.file, useImage: (source, kind) => reuse(kind, { source }),
             usePrompt: (prompt, kind) => reuse(kind, { prompt }) }} /> : <>
         <div className="quick-heading">
-          <h2>Recent takes</h2>
-          <button className="ghost" onClick={() => browse()}>All projects <Icon name="right" /></button>
+          <h2>{history ? "Take history" : "Recent takes"}</h2>
+          {history && <button className="ghost" onClick={() => showHistory("")}>Back to recent</button>}
+          {!history && <button className="ghost" onClick={() => browse()}>All projects <Icon name="right" /></button>}
         </div>
         <small>{results?.total_usd != null && <>Quick Generate total including holds · {formatUsd(results.total_usd)}<br /></>}
-          Latest 20 images and 20 clips, plus up to 20 favorites and 20 kept clips. Find older takes in Library.</small>
+          {history ? "Original batch, variations and clips from these frames." :
+            "Latest 20 images and 20 clips, plus up to 20 favorites and 20 kept clips. Find older takes in Library."}</small>
+        {history && resultsQuery.isError && <p role="alert">Couldn’t load this history.</p>}
         {!!recent.length && <div className="take-tools">
           <button className="ghost" aria-pressed={keepers} onClick={() => setKeepers(!keepers)}>
             {keepers ? "Show all takes" : "Favorites & kept clips"}</button>
@@ -540,8 +643,12 @@ function QuickComposer({ prof }: { prof: string }) {
         {!!visible.length && <div className="quick-gallery">
           {visible.map(item => {
             const parent = parentOf(item);
+            const frame = "id" in item && results?.images.find(image => image.file === item.frame);
             return (
-              <article key={item.file}>
+              <article key={item.file} data-selected={history === item.file}>
+                {history && <small>{history === item.file && "Selected · "}{"scene_id" in item
+                  ? `Image ${item.index + 1}${parent && "scene_id" in parent ? " from image " + (parent.index + 1) : ""}`
+                  : frame ? "Clip from image " + (frame.index + 1) : "Clip from upload"}</small>}
                 <div className="quick-preview">
                   <TakeMedia prof={prof} item={item} />
                   <button type="button" aria-label="Open large preview" onClick={() => browse(item.file)}>
@@ -571,6 +678,7 @@ function QuickComposer({ prof }: { prof: string }) {
                   reuse("video", { aspect: item.aspect, source: item });
                 }}>Use as start frame</button>}
                 {pick(item)}
+                {!history && <button className="ghost" onClick={() => showHistory(item.file)}>View history</button>}
                 <DownloadTake prof={prof} item={item} />
                 <SaveResult prof={prof} file={item.file} />
               </article>

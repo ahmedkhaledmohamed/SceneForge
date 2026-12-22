@@ -688,6 +688,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
     async def quick_generate(prof: str, request: Request,
                              prompt: str = Form(""),
                              model: str = Form("muse-image-2"),
+                             compare_model: str = Form(""), vary_image: str = Form(""),
                              mode: str = Form("image"),
                              confirmation: str = Form(""),
                              options: int = Form(1), aspect: str = Form("9:16"),
@@ -711,17 +712,26 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", "A repeat uses the saved clip inputs.")
         if mode == "video" and not repeat_clip and not start_image and not (file and file.filename):
             raise _err(400, "invalid", "Video mode requires a start image")
-        catalog = model_catalog([model]) if invite_only else {}
-        if not model or (invite_only and (model not in catalog or catalog[model].get("preview_reason"))):
-            raise _err(400, "invalid", "Choose an available model with verified pricing.")
+        if compare_model and (model == compare_model or repeat_clip or options != 1 or vary_image):
+            raise _err(400, "invalid", "Compare two different models with one take each.")
+        if vary_image and (mode != "image" or file or options != 1):
+            raise _err(400, "invalid", "Choose one saved image for a variation.")
+        keys = [model, compare_model] if compare_model else [model]
+        catalog = model_catalog(keys) if invite_only else {}
         if aspect not in config.ASPECTS or not 1 <= options <= (8 if mode == "image" else 1):
             raise _err(400, "invalid", "Choose a supported format and up to eight images or one clip.")
-        try:
-            route = config.resolve_model(model, mode)
-        except ValueError as exc:
-            raise _err(400, "invalid", "Choose a model for this format.") from exc
-        if route.get("aspect_ratios") and aspect not in route["aspect_ratios"]:
-            raise _err(400, "invalid", "This model does not support the selected format.")
+        for key in keys:
+            if not key or (invite_only and (key not in catalog or catalog[key].get("preview_reason"))):
+                raise _err(400, "invalid", "Choose an available model with verified pricing.")
+            try:
+                route = config.resolve_model(key, mode)
+            except ValueError as exc:
+                raise _err(400, "invalid", "Choose a model for this format.") from exc
+            if route.get("aspect_ratios") and aspect not in route["aspect_ratios"]:
+                raise _err(400, "invalid", "This model does not support the selected format.")
+            if compare_model and mode == "video" and (route.get("supports_i2v") is False
+                                                      or seconds not in route.get("durations", [])):
+                raise _err(400, "invalid", "Choose a shared clip length and two image-to-video models.")
         now = int(time.time())
         issued = now
         if confirmation and not preview:
@@ -763,22 +773,37 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 cleanup.callback(dest.unlink, missing_ok=True)
                 source = str(dest.relative_to(project.root))
 
+            split_video = mode == "video" and bool(compare_model) and foreground_jobs
             if mode == "image":
-                project.saved_profile_direction = None if use_direction else Direction(mode="exclude")
-                if use_character and profile.main_character:
-                    scene.character_id = profile.main_character.id
-                if source:
-                    scene.refs.append(SceneRef(file=source, role="other", label="reference"))
-                project.style.anchor = profile.style.anchor if use_style else ""
-                project.style.suffix = profile.style.suffix if use_style else ""
-                project.scenes.append(scene)
-                estimate, todo, hashes = image_batch_plan(profile, project, {
-                    "model": model, "scene_id": scene.id, "options": options,
-                }, max_options=8)
+                payload = {"options": options}
+                if vary_image:
+                    scene = next((sc for sc in project.scenes if any(
+                        img.file == vary_image and img.meta.get("aspect") == aspect for img in sc.images)), None)
+                    if not scene:
+                        raise _err(409, "changed", "Choose a saved image with its original format.")
+                    payload.update(additional=True, refine={"file": vary_image, "instruction": prompt})
+                else:
+                    project.saved_profile_direction = None if use_direction else Direction(mode="exclude")
+                    if use_character and profile.main_character:
+                        scene.character_id = profile.main_character.id
+                    if source:
+                        scene.refs.append(SceneRef(file=source, role="other", label="reference"))
+                    project.style.anchor = profile.style.anchor if use_style else ""
+                    project.style.suffix = profile.style.suffix if use_style else ""
+                    project.scenes.append(scene)
+                plans = [image_batch_plan(profile, project, {**payload, "model": key, "scene_id": scene.id},
+                                          max_options=8) for key in keys]
+                if compare_model and (plans[0][2] != plans[1][2] or any(
+                        plan["enhancement"] or plan["rows"][0]["omitted_references"] for plan, _, _ in plans)):
+                    raise _err(400, "invalid", "Both models must use the same prompt and all references.")
 
                 def job(log, _job=None):
-                    ops.run_images(project, todo, model, log=log, profile=profile,
-                                   reviewed_quote=config.media_terms(estimate), reviewed_hashes=hashes[0])
+                    for key, (plan, todo, hashes) in zip(keys, plans):
+                        made = ops.run_images(project, todo, key, log=log, profile=profile,
+                                              reviewed_quote=config.media_terms(plan), reviewed_hashes=hashes[0],
+                                              refinement=plan["rows"][0].get("refinement"))
+                        if compare_model and made != 1:
+                            raise RuntimeError("Comparison stopped. Check the saved results before trying again.")
             else:
                 if original:
                     switch = model != original.model
@@ -787,14 +812,20 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                         clip.seconds = config.default_seconds(model)
                     if remix_motion is not None:
                         clip.prompt = remix_motion.strip()
-                else:
-                    clip = project.add_clip([source], prompt or "gentle motion", model=model)
-                # Keep the draft revision stable across estimate and submit.
-                clip.created_at = datetime.fromtimestamp(issued, UTC).isoformat(timespec="seconds")
-                if not original:
-                    clip.seconds = config.default_seconds(model) if seconds is None else seconds
-                estimate, clips, digests = video_batch_plan(project, {}, False, cid=clip.id,
-                                                           actor=request.state.provider_actor, issued=issued)
+                plans = []
+                for key in keys:
+                    if not original:
+                        clip = project.add_clip([source], prompt or "gentle motion", model=key)
+                        clip.seconds = config.default_seconds(key) if seconds is None else seconds
+                    # Keep the draft revision stable across estimate and submit.
+                    clip.created_at = datetime.fromtimestamp(issued, UTC).isoformat(timespec="seconds")
+                    plans.append(video_batch_plan(project, {}, False, cid=clip.id,
+                                                  actor=request.state.provider_actor, issued=issued))
+                estimate, _, digests = plans[0]
+                if compare_model and (plans[0][2] != plans[1][2] or
+                                      estimate["rows"][0]["settings"]["frame_role"] !=
+                                      plans[1][0]["rows"][0]["settings"]["frame_role"]):
+                    raise _err(400, "invalid", "Choose two models that use the frame the same way.")
 
                 if original:
                     row = estimate["rows"][0]
@@ -810,8 +841,28 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                         raise _err(409, "changed", "The saved frame, motion or model settings have changed.")
 
                 def job(log, _job):
-                    run_video_batch(project, clips, estimate["rows"], digests, log, _job)
+                    for plan, clips, hashes in (plans[:1] if split_video else plans):
+                        run_video_batch(project, clips, plan["rows"], hashes, log, _job)
 
+            estimate = plans[0][0]
+            if compare_model:
+                parts = []
+                for key, (plan, _, _) in zip(keys, plans):
+                    row = plan["rows"][0]
+                    if plan.get("models", row.get("models")) != [key] or row["prompt"] != estimate["rows"][0]["prompt"]:
+                        raise _err(400, "invalid", "Choose two single models with the same prompt.")
+                    parts.append({"model": key, "cost_usd": plan["cost_usd"],
+                                  "planned_usd": plan.get("planned_usd", plan["cost_usd"]),
+                                  "resolution": row.get("settings", {}).get("resolution")})
+                total = round(sum(part["cost_usd"] for part in parts), 8)
+                check_budget(project, total)
+                estimate = {**estimate, "models": keys, "comparison": parts, "cost_usd": total,
+                            "planned_usd": round(sum(part["planned_usd"] for part in parts), 8),
+                            "confirmation": [plan["confirmation"] for plan, _, _ in plans]}
+                if mode == "image":
+                    estimate["images"] = 2
+                elif all(plan.get("priced_at") for plan, _, _ in plans):
+                    estimate["priced_at"] = min(plan["priced_at"] for plan, _, _ in plans)
             estimate["aspect"] = aspect
             if mode == "video":
                 estimate["frame_role"] = ("skipped" if route.get("supports_i2v") is False else
@@ -836,14 +887,31 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             # Retain direct demo calls for existing clients. All other models
             # require review even when a configured price rounds down to zero.
             demo = model in ("fake-image", "fake-video") and not estimate["cost_usd"]
-            if (confirmation or not demo or original is not None) and confirmation != estimate["confirmation"]:
+            requires_review = confirmation or not demo or original or compare_model or vary_image
+            if requires_review and confirmation != estimate["confirmation"]:
                 raise _err(409, "changed", "Inputs or cost changed. Review before generating.")
             project.save()
             cleanup.pop_all()
-            return start_job(f"quick generate {mode}", job)
+            result = start_job(f"quick generate {mode}", job)
+            if not split_video:
+                return result
+            # Hosted jobs checkpoint one clip per request. Issue the continuation
+            # only after the first succeeds and the second still matches its review.
+            if plans[0][1][0].status != "completed":
+                return {**result, "note": "Comparison stopped. Check the first clip before trying again."}
+            reviewed, pending, hashes = plans[1]
+            cid = pending[0].id
+            try:
+                current, _, inputs = video_batch_plan(project, {}, False, cid=cid,
+                                                      actor=request.state.provider_actor, issued=issued)
+                if current["rows"] == reviewed["rows"] and inputs == hashes:
+                    return {**result, "next_clip": cid, "next_confirmation": current["confirmation"]}
+            except (HTTPException, config.TextGenerationError):
+                pass
+            return {**result, "note": "First clip saved. Review the second model again before generating."}
 
     @router.get("/profiles/{prof}/quick-generate/results")
-    def quick_results(prof: str):
+    def quick_results(prof: str, history: str = ""):
         from ..pricing import profile_total
         profile = load_profile(prof)
         root = profile.projects_dir / "_quick"
@@ -857,22 +925,32 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             balances["project_remaining"] = max(0, project.budget_usd - project.spent_usd)
 
         job = jobs.get(root)
+        scenes, takes = project.scenes, project.clips
+        # A quick scene groups the original image batch and its edits. Clips retain
+        # the exact start file, including when several takes share an uploaded frame.
+        if history:
+            frame = next((c.source_images[0] for c in project.clips
+                          if c.file == history and c.status == "completed" and c.source_images), history)
+            scenes = [sc for sc in project.scenes if any(img.file == frame for img in sc.images)]
+            frames = {frame} | {img.file for sc in scenes for img in sc.images}
+            takes = [c for c in project.clips if c.source_images and c.source_images[0] in frames]
+
         # Bound the response without expiring saved work or hiding picks after a new batch.
         def recent_with_picks(rows, flag):
             rows.sort(key=lambda row: row["created_at"], reverse=True)
             picks = [row for row in rows if row[flag]][:20]
             files = {row["file"] for row in rows[:20]}
-            selected = rows[:20] + [row for row in picks if row["file"] not in files]
+            selected = rows if history else rows[:20] + [row for row in picks if row["file"] not in files]
             for row in selected:
                 row.update(result_cost(project, row.pop("_meta")))
             return selected
 
         images = []
-        for scene in project.scenes:
+        for scene in scenes:
             for i, img in enumerate(scene.images):
                 images.append({
                     "scene_id": scene.id,
-                    "parent": img.meta.get("parent_image"),
+                    "parent": img.meta.get("parent_image") or img.meta.get("refined_from"),
                     "index": i,
                     "file": img.file,
                     "aspect": img.meta.get("aspect"),
@@ -883,7 +961,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "created_at": img.created_at,
                 })
         clips = []
-        for clip in project.clips:
+        for clip in takes:
             if clip.status == "completed" and clip.file:
                 clips.append({
                     "id": clip.id,
@@ -891,6 +969,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "prompt": clip.prompt,
                     "model": clip.model,
                     "kept": clip.kept,
+                    "frame": clip.source_images[0] if clip.source_images else None,
                     "parent": clip.meta.get("refined_from") or clip.upgraded_from,
                     "seconds": clip.seconds,
                     "camera": clip.meta.get("camera"),

@@ -1525,6 +1525,11 @@ dialog.generation-review[open] { display:flex; flex-direction:column; overflow:h
   background:#242b21; color:var(--accent); font-size:13px; font-weight:520; border:1px solid #444d30; border-radius:9px;
 }
 .quick-controls .reference-warning { color:#ffbf99; }
+.quick-compare-model { display:grid; gap:6px; min-width:0; }
+.quick-compare-model .picker-trigger { width:100%; min-width:0; white-space:normal; }
+.model-subtotal { display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:6px; padding:10px 0; border-bottom:1px solid var(--stroke); }
+.model-subtotal span { color:var(--accent); font-variant-numeric:tabular-nums; }
+.quick-gallery article[data-selected=true] { border-color:var(--accent); }
 .quick-gallery .quick-mark[aria-pressed=true] { color:var(--accent); border-color:var(--gold-dim); }
 .studio .matched-choices { margin:12px 0; padding:12px; border-radius:10px; background:var(--surface); }
 .studio .matched-choices summary { color:var(--accent); cursor:pointer; line-height:1.5; }
