@@ -13,6 +13,8 @@ from .. import config
 from .status import inspect_submission, video_read_key
 from .together_video import _extract_video_url
 
+# WaveSpeed also delivers MP4s through this specific CloudFront distribution.
+WAVESPEED_CDN = "d2h7xmz5gqybh9.cloudfront.net"
 MAX_BYTES = 256 * 1024 * 1024
 
 
@@ -24,7 +26,8 @@ def download_media(provider, job_id, result, profile, target, *, video_key=None)
         output, = result["outputs"]
         url = httpx.URL(output)
         if (url.scheme != "https" or url.port is not None or url.userinfo
-                or not url.host.endswith(".wavespeed.ai")):
+                or not (url.host.endswith(".wavespeed.ai")
+                        or (url.host == WAVESPEED_CDN and url.path.lower().endswith(".mp4")))):
             raise ValueError("Unsupported WaveSpeed media host")
         headers = {}
     elif provider == "Together":
@@ -70,19 +73,26 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
             image.verify()
             return {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[image.format], None
 
-    return "mp4", movie_duration(path)
+    return "mp4", movie_duration(path, metadata=metadata if provider == "WaveSpeed" else None)
 
 
-def movie_duration(path):
+def movie_duration(path, *, metadata=None):
     # Restrict the probe to a local movie, excluding playlists and remote references.
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-         "-select_streams", "V:0", "-show_entries", "stream=codec_type:format=duration",
+         "-select_streams", "V:0", "-show_entries", "stream=codec_type,width,height:format=duration",
          "-of", "json", str(path)],
         capture_output=True, timeout=15, check=True,
     )
     info = json.loads(probe.stdout)
-    if not any(stream.get("codec_type") == "video" for stream in info["streams"]):
+    stream = next((s for s in info["streams"] if s.get("codec_type") == "video"), None)
+    if stream is None:
         raise ValueError("No video stream")
+    if metadata is not None:
+        # Provider quality tiers can yield slightly different frame sizes.
+        width, height = stream.get("width"), stream.get("height")
+        if not all(type(value) is int and value > 0 for value in (width, height)):
+            raise ValueError("Missing video dimensions")
+        metadata["output_size"] = f"{width}×{height}"
     duration = float(info.get("format", {}).get("duration") or 0)
     return duration if math.isfinite(duration) and duration > 0 else None

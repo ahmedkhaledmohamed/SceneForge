@@ -748,7 +748,8 @@ export default function ShotWorkspace(props: Props) {
                   }}>Restart both</button>
                   {[other, playing].map(clip => <div key={clip.file}>
                     {clip.source_images[0] && <img alt="Parent frame" src={file(clip.source_images[0])} />}
-                    <b>{label(clip.model)} · {clip.duration_s?.toFixed(1)}s</b>
+                    <b>{label(clip.model)} · {clip.duration_s?.toFixed(1)}s
+                      {typeof clip.meta.output_size === "string" && " · " + clip.meta.output_size}</b>
                     <p>{"id" in clip ? clip.meta.video_input?.prompt || clip.prompt : clip.prompt}</p>
                     <a download href={file(clip.file)}>Download</a>
                   </div>)}

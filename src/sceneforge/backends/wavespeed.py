@@ -185,7 +185,7 @@ class WaveSpeedVideoBackend(VideoBackend):
             pending = Path(tmp) / "clip.mp4"
             with pending.open("xb") as target:
                 download_media("WaveSpeed", job_id, result, None, target)
-            duration = movie_duration(pending)
+            duration = movie_duration(pending, metadata=meta)
             if not duration:
                 raise ValueError("Invalid WaveSpeed video.")
             pending.replace(out_path)

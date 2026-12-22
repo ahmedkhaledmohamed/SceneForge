@@ -895,6 +895,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "parent": clip.meta.get("refined_from") or clip.upgraded_from,
                     "seconds": clip.seconds,
                     "camera": clip.meta.get("camera"),
+                    "output_size": clip.meta.get("output_size"),
                     "duration_s": clip.duration_s,
                     **result_cost(project, clip.meta),
                     "created_at": clip.created_at,
