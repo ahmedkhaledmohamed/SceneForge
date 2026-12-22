@@ -692,7 +692,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                              use_character: bool = Form(True), use_style: bool = Form(True),
                              use_direction: bool = Form(True),
                              start_image: str = Form(""), seconds: int | None = Form(None),
-                             repeat_clip: str = Form(""),
+                             repeat_clip: str = Form(""), remix_motion: str | None = Form(None),
                              file: UploadFile | None = File(None), start_job=Depends(reserve_project)):
         import hashlib
         import time
@@ -703,6 +703,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", "Choose image or video.")
         if start_image and (mode != "video" or (file and file.filename)):
             raise _err(400, "invalid", "Choose one recent image or upload a starting frame.")
+        if remix_motion is not None and (not repeat_clip or not remix_motion.strip() or len(remix_motion) > 4000):
+            raise _err(400, "invalid", "Choose an original clip and enter up to 4,000 characters of motion.")
         if repeat_clip and (mode != "video" or start_image or file or seconds is not None or prompt):
             raise _err(400, "invalid", "A repeat uses the saved clip inputs.")
         if mode == "video" and not repeat_clip and not start_image and not (file and file.filename):
@@ -710,8 +712,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         catalog = model_catalog([model]) if invite_only else {}
         if not model or (invite_only and (model not in catalog or catalog[model].get("preview_reason"))):
             raise _err(400, "invalid", "Choose an available model with verified pricing.")
-        if aspect not in config.ASPECTS or not 1 <= options <= (4 if mode == "image" else 1):
-            raise _err(400, "invalid", "Choose a supported format and up to four images or one clip.")
+        if aspect not in config.ASPECTS or not 1 <= options <= (8 if mode == "image" else 1):
+            raise _err(400, "invalid", "Choose a supported format and up to eight images or one clip.")
         try:
             route = config.resolve_model(model, mode)
         except ValueError as exc:
@@ -733,7 +735,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
             original = find_or_404(project.find_clip, repeat_clip)
             saved = video_brief(original.meta.get("video_input") or {})
-            if (original.status != "completed" or original.model != model or not saved
+            if (original.status != "completed" or (original.model != model and remix_motion is None) or not saved
                     or len(original.source_images) != 1 or saved[1]["frame_role"] not in ("start", "reference")
                     or original.created_at <= (datetime.now(UTC) - timedelta(hours=24)).isoformat()):
                 raise _err(409, "changed", "Choose a recent clip with its original frame and settings.")
@@ -773,14 +775,19 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                 project.scenes.append(scene)
                 estimate, todo, hashes = image_batch_plan(profile, project, {
                     "model": model, "scene_id": scene.id, "options": options,
-                })
+                }, max_options=8)
 
                 def job(log, _job=None):
                     ops.run_images(project, todo, model, log=log, profile=profile,
                                    reviewed_quote=config.media_terms(estimate), reviewed_hashes=hashes[0])
             else:
                 if original:
-                    clip = clip_draft(project, original)
+                    switch = model != original.model
+                    clip = clip_draft(project, original, model if switch else None)
+                    if switch and clip.seconds not in route.get("durations", []):
+                        clip.seconds = config.default_seconds(model)
+                    if remix_motion is not None:
+                        clip.prompt = remix_motion.strip()
                 else:
                     clip = project.add_clip([source], prompt or "gentle motion", model=model)
                 # Keep the draft revision stable across estimate and submit.
@@ -794,6 +801,12 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     row = estimate["rows"][0]
                     proposed = video_brief({**row["settings"], "prompt": row["prompt"], "seconds": row["seconds"],
                                             "digest": digests.get(row["source"])})
+                    if remix_motion is not None:
+                        # Keep the frame digest, role, aspect and audio bound to the original.
+                        settings = saved[1].copy()
+                        if switch:
+                            settings.update(seconds=clip.seconds, resolution=row["settings"]["resolution"])
+                        saved = ((clip.prompt, *saved[0][1:]), settings)
                     if row["models"] != [model] or saved != proposed:
                         raise _err(409, "changed", "The saved frame, motion or model settings have changed.")
 
@@ -858,6 +871,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             for i, img in enumerate(scene.images):
                 images.append({
                     "scene_id": scene.id,
+                    "parent": img.meta.get("parent_image"),
                     "index": i,
                     "file": img.file,
                     "aspect": img.meta.get("aspect"),
@@ -876,6 +890,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                     "prompt": clip.prompt,
                     "model": clip.model,
                     "kept": clip.kept,
+                    "parent": clip.meta.get("refined_from") or clip.upgraded_from,
+                    "seconds": clip.seconds,
                     "camera": clip.meta.get("camera"),
                     "duration_s": clip.duration_s,
                     **result_cost(project, clip.meta),
@@ -2752,6 +2768,15 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(409, "changed", "Choose a take with the original prompt, format and references.")
         if repeat and (payload["repeat_from"] != source.file or upgrade_model != source.model):
             raise _err(409, "changed", "The original take or model changed. Review the saved inputs again.")
+        if "remix_prompt" in payload:
+            from dataclasses import replace
+
+            prompt = payload["remix_prompt"]
+            if (slug != "_quick" or not (repeat or comparing) or not isinstance(prompt, str)
+                    or not prompt.strip() or len(prompt) > 12000):
+                raise _err(400, "invalid", "Choose a quick take and enter up to 12,000 characters.")
+            source = replace(source, prompt=prompt.strip(), enhanced_prompt="",
+                             meta={**source.meta, "draft": prompt.strip()})
         if not repeat and source.model == upgrade_model:
             raise _err(400, "invalid", f"Image already uses {upgrade_model}")
         try:
@@ -2985,7 +3010,7 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             "omitted_references": [ref.name for ref in refs[limit:]],
         }, hashes
 
-    def image_batch_plan(profile, project, payload, *, prepared=None):
+    def image_batch_plan(profile, project, payload, *, prepared=None, max_options=4):
         import hashlib
         from ..prompts import compose_prompt
 
@@ -2998,8 +3023,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             raise _err(400, "invalid", str(exc)) from exc
         additional = payload.get("additional") is True
         options = payload.get("options", 1 if additional else project.settings.image_options)
-        if type(options) is not int or not 1 <= options <= 4:
-            raise _err(400, "invalid", "Choose 1–4 images per shot.")
+        if type(options) is not int or not 1 <= options <= max_options:
+            raise _err(400, "invalid", f"Choose 1–{max_options} images per shot.")
         named = payload.get("named_shots") is True
         single = payload.get("scene_id")
         regenerate = "regenerate" in payload

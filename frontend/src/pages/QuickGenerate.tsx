@@ -13,8 +13,9 @@ import SaveResult from "../components/SaveResult";
 import { Picker } from "../components/Controls";
 import Icon from "../components/Icon";
 import { useModels } from "../hooks";
-import type { QuickImage } from "../types";
+import type { QuickImage, QuickClip } from "../types";
 
+type Take = QuickImage | QuickClip;
 type Draft = { prompt: string; aspect?: string; source?: File | QuickImage };
 
 export default function QuickGenerate() {
@@ -94,7 +95,16 @@ function QuickComposer({ prof }: { prof: string }) {
   const results = resultsQuery.data;
 
   const running = results?.job?.status === "running";
+  const [remix, setRemix] = useState<Take>();
+  const [revision, setRevision] = useState("");
+  const [route, setRoute] = useState("");
+  const editor = useRef<HTMLDialogElement>(null);
+  const [anchor, setAnchor] = useState<Take>();
+  const [pair, setPair] = useState<[Take, Take]>();
+  const [keepers, setKeepers] = useState(false);
   const repeatImage = useGenerationReview(() => {
+    setKeepers(false);
+    editor.current?.close();
     void resultsQuery.refetch();
     void refreshBudget();
   });
@@ -137,17 +147,46 @@ function QuickComposer({ prof }: { prof: string }) {
   const available = !problem && !!entry;
   const ready = mode === "image" ? !!prompt.trim() : !!source;
 
-  async function repeat(item: typeof recent[number]) {
+  const visible = keepers ? recent.filter(item => "scene_id" in item ? item.favorite : item.kept) : recent;
+  const remixRoutes = Object.entries(models ?? {}).filter(([, m]) =>
+    remix && m.kind === ("scene_id" in remix ? "image" : "video") &&
+    (m.kind !== "video" || m.supports_i2v !== false) && !m.preview_reason && !m.price_unavailable &&
+    (!m.expires_at || m.expires_at * 1000 > Date.now()) && (m.backend !== "openrouter" || !!m.priced_at))
+    .map(([key, m]) => {
+      const seconds = remix && "id" in remix && remix.seconds && m.estimates[remix.seconds] != null
+        ? remix.seconds : m.default_seconds ?? 5;
+      const cost = m.kind === "video" ? m.estimates[seconds] : m.price;
+      const price = cost == null ? "Check price" : cost ? formatUsd(cost) : "Free";
+      const detail = m.kind === "video" ? seconds + "s · " + price : price + " per image";
+      return { value: key, label: reviewName(key), detail };
+    });
+  function parentOf(item: Take) {
+    return item.parent ? recent.find(other => "scene_id" in item
+      ? other.file === item.parent : "id" in other && other.id === item.parent) : undefined;
+  }
+  const earlier = pair && parentOf(pair[0]);
+  function compare(item: Take) {
+    if (!anchor) setAnchor(item);
+    else {
+      if (anchor.file !== item.file) setPair([anchor, item]);
+      setAnchor(undefined);
+    }
+  }
+
+  async function repeat(item: Take, change?: { text: string; model: string }) {
     if (generating || review) return;
     if ("scene_id" in item) {
+      const model = change?.model ?? item.model;
       repeatImage.open(() => api.upgradeImage(prof, "_quick", item.scene_id, item.index,
-        { model: item.model, repeat_from: item.file }));
+        { model, [model === item.model ? "repeat_from" : "compare_from"]: item.file,
+          remix_prompt: change?.text }));
       return;
     }
     const form = new FormData();
     form.set("mode", "video");
-    form.set("model", item.model);
+    form.set("model", change?.model ?? item.model);
     form.set("repeat_clip", item.id);
+    if (change) form.set("remix_motion", change.text);
     setChecking(true);
     try {
       const estimate = await api.quickEstimate(prof, form);
@@ -211,6 +250,8 @@ function QuickComposer({ prof }: { prof: string }) {
     try {
       review.form.set("confirmation", review.estimate.confirmation);
       await api.quickGenerate(prof, review.form);
+      editor.current?.close();
+      setKeepers(false);
       previousFile.current = newest ?? "";
       toastOk("Generation submitted");
     } catch (e) {
@@ -239,8 +280,8 @@ function QuickComposer({ prof }: { prof: string }) {
         {quote && row && <>
           <h2>Review {row.seconds ? "video" : quote.images === 1 ? "image" : quote.images + " images"} · {quote.aspect}</h2>
           <div className="review-body">
-          {review.form.has("repeat_clip") && <p>A new take using the saved frame, motion and settings. Your current draft stays unchanged.</p>}
-          <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}</p>
+          {review.form.has("repeat_clip") && <p>A new take using the saved frame with the settings below. Your current draft stays unchanged.</p>}
+          <p>{(quote.models ?? row.models)?.map(reviewName).join(" → ")}{row.seconds && ` · ${row.seconds}s`}{row.settings?.resolution && " · " + row.settings.resolution}</p>
           {review.frame && <ReviewFrame src={review.frame} onStatus={setFrameStatus}
             filename={row.source?.split("/").pop()} original={quote.frame_preview}
             label={quote.frame_role === "reference" ? "Visual reference" : "Start frame"}
@@ -268,6 +309,30 @@ function QuickComposer({ prof }: { prof: string }) {
           </div>
         </>}
       </dialog>
+      <dialog ref={editor} className="generation-review take-editor" onClose={() => setRemix(undefined)}
+        aria-label="Remix take">
+        {remix && <>
+          <h2>Remix {"scene_id" in remix ? "image" : "clip"}</h2>
+          <div className="review-body">
+            <TakeMedia prof={prof} item={remix} />
+            <label>{"scene_id" in remix ? "Image prompt" : "Motion"}
+              <textarea rows={5} value={revision} onChange={e => setRevision(e.target.value)}
+                maxLength={"scene_id" in remix ? 12000 : 4000} />
+            </label>
+            <Picker label="Model" value={route} onChange={setRoute} options={remixRoutes} />
+            <strong>{remixRoutes.find(option => option.value === route)?.detail ?? "Choose an available model"}</strong>
+            <small>{"scene_id" in remix ? "Keep the saved references and format. Switch models to try a different finish."
+              : "Keep the original frame. If the new model needs a different duration, review its default before confirming."} The original take stays in your gallery.</small>
+          </div>
+          <div className="review-controls">
+            <button disabled={generating || !revision.trim() || !remixRoutes.some(option => option.value === route)}
+              onClick={() => repeat(remix, { text: revision, model: route })}>Review new take</button>
+            <button className="ghost" onClick={() => editor.current?.close()}>Cancel</button>
+          </div>
+        </>}
+      </dialog>
+      {pair && <CompareTakes key={pair[0].file} prof={prof} pair={pair}
+        previous={earlier && earlier !== pair[1] ? () => setPair([earlier, pair[0]]) : undefined} close={() => setPair(undefined)} />}
       <div className="quick-heading">
         <h1>Quick Generate</h1>
         <button className="ghost" onClick={() => setLibrary(true)}><Icon name="grid" /> Library</button>
@@ -323,7 +388,7 @@ function QuickComposer({ prof }: { prof: string }) {
               {value:"9:16", label:"9:16 portrait"}, {value:"16:9", label:"16:9 landscape"},
             ]} />
             {mode === "image" && <Picker label="Variations" value={String(options)} onChange={v => setOptions(Number(v))}
-              options={[1,2,3,4].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images")}))} />}
+              options={[1,2,3,4,8].map(n => ({value:String(n), label:n + (n === 1 ? " image" : " images")}))} />}
             {mode === "video" && entry && Object.keys(entry.estimates).length > 1 &&
               <Picker label="Clip length" value={String(seconds)} onChange={v => setDuration(Number(v))}
                 options={Object.keys(entry.estimates).map(value => ({
@@ -359,39 +424,120 @@ function QuickComposer({ prof }: { prof: string }) {
       </section>
       <div className="quick-recent" ref={gallery}>
         <small>Results appear here for up to 24 hours. Find older generations in this profile’s Library.</small>
-        {!!recent.length && <div className="quick-gallery">
-          {recent.map(item => (
-            <article key={item.file}>
-              {"scene_id" in item ?
-                <img src={media(prof, "_quick", item.file)} alt={item.prompt} loading="lazy"
-                  style={{aspectRatio: item.aspect === "16:9" ? "16 / 9" : "9 / 16"}} /> :
-                <video controls playsInline preload="metadata" aria-label={item.prompt || "Generated clip"}
-                  src={media(prof, "_quick", item.file) + "#t=0.001"} />}
-              <div>
-                <strong>{reviewName(item.model)}</strong>
-                <small>
-                  {"camera" in item && item.camera && item.camera + " · "}
-                  {"duration_s" in item && item.duration_s != null && item.duration_s.toFixed(1) + "s · "}
-                  {resultCost(item.cost_usd, item.reserved_usd)}
-                </small>
-              </div>
-              <button type="button" className="ghost" disabled={generating || profile?.can_generate === false}
-                onClick={() => repeat(item)}>Regenerate</button>
-              {"scene_id" in item && <button type="button" className="ghost" disabled={generating} onClick={() => {
-                setDrafts(current => ({ ...current, video: { ...current.video, aspect: item.aspect, source: item } }));
-                setMode("video");
-                promptInput.current?.focus({ preventScroll: true });
-                promptInput.current?.scrollIntoView({ block: "center" });
-              }}>Use as start frame</button>}
-              <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
-                onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
-                {"scene_id" in item ? (item.favorite ? "★ Favorite" : "☆ Favorite") : item.kept ? "Kept" : "Keep clip"}
-              </button>
-              <SaveResult prof={prof} file={item.file} />
-            </article>
-          ))}
+        {!!recent.length && <div className="take-tools">
+          <button className="ghost" aria-pressed={keepers} onClick={() => setKeepers(!keepers)}>
+            {keepers ? "Show all takes" : "Favorites & kept clips"}</button>
+          {anchor && <button className="ghost" onClick={() => setAnchor(undefined)}>Cancel comparison</button>}
+        </div>}
+        {anchor && <p role="status">Choose another {"scene_id" in anchor ? "image" : "clip"} to compare.</p>}
+        {keepers && !visible.length && <p>Favorite an image or keep a clip to see it here.</p>}
+        {!!visible.length && <div className="quick-gallery">
+          {visible.map(item => {
+            const parent = parentOf(item);
+            return (
+              <article key={item.file}>
+                <TakeMedia prof={prof} item={item} />
+                <div>
+                  <strong>{reviewName(item.model)}</strong>
+                  <small>
+                    {"camera" in item && item.camera && item.camera + " · "}
+                    {"duration_s" in item && item.duration_s != null && item.duration_s.toFixed(1) + "s · "}
+                    {resultCost(item.cost_usd, item.reserved_usd)}
+                  </small>
+                </div>
+                {parent ? <button className="take-parent" onClick={() => setPair([parent, item])}>
+                  Compare with original · {reviewName(parent.model)}</button> : item.parent && <small>Original outside recent takes</small>}
+                <div className="take-tools">
+                  <button className="ghost" disabled={generating || profile?.can_generate === false} onClick={() => {
+                    setRemix(item);
+                    setRevision(item.prompt);
+                    setRoute(item.model);
+                    editor.current?.showModal();
+                  }}>Remix</button>
+                  <button className="ghost" aria-pressed={anchor?.file === item.file}
+                    disabled={!!anchor && ("scene_id" in anchor) !== ("scene_id" in item)}
+                    onClick={() => compare(item)}>{anchor?.file === item.file ? "Selected" : "Compare"}</button>
+                </div>
+                <button type="button" className="ghost" disabled={generating || profile?.can_generate === false}
+                  onClick={() => repeat(item)}>Regenerate</button>
+                {"scene_id" in item && <button type="button" className="ghost" disabled={generating} onClick={() => {
+                  setDrafts(current => ({ ...current, video: { ...current.video, aspect: item.aspect, source: item } }));
+                  setMode("video");
+                  promptInput.current?.focus({ preventScroll: true });
+                  promptInput.current?.scrollIntoView({ block: "center" });
+                }}>Use as start frame</button>}
+                <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
+                  onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
+                  {"scene_id" in item ? (item.favorite ? "★ Favorite" : "☆ Favorite") : item.kept ? "Kept" : "Keep clip"}
+                </button>
+                <SaveResult prof={prof} file={item.file} />
+              </article>
+            );
+          })}
         </div>}
       </div>
     </div>
   );
+}
+
+function TakeMedia({ prof, item, paired = false }: { prof: string; item: Take; paired?: boolean }) {
+  const src = media(prof, "_quick", item.file);
+  return "scene_id" in item
+    ? <img src={src} alt={item.prompt} loading="lazy" style={{ aspectRatio: item.aspect?.replace(":", " / ") }} />
+    : <video controls={!paired} muted={paired} playsInline preload="metadata"
+        aria-label={item.prompt || "Generated clip"} src={src + "#t=0.001"} />;
+}
+
+function CompareTakes({ prof, pair, previous, close }: {
+  prof: string; pair: [Take, Take]; previous?: () => void; close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  async function toggle() {
+    const clips = Array.from(dialog.current!.querySelectorAll("video"));
+    if (playing) {
+      clips.forEach(clip => clip.pause());
+      setPlaying(false);
+      return;
+    }
+    clips.forEach(clip => { clip.currentTime = 0; });
+    setPlaying(true);
+    try {
+      await Promise.all(clips.map(clip => clip.play()));
+    } catch {
+      clips.forEach(clip => clip.pause());
+      setPlaying(false);
+      toastError("Couldn’t play both clips. Check that each one loads.");
+    }
+  }
+  return <dialog ref={dialog} className="generation-review take-compare" aria-label="Compare takes"
+    onClose={close} onTimeUpdateCapture={() => {
+      if (!playing) return;
+      const [a, b] = dialog.current!.querySelectorAll("video");
+      if (a && b && !a.seeking && !b.seeking && Math.abs(a.currentTime - b.currentTime) > .12) {
+        const ahead = a.currentTime > b.currentTime ? a : b;
+        ahead.currentTime = Math.min(a.currentTime, b.currentTime);
+      }
+    }} onEndedCapture={() => {
+      dialog.current?.querySelectorAll("video").forEach(clip => clip.pause());
+      setPlaying(false);
+    }}>
+    <h2>Compare takes</h2>
+    <div className="review-body">
+      {previous && <button className="ghost" onClick={previous}>Earlier version of A</button>}
+      <div className="take-pair">
+        {pair.map((item, i) => <section key={item.file}>
+          <TakeMedia prof={prof} item={item} paired />
+          <strong>{i ? "B" : "A"} · {reviewName(item.model)}</strong>
+          <small>{resultCost(item.cost_usd, item.reserved_usd)}</small>
+          <p>{item.prompt}</p>
+        </section>)}
+      </div>
+    </div>
+    <div className="review-controls">
+      {"id" in pair[0] && <button onClick={toggle}>{playing ? "Pause both" : "Play both from start"}</button>}
+      <button className="ghost" onClick={() => dialog.current?.close()}>Close</button>
+    </div>
+  </dialog>;
 }
