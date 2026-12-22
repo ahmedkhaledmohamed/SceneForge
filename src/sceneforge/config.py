@@ -286,6 +286,19 @@ for _name, _rate, _limit in [
     )
 
 
+# Only register operator-selected WaveSpeed routes in the hosted beta.
+WAVESPEED_MINI = "bytedance/seedance-2.0-mini/image-to-video"
+if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
+    for _size in ("480p", "720p"):
+        _key = "seedance-mini-" + _size
+        if f"{_key}@{WAVESPEED_MINI}/{_size}#1" in os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split():
+            MODELS[_key] = {
+                **_video(WAVESPEED_MINI, 0, 4, 4, resolution=_size,
+                         note=f"{_size} · silent · starting image uploaded to WaveSpeed"),
+                "backend": "wavespeed",
+            }
+
+
 # Completed Studio trials, scoped to the provider, requested model and
 # published revision. They describe past results and never authorize a route.
 MEDIA_TRIALS = {

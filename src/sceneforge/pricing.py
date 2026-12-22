@@ -253,6 +253,14 @@ def refresh_media(models):
 
         def read(item):
             key, model = item
+            if model["backend"] == "wavespeed":
+                from .backends.wavespeed import catalog_rate, configured
+                try:
+                    if configured():
+                        return key, catalog_rate(model)
+                except (httpx.HTTPError, LookupError, ValueError, TypeError, AttributeError, OverflowError):
+                    pass
+                return key, {"price_unavailable": True}
             if model["backend"] != "openrouter" or model.get("retired"):
                 return key, {}
             try:
@@ -292,14 +300,14 @@ def media_rate(key):
     enabled = os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split()
     # A quote or confirmation can reach a different worker than the model picker.
     # Fetch public rates only for configured routes, then check the exact revision below.
-    if (model.get("backend") == "openrouter" and not model.get("retired")
+    if (model.get("backend") in ("openrouter", "wavespeed") and not model.get("retired")
             and time.time() >= _next_refresh and limit()
             and any(re.fullmatch(rf"{re.escape(key)}@[^@#]+#[1-9][0-9]*", entry) for entry in enabled)):
         refresh_media(MODELS)
     rate = _media_rate(key)
     if model.get("backend") == "fake" or rate.get("price_unavailable") or rate.get("preview_reason"):
         return rate
-    if model.get("backend") != "openrouter":
+    if model.get("backend") not in ("openrouter", "wavespeed"):
         return dict(rate, preview_reason="This provider isn’t connected to the private beta.")
     if rate.get("variable") is not False or not rate.get("priced_at"):
         return dict(rate, preview_reason="This beta requires a current, fixed price.")
@@ -328,6 +336,8 @@ def _media_rate(key):
             f"Set SCENEFORGE_RUNPOD_{kind}_USD for a full job including startup and idle time, "
             "and SCENEFORGE_RUNPOD_PRICED_AT to the review time in Unix seconds. Valid for 24 hours."))
     rate = _media.get(key, {})
+    if key in ("seedance-mini-480p", "seedance-mini-720p") and (not rate or os.getenv("SCENEFORGE_PRIVATE_BETA") != "1"):
+        return {"price_unavailable": True}
     if "priced_at" in rate and not 0 <= time.time() - rate["priced_at"] < TTL:
         return {"price_unavailable": True, "price_expired": True}
     if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and rate.get("variable"):

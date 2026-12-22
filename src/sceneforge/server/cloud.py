@@ -265,13 +265,16 @@ class Workspace:
                     if failed:
                         raise RuntimeError("Workspace checkpoint failed.")
                     failed = True
-                    if accepted and accepted["provider"] == "OpenRouter":
+                    if accepted and accepted["provider"] in ("OpenRouter", "WaveSpeed"):
                         # Only the submission callback may authorize future reads with the shared key.
                         profile, folder, project = root.relative_to(self.home).parts
                         if folder != "projects":
                             raise ValueError("Invalid submission scope.")
+                        job_id = accepted["job_id"]
+                        if accepted["provider"] == "WaveSpeed":
+                            job_id = "wavespeed:" + job_id
                         db.execute("INSERT INTO sf_accepted_media VALUES (%s,%s,%s,%s)",
-                                   (accepted["attempt"], profile, project, accepted["job_id"]))
+                                   (accepted["attempt"], profile, project, job_id))
                     if self.save(db, stage_upload):
                         db.execute("UPDATE sf_version SET version=version+1 WHERE id")
                         version += 1

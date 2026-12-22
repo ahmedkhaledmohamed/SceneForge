@@ -23,6 +23,9 @@ def _image_backend(model: dict) -> ImageBackend:
 
 
 def _video_backend(model: dict) -> VideoBackend:
+    if model["backend"] == "wavespeed":
+        from .wavespeed import WaveSpeedVideoBackend
+        return WaveSpeedVideoBackend(model)
     if model["backend"] == "local":
         from .local_camera import LocalCameraBackend
         return LocalCameraBackend(model)

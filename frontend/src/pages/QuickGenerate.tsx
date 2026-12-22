@@ -95,7 +95,7 @@ function QuickComposer({ prof }: { prof: string }) {
   const estimated = entry && plannedPrice(entry, seconds, Math.min(refs, entry.max_refs ?? 0));
   const stale = entry?.expires_at != null && entry.expires_at * 1000 <= Date.now();
   const total = estimated != null && Number.isFinite(estimated) && !entry?.price_unavailable && !stale &&
-    !(entry?.backend === "openrouter" && (modelsFailed || !entry.priced_at)) ? estimated * count : undefined;
+    !((entry?.backend === "openrouter" || entry?.backend === "wavespeed") && (modelsFailed || !entry.priced_at)) ? estimated * count : undefined;
   function clipQuote(length: number) {
     if (!entry || total == null || entry.preview_reason) return "Price unavailable";
     const price = plannedPrice(entry, length, refs);
@@ -188,7 +188,7 @@ function QuickComposer({ prof }: { prof: string }) {
   const remixRoutes = Object.entries(models ?? {}).filter(([, m]) =>
     remix && m.kind === ("scene_id" in remix ? "image" : "video") &&
     (m.kind !== "video" || m.supports_i2v !== false) && !m.preview_reason && !m.price_unavailable &&
-    (!m.expires_at || m.expires_at * 1000 > Date.now()) && (m.backend !== "openrouter" || !!m.priced_at))
+    (!m.expires_at || m.expires_at * 1000 > Date.now()) && ((m.backend !== "openrouter" && m.backend !== "wavespeed") || !!m.priced_at))
     .map(([key, m]) => {
       const seconds = remix && "id" in remix && remix.seconds && m.estimates[remix.seconds] != null
         ? remix.seconds : m.default_seconds ?? 5;
@@ -414,7 +414,7 @@ function QuickComposer({ prof }: { prof: string }) {
               }} />
             </div>
           </div>
-          {mode === "video" && entry?.backend === "openrouter" &&
+          {mode === "video" && (entry?.backend === "openrouter" || entry?.backend === "wavespeed") &&
             <MotionCues text={prompt} edit={prompt => edit({ prompt })} disabled={generating} />}
           {mode === "image" && <div className="quick-context">
             {character && <label><input type="checkbox" checked={useCharacter && !!character.reference_images.length}
@@ -461,6 +461,8 @@ function QuickComposer({ prof }: { prof: string }) {
                   </button>;
                 })}
             </div>}
+          {entry?.backend === "wavespeed" &&
+            <small>WaveSpeed receives your starting image and prompt for a silent four-second clip.</small>}
           {mode === "video" && entry?.backend === "openrouter" &&
             <ClipModes model={entry} seconds={seconds} change={setDuration} quote={clipQuote} disabled={generating} />}
           {problem ? <p className="quick-note" role="status">{problem}</p> :

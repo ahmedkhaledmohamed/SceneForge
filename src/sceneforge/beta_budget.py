@@ -1,4 +1,4 @@
-"""Operator-controlled, shared OpenRouter allowance for the private beta."""
+"""Operator-controlled, shared media allowance for the private beta."""
 
 import math
 import os
@@ -151,13 +151,18 @@ def recovery_key(profile, submission):
 
     if not limit():
         raise MissingCredential("Beta recovery is unavailable.")
+    job_id = submission["job_id"]
+    if submission["provider"] == "WaveSpeed":
+        job_id = "wavespeed:" + job_id
     with psycopg.connect(os.environ["DATABASE_URL_UNPOOLED"], connect_timeout=5) as db:
         matched = db.execute(
             "SELECT 1 FROM sf_accepted_media WHERE attempt=%s AND profile=%s AND project=%s AND provider_job=%s",
-            (submission.get("attempt"), profile.root.name, submission.get("project"), submission["job_id"]),
+            (submission.get("attempt"), profile.root.name, submission.get("project"), job_id),
         ).fetchone()
     if not matched:
         raise MissingCredential("This job has no verified beta receipt.")
+    if submission["provider"] == "WaveSpeed":
+        return os.environ["SCENEFORGE_BETA_WAVESPEED_KEY"]
     return os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"]
 
 

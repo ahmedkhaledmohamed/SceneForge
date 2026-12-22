@@ -58,7 +58,7 @@ class Job:
             return self._settlement(project, receipt)
 
     def _settlement(self, project, receipt):
-        if receipt["provider"] == "OpenRouter" and os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
+        if receipt["provider"] in ("OpenRouter", "WaveSpeed") and os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
             receipt["shared_hold"] = True
 
         def settle(amount):
@@ -228,7 +228,7 @@ class Job:
                 cost = project.submission_cost(item.get("attempt"))
                 if cost:
                     entry.update(recorded_usd=cost.usd, confirmed=cost.confirmed)
-                if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and item["provider"] == "OpenRouter":
+                if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1" and item["provider"] in ("OpenRouter", "WaveSpeed"):
                     entry["shared_hold"] = cost is not None and not cost.confirmed
                 submissions[index] = entry
         return {
