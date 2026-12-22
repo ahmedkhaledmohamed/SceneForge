@@ -197,6 +197,34 @@ function QuickComposer({ prof }: { prof: string }) {
       const detail = m.kind === "video" ? seconds + "s · " + price : price + " per image";
       return { value: key, label: reviewName(key), detail };
     });
+  function pick(item: Take) {
+    return <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
+      onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
+      {"scene_id" in item ? (item.favorite ? "★ Favorite" : "☆ Favorite") : item.kept ? "Kept" : "Keep clip"}
+    </button>;
+  }
+  function remixButton(item: Take) {
+    return <button className="ghost" disabled={generating || profile?.can_generate === false} onClick={() => {
+      setPair(undefined);
+      setRemix(item);
+      setRevision(item.prompt);
+      setRoute(item.model);
+      editor.current?.showModal();
+    }}>Remix</button>;
+  }
+  function compareActions(take: Take) {
+    const item = recent.find(row => row.file === take.file);
+    if (!item) return <small>Take unavailable</small>;
+    return <div className="take-tools">
+      {pick(item)}
+      {"scene_id" in item && <button className="ghost" disabled={generating} onClick={() => {
+        setPair(undefined);
+        requestAnimationFrame(() => reuse("video", { aspect: item.aspect, source: item }));
+      }}>Animate</button>}
+      {remixButton(item)}
+      <DownloadTake prof={prof} item={item} />
+    </div>;
+  }
   function parentOf(item: Take) {
     return item.parent ? recent.find(other => "scene_id" in item
       ? other.file === item.parent : "id" in other && other.id === item.parent) : undefined;
@@ -364,8 +392,8 @@ function QuickComposer({ prof }: { prof: string }) {
           </div>
         </>}
       </dialog>
-      {pair && <CompareTakes key={pair[0].file} prof={prof} pair={pair}
-        previous={earlier && earlier !== pair[1] ? () => setPair([earlier, pair[0]]) : undefined} close={() => setPair(undefined)} />}
+      {pair && <CompareTakes key={pair[0].file} prof={prof} pair={pair} actions={compareActions}
+        previous={earlier && earlier.file !== pair[1].file ? () => setPair([earlier, pair[0]]) : undefined} close={() => setPair(undefined)} />}
       <div className="quick-heading">
         <h1>Quick Generate</h1>
         <button className="ghost" onClick={() => browse()}><Icon name="grid" /> Library</button>
@@ -500,7 +528,8 @@ function QuickComposer({ prof }: { prof: string }) {
           <h2>Recent takes</h2>
           <button className="ghost" onClick={() => browse()}>All projects <Icon name="right" /></button>
         </div>
-        <small>Last 24 hours · Open the gallery for earlier images and clips.</small>
+        <small>{results?.total_usd != null && <>Quick Generate total including holds · {formatUsd(results.total_usd)}<br /></>}
+          Latest 20 images and 20 clips, plus up to 20 favorites and 20 kept clips. Find older takes in Library.</small>
         {!!recent.length && <div className="take-tools">
           <button className="ghost" aria-pressed={keepers} onClick={() => setKeepers(!keepers)}>
             {keepers ? "Show all takes" : "Favorites & kept clips"}</button>
@@ -531,12 +560,7 @@ function QuickComposer({ prof }: { prof: string }) {
                 {parent ? <button className="take-parent" onClick={() => setPair([parent, item])}>
                   Compare with original · {reviewName(parent.model)}</button> : item.parent && <small>Original outside recent takes</small>}
                 <div className="take-tools">
-                  <button className="ghost" disabled={generating || profile?.can_generate === false} onClick={() => {
-                    setRemix(item);
-                    setRevision(item.prompt);
-                    setRoute(item.model);
-                    editor.current?.showModal();
-                  }}>Remix</button>
+                  {remixButton(item)}
                   <button className="ghost" aria-pressed={anchor?.file === item.file}
                     disabled={!!anchor && ("scene_id" in anchor) !== ("scene_id" in item)}
                     onClick={() => compare(item)}>{anchor?.file === item.file ? "Selected" : "Compare"}</button>
@@ -546,10 +570,8 @@ function QuickComposer({ prof }: { prof: string }) {
                 {"scene_id" in item && <button type="button" className="ghost" disabled={generating} onClick={() => {
                   reuse("video", { aspect: item.aspect, source: item });
                 }}>Use as start frame</button>}
-                <button type="button" className="ghost quick-mark" disabled={generating || mark.isPending}
-                  onClick={() => mark.mutate(item)} aria-pressed={!!("scene_id" in item ? item.favorite : item.kept)}>
-                  {"scene_id" in item ? (item.favorite ? "★ Favorite" : "☆ Favorite") : item.kept ? "Kept" : "Keep clip"}
-                </button>
+                {pick(item)}
+                <DownloadTake prof={prof} item={item} />
                 <SaveResult prof={prof} file={item.file} />
               </article>
             );
@@ -569,7 +591,13 @@ function TakeMedia({ prof, item, paired = false }: { prof: string; item: Take; p
         aria-label={item.prompt || "Generated clip"} src={src + "#t=0.001"} />;
 }
 
-function CompareTakes({ prof, pair, previous, close }: {
+function DownloadTake({ prof, item }: { prof: string; item: Take }) {
+  return <a className="take-download" href={media(prof, "_quick", item.file)}
+    download={item.file.split("/").slice(-2).join("-")}>Download</a>;
+}
+
+function CompareTakes({ prof, pair, previous, close, actions }: {
+  actions: (item: Take) => React.ReactNode;
   prof: string; pair: [Take, Take]; previous?: () => void; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -608,10 +636,11 @@ function CompareTakes({ prof, pair, previous, close }: {
     <div className="review-body">
       {previous && <button className="ghost" onClick={previous}>Earlier version of A</button>}
       <div className="take-pair">
-        {pair.map((item, i) => <section key={item.file}>
+        {pair.map((item, i) => <section key={item.file} aria-label={i ? "Take B" : "Take A"}>
           <TakeMedia prof={prof} item={item} paired />
           <strong>{i ? "B" : "A"} · {reviewName(item.model)}</strong>
           <small>{resultCost(item.cost_usd, item.reserved_usd)}</small>
+          {actions(item)}
           <p>{item.prompt}</p>
         </section>)}
       </div>
