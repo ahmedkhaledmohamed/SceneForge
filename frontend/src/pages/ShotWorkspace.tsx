@@ -1106,7 +1106,7 @@ export default function ShotWorkspace(props: Props) {
                     )}
                   </div>
                   {info?.backend === "wavespeed" &&
-                    <small>WaveSpeed receives your starting image and prompt for a silent four-second clip.</small>}
+                    <small>WaveSpeed receives your starting image and prompt for a silent clip at the selected duration.</small>}
                   {video && priced?.backend === "openrouter" &&
                     <ClipModes model={priced} seconds={seconds} change={setLength} disabled={locked}
                       quote={s => estimateFor(s, 1)} />}

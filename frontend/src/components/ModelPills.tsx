@@ -92,7 +92,8 @@ export function reviewName(key: string) {
   if (key === "fake-image") return "Layout preview (non-AI)";
   if (key === "fake-video") return "Camera preview (non-AI)";
   if (key === "seedance-mini-480p") return "Seedance 2.0 Mini · 480p draft";
-  if (key === "seedance-mini-720p") return "Seedance 2.0 Mini · 720p";
+  if (key === "seedance-mini-720p") return "Premium · Seedance 2.0 Mini · 720p";
+  if (key === "wan-2.2-5b-economy") return "Economy · Wan 2.2 5B · 720p";
   if (key === "flux-3-klein") return "FLUX 3 Image Klein";
   if (key === "seedream-5-flash") return "Seedream 5.0 Flash";
   if (key === "grok-imagine-1.5-lite") return "Grok Imagine 1.5 Lite";
