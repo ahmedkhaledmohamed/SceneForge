@@ -336,7 +336,7 @@ def _media_rate(key):
             f"Set SCENEFORGE_RUNPOD_{kind}_USD for a full job including startup and idle time, "
             "and SCENEFORGE_RUNPOD_PRICED_AT to the review time in Unix seconds. Valid for 24 hours."))
     rate = _media.get(key, {})
-    if key in ("seedance-mini-480p", "seedance-mini-720p", "wan-2.2-5b-experiment") and (not rate or os.getenv("SCENEFORGE_PRIVATE_BETA") != "1"):
+    if key in ("seedance-mini-480p", "seedance-mini-720p") and (not rate or os.getenv("SCENEFORGE_PRIVATE_BETA") != "1"):
         return {"price_unavailable": True}
     if "priced_at" in rate and not 0 <= time.time() - rate["priced_at"] < TTL:
         return {"price_unavailable": True, "price_expired": True}
