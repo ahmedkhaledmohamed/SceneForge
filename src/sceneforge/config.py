@@ -288,14 +288,6 @@ for _name, _rate, _limit in [
 
 # Only register operator-selected WaveSpeed routes in the hosted beta.
 WAVESPEED_MINI = "bytedance/seedance-2.0-mini/image-to-video"
-WAVESPEED_WAN_5B = "wavespeed-ai/wan-2.2/i2v-5b-720p"
-WAVESPEED_WAN_KEY = "wan-2.2-5b-experiment"
-
-
-def wan_5b_preview_enabled():
-    return (os.getenv("VERCEL_ENV") == "preview"
-            and os.getenv("SCENEFORGE_PRIVATE_BETA") == "1"
-            and os.getenv("SCENEFORGE_EXPERIMENT_WAN_5B") == "1")
 if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
     for _size in ("480p", "720p"):
         _key = "seedance-mini-" + _size
@@ -306,15 +298,6 @@ if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
                 "backend": "wavespeed",
             }
 
-
-    if (wan_5b_preview_enabled() and
-            f"{WAVESPEED_WAN_KEY}@{WAVESPEED_WAN_5B}/720p#1" in os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split()):
-        MODELS[WAVESPEED_WAN_KEY] = {
-            **_video(WAVESPEED_WAN_5B, 0, 5, 5,
-                     note="Experimental · about five seconds · orientation unverified; inspect delivered dimensions before use"),
-            "backend": "wavespeed", "experimental": True,
-            "params": [],
-        }
 
 # Completed Studio trials, scoped to the provider, requested model and
 # published revision. They describe past results and never authorize a route.
@@ -438,7 +421,7 @@ def recommend_model(shot_type: str = "", budget_remaining: float | None = None,
     if budget_remaining is not None:
         prices = {}
         for key, model in MODELS.items():
-            if model["kind"] != "video" or model["backend"] in ("fake", "local") or model.get("retired") or model.get("experimental"):
+            if model["kind"] != "video" or model["backend"] in ("fake", "local") or model.get("retired"):
                 continue
             try:
                 prices[key] = media_quote(key, "video")["unit_usd"]
