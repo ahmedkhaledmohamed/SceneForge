@@ -29,10 +29,10 @@ def inspect_submission(profile, submission: dict):
         raw = result.get("status")
     elif provider == "WaveSpeed":
         from ..beta_budget import reconcile, recovery_key
-        from .wavespeed import prediction, recovery_model
+        from .wavespeed import prediction
 
         recovery_key(profile, submission)
-        result = prediction(job_id, recovery_model(submission))
+        result = prediction(job_id)
         raw = result["status"]
         amount = result.get("usage", {}).get("cost")
         if amount is not None:
