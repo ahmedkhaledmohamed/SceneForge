@@ -37,3 +37,9 @@ Cost per accepted take = total confirmed charges for all attempts / accepted tak
 ## Local validation
 
 Run `PYTHONPATH=src python -m unittest discover -s tests -p test_wavespeed_economy.py -v`; full repo CI additionally runs the frontend build/tests, pytest and packaged Studio. Tests use mocks, no private keys or provider calls.
+
+## Isolated infrastructure provisioned (2026-12-30)
+
+The empty Neon project `amesroom-economy-preview` was created on the existing Free installation (1 GB storage, 100 CU-hours per project), and connected to `sceneforge-private-beta` **Preview only**, with the distinct `AMESROOM_ECONOMY_` prefix. Production connections were not altered. The existing private benchmark store is dedicated to synthetic test material, with `AMESROOM_WAN_BLOB_` variables. `configure_economy_preview_storage` selects these explicitly only when the Economy preview flag is on and fails closed on missing/mismatched/shared endpoints or Blob store; factory startup and cloud invitation CLI call it before constructing a workspace. Never import client data into this Neon project.
+
+Before deploying: dedicated preview OpenRouter capped key and auth/invite setup are still required, plus branch-only cloud/private-beta flags, budget, route allowlist and preview origin. Keep Production unchanged. Do not enable the flag until all are available. A protected preview may require a separate invitation and authorized tester login because the new database contains no accounts.
