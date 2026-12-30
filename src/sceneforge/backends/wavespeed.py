@@ -1,4 +1,4 @@
-"""Explicit WaveSpeed video routes. Team accounts can supply a separate billing credential."""
+"""Seedance Mini via WaveSpeed. Team accounts can supply a separate billing credential."""
 
 import math
 import os
@@ -11,8 +11,7 @@ import httpx
 from PIL import Image
 
 from .. import beta_budget, pricing
-from ..config import (WAVESPEED_MINI as MODEL, WAVESPEED_WAN_5B, WAVESPEED_WAN_KEY,
-                      wan_5b_preview_enabled)
+from ..config import WAVESPEED_MINI as MODEL
 from .base import (
     ClipResult,
     GenerationStopped,
@@ -39,7 +38,7 @@ def _request(path, *, billing=False, **kwargs):
         key = os.getenv(BILLING) or key
     response = httpx.request("POST" if kwargs else "GET", API + path,
                              headers={"Authorization": f"Bearer {key}"},
-                             timeout=45 if path in (MODEL, WAVESPEED_WAN_5B, "media/upload/binary") else 8, **kwargs)
+                             timeout=45 if path in (MODEL, "media/upload/binary") else 8, **kwargs)
     body = response.raise_for_status().json()
     if body.get("code") != 200 or not isinstance(body.get("data"), dict):
         raise ValueError("WaveSpeed could not verify the request.")
@@ -52,50 +51,26 @@ def _usd(amount):
     return amount
 
 
-def _seconds(model_id):
-    if model_id == MODEL:
-        return 4
-    if model_id == WAVESPEED_WAN_5B:
-        return 5  # Fixed-output endpoint; duration is measured on delivery.
-    raise ValueError("Unsupported WaveSpeed model.")
-
-
-def _check_experiment(model_id):
-    _seconds(model_id)
-    if model_id == WAVESPEED_WAN_5B and not (wan_5b_preview_enabled() and 0 < beta_budget.limit() <= 3):
-        raise ValueError("Wan 5B requires an explicitly enabled preview beta capped at $3.")
-
-
-def _inputs(resolution, image, prompt, aspect, model_id=MODEL):
-    _seconds(model_id)
-    if model_id == WAVESPEED_WAN_5B:
-        if resolution != "720p":
-            raise ValueError("Wan 5B has fixed 720p output.")
-        return {"image": image, "prompt": prompt, "seed": -1}
+def _inputs(resolution, image, prompt, aspect):
     return {"image": image, "prompt": prompt, "aspect_ratio": aspect, "resolution": resolution,
             "duration": 4, "generate_audio": False}
 
 
-def _price(inputs, model_id=MODEL):
-    _check_experiment(model_id)
-    data = _request("model/price", json={"model_id": model_id, "input": inputs})
+def _price(inputs):
+    data = _request("model/price", json={"model_id": MODEL, "input": inputs})
     amount = _usd(data["discounted_price"])
-    if (data["model_id"] != model_id or data["currency"] != "USD" or not 0 < amount <= _usd(data["price"])
+    if (data["model_id"] != MODEL or data["currency"] != "USD" or not 0 < amount <= _usd(data["price"])
             or amount != round(amount, 6)):
         raise ValueError("WaveSpeed price unavailable.")
-    if model_id == WAVESPEED_WAN_5B and (amount > 0.05 or _usd(data["price"]) > 0.05):
-        raise ValueError("Wan 5B quote exceeds the approved $0.05 per-attempt ceiling.")
     return amount
 
 
 def catalog_rate(model):
     resolution = model["resolutions"][0]
-    model_id = model["id"]
-    seconds = _seconds(model_id)
-    price = _price(_inputs(resolution, SAMPLE, "Slow camera movement", "16:9", model_id), model_id)
+    price = _price(_inputs(resolution, SAMPLE, "Slow camera movement", "16:9"))
     # Version the exact adapter settings. WaveSpeed does not publish a revision timestamp.
-    return {"price": price, "price_per_s": price / seconds, "input_fee": 0, "priced_at": int(time.time()),
-            "route_revision": [model_id + "/" + resolution, 1], "variable": False}
+    return {"price": price, "price_per_s": price / 4, "input_fee": 0, "priced_at": int(time.time()),
+            "route_revision": [MODEL + "/" + resolution, 1], "variable": False}
 
 
 def _billing_rows(job_id):
@@ -106,14 +81,13 @@ def _billing_rows(job_id):
     return page["items"]
 
 
-def _charge(job_id, status, model_id=MODEL):
-    _seconds(model_id)
+def _charge(job_id, status):
     try:
         charges = {}
         for row in _billing_rows(job_id):
             prediction = row["prediction"]
             kind = row["billing_type"]
-            if (prediction["uuid"] != job_id or prediction["model_uuid"] != model_id
+            if (prediction["uuid"] != job_id or prediction["model_uuid"] != MODEL
                     or kind in charges or kind not in ("deduct", "refund")):
                 return None
             charges[kind] = _usd(row["price"])
@@ -132,28 +106,17 @@ def _prediction_id(value):
     return value
 
 
-def prediction(job_id, model_id=MODEL):
-    _seconds(model_id)
+def prediction(job_id):
     _prediction_id(job_id)
     data = _request(f"predictions/{job_id}/result")
-    if data["id"] != job_id or data["model"] != model_id:
+    if data["id"] != job_id or data["model"] != MODEL:
         raise ValueError("WaveSpeed returned a different prediction.")
     raw = data["status"]
     status = "failed" if raw in ("deleted", "timeout") else normalize_status(raw)
     result = {"status": status, "outputs": data.get("outputs")}
     if status in ("completed", "failed"):
-        result["usage"] = {"cost": _charge(job_id, status, model_id)}
+        result["usage"] = {"cost": _charge(job_id, status)}
     return result
-
-
-def recovery_model(submission):
-    # The existing trusted submission receipt persists the Studio model key.
-    key = submission.get("model")
-    if key == WAVESPEED_WAN_KEY:
-        return WAVESPEED_WAN_5B
-    if key in (None, "seedance-mini-480p", "seedance-mini-720p"):
-        return MODEL  # Backward compatibility for legacy Seedance receipts.
-    raise ValueError("Unsupported WaveSpeed recovery model.")
 
 
 class WaveSpeedVideoBackend(VideoBackend):
@@ -161,14 +124,9 @@ class WaveSpeedVideoBackend(VideoBackend):
                       end_image=None, generate_audio=None):
         from .retrieve import download_media, movie_duration
 
-        model_id = self.model["id"]
-        expected_seconds = _seconds(model_id)
-        _check_experiment(model_id)
-        if (not configured() or image is None or end_image is not None
-                or generate_audio is not None or seconds not in (None, expected_seconds)):
-            raise ValueError(f"Choose one starting image for a {expected_seconds}-second clip without audio controls.")
-        if model_id == WAVESPEED_WAN_5B and self.model["key"] != WAVESPEED_WAN_KEY:
-            raise ValueError("Unexpected experimental model key.")
+        if (not configured() or self.model["id"] != MODEL or image is None or end_image is not None
+                or generate_audio is not None or seconds not in (None, 4)):
+            raise ValueError("Choose one starting image for a four-second silent Seedance Mini clip.")
         pricing.verify_media(self.model)
         amount = self.model["price"]
         if _usd(_request("balance")["balance"]) < amount:
@@ -179,7 +137,7 @@ class WaveSpeedVideoBackend(VideoBackend):
         if not settle_project:
             raise ValueError("WaveSpeed requires a tracked beta project.")
         try:
-            _, settle_shared = beta_budget.reserve(self.model, expected_seconds, attempt=settle_project.attempt)
+            _, settle_shared = beta_budget.reserve(self.model, 4, attempt=settle_project.attempt)
         except Exception:
             settle_project(None)
             raise
@@ -196,8 +154,8 @@ class WaveSpeedVideoBackend(VideoBackend):
             url = upload["download_url"]
             if not isinstance(url, str) or not url.startswith("https://"):
                 raise ValueError("Invalid WaveSpeed upload.")
-            inputs = _inputs(self.model["resolutions"][0], url, prompt, "9:16" if height > width else "16:9", model_id)
-            if _price(inputs, model_id) != amount:
+            inputs = _inputs(self.model["resolutions"][0], url, prompt, "9:16" if height > width else "16:9")
+            if _price(inputs) != amount:
                 raise ValueError("WaveSpeed price changed. Refresh the quote before generating.")
             check_generation()
         except (Exception, GenerationStopped):
@@ -205,11 +163,11 @@ class WaveSpeedVideoBackend(VideoBackend):
             raise
 
         # One POST. Even an interrupted acknowledgement may have created a billable job.
-        job_id = _prediction_id(_request(model_id, json=inputs)["id"])
+        job_id = _prediction_id(_request(MODEL, json=inputs)["id"])
         submitted("WaveSpeed", job_id, self.model)
         deadline = time.monotonic() + timeout_s
         while True:
-            result = prediction(job_id, model_id)
+            result = prediction(job_id)
             if result["status"] in ("completed", "failed"):
                 break
             if time.monotonic() >= deadline:
