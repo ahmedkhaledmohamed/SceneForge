@@ -1,0 +1,92 @@
+# Competitive value and cost-credit architecture — Egypt-first exploration
+31 December 2026. Follow-up to [Egypt demand evidence](EGYPT_TIER_DEMAND_EVIDENCE.md) and [segmentation](SAAS_SEGMENTATION.md). This is an offline proposal, not billing implementation, pricing commitment, product rollout or provider benchmark. No paid generation or prospect contact. Heba's agency is a separate potential customer.
+
+## Decision
+Lead with low monthly commitment, inexpensive drafts and predictable project spend, not “cheapest Higgsfield.” The economics are strongest for occasional/regular AI freelancers using economy-quality shots. High-volume annual competitor plans and bundled models are formidable; premium-only customers may be better served by those incumbents. Use one transparent cost-credit wallet and prepaid top-ups, not separate fixed model quotas or unlimited claims. Validate 299/499 EGP self-serve and one agency tier before expanding. Keep independent design-partner workload testing. Do not fit the entire product around Heba.
+
+## Evidence and definitions
+- [Higgsfield public price list, updated 31 Dec](https://higgsfield.ai/pricing.md) gives US Starter $19 (270 credits), Plus $59 renewal or $30/mo annual ($360 upfront, 1,200 monthly credits), Ultra $129 renewal or $45/mo annual ($540 upfront, 3,000 credits), with larger allowances. Geographic pricing, taxes, promotions, included free/selected unlimited generations, model restrictions and concurrency materially affect value. The Egypt checkout is not verified. Some public landing pages show inconsistent/promotional plans; use a dated price list and check actual local checkout before marketing claims.
+- [Higgsfield guide, Dec 1 quote snapshot](https://geo.higgsfield.ai/higgsfield-ai-pricing-guide) lists Wan 3.0 720p 5s at 7.5 credits and Seedance 2.5 720p 5s at 35. Their own [earlier Mini comparison](https://higgsfield.ai/blog/seedance-2-0-pricing-2026) lists Mini 720p 8s at 20 credits; 4s at 10 credits is an **unverified linear extrapolation**, NOT a live app quote. The guide flags AI-generated content; latest live quote is authoritative. The main plan page confirms Mini access on Starter. Do not mix Supercomputer credit rates with consumer subscription rates.
+- [Kling secondary membership/credit snapshot Dec 13](https://www.pixara.ai/blogs/Kling-ai-pricing-2026) lists Standard $8.80 renewal/660 and Pro $32.56 renewal/3,000, estimated Kling 3.0 720p 5s 30 credits and 1080p audio 60. [Independent Dec 10 coverage](https://voyager.so/blog/kling-ai-pricing) notes current in-app quote needs login. This is indicative, not official Egypt checkout or same-setting verification.
+- Amesroom's **isolated pilot**, not public product: [PR #227](https://github.com/ahmedkhaledmohamed/SceneForge/pull/227) recorded Wan 2.2 5B I2V portrait 5s $0.05 and Seedance 2.0 Mini 720p 4s $0.384. [WaveSpeed catalog](https://wavespeed.ai/wan-2-2-api) lists exact 5B route from $0.05; standard Wan 2.2 route is different. [Mini docs](https://wavespeed.ai/docs/docs-api/bytedance/seedance-2.0-mini/image-to-video) list current discounted $0.096/s and non-discounted $0.12/s. A model-page snapshot lists non-discounted price; 4s therefore stress to $0.48. No new live quote or submission in this study. No model quality equivalence; Cheap Wan is landscape-incompatible in current pilot, portrait only, unlike many alternatives.
+- EGP/USD 53.55 from prior CBE reference; 5% conversion buffer in cost-side calculations; actual checkout, FX, fees, tax and local payment availability unverified. [Paymob pricing](https://origin.paymob.com/en/pricing) prior published 2.75% + 3 EGP fee is a modeling assumption; actual merchant contract may differ.
+
+## Effective cost on a full monthly credit allowance
+All rows assume every available paid credit comparable to the selected route is consumed (integer whole attempts with any leftover stranded), no image generation or freebies, no tax, no separate tool cost, and no keeper-rate assumption. Annual prices are monthly equivalents but require upfront cash. These are consumer **spend per attempt**, not provider cost or value per completed creative. Different model generations and duration/resolution are not like-for-like.
+
+| Plan / route | EGP monthly equivalent | Paid attempts | EGP/attempt |
+|---|---:|---:|---:|
+| Amesroom Entry / Wan 2.2 5B 5s | 149 | 12 | 12.42 |
+| Amesroom Creator / Wan 2.2 5B 5s | 299 | 37 | 8.08 |
+| Amesroom Pro / Wan 2.2 5B 5s | 499 | 65 | 7.68 |
+| Amesroom Agency candidate A / Wan 2.2 5B 5s | 1,699 | 240 | 7.08 |
+| Higgsfield Plus monthly / Wan 3.0 5s | 3,159 | 160 | 19.75 |
+| Higgsfield Plus annual / Wan 3.0 5s | 1,607 | 160 | 10.04 |
+| Higgsfield Ultra annual / Wan 3.0 5s | 2,410 | 400 | 6.02 |
+| Kling Standard monthly / Kling 3.0 5s estimated | 471 | 22 | 21.42 |
+| Kling Pro monthly / Kling 3.0 5s estimated | 1,744 | 100 | 17.44 |
+| Amesroom Creator / Seedance 2.0 Mini 4s | 299 | 4 | 74.75 |
+| Amesroom Pro / Seedance 2.0 Mini 4s | 499 | 8 | 62.38 |
+| Amesroom Agency candidate A / Mini 4s | 1,699 | 30 | 56.63 |
+| Higgsfield Plus monthly / Seedance 2.5 5s | 3,159 | 34 | 92.92 |
+| Higgsfield Plus annual / Seedance 2.5 5s | 1,607 | 34 | 47.25 |
+| Higgsfield Ultra annual / Seedance 2.5 5s | 2,410 | 85 | 28.35 |
+| Higgsfield Plus annual / Mini **hypothetical** 4s | 1,607 | 120 | 13.39 |
+
+If the older 20-credit/8s Higgsfield Mini observation scales linearly and remains valid, its annual Plus cost would be far below Amesroom's premium. Verify identical model + 4s + 720p + portrait + audio status in both apps before judging; do not market the extrapolation as a quote. Even the newer Seedance 2.5 annual competitor costs less per attempted shot than Amesroom Mini at full utilization. Selected unlimited/free competitor allowances may further reduce costs. The economic advantage of a reseller using a public pay-per-run API is not automatic. Investigate direct/hosted open-model alternatives only if a real benchmark exposes a material gap. No GPU reservations, providers or licenses assumed.
+
+### Retrying and usage sensitivity
+For each model/workflow: customer cash outlay divided by actual accepted clips (not nominal quota). If used count n and keeper probability k, planning expected cost/keeper = monthly price/(n*k), undefined at zero. If n is 10 and both alternatives are used for only those 10 shots, Entry at 149 EGP = 14.90/attempt vs Starter at 1,017 = 101.70/attempt, provided the route is available and enough credits; not a promise of clips or like-for-like. At full use, Pro Economy 7.68 EGP/attempt vs Higgsfield Plus annual Wan 10.04; if both have 40% keeper rate, 19.20 vs 25.10 EGP/keeper. If Amesroom 40% and incumbent 60%, 19.20 vs 16.73, losing advantage. For equal acquisition/editing costs, to beat incumbent keeper cost, k_A / k_H > cost_A / cost_H (about 0.765 in this example). At high volume Agency A's 7.08 is above Ultra annual's 6.02 even before potential quality/workflow gaps.
+Measure the user's total monthly outlay (including other tools, editing time, retries, export, and actual use) and count **accepted finished outputs** separately. If they keep Higgsfield, Amesroom is additive cost and must create incremental benefit. No equivalent quality demonstrated. No extra spend to fill evidence gap; Heba can use existing approved bounded pilot.
+
+## Proposed single meter
+Use whole internal cost-credits: 1 credit represents up to one US cent of budgeted provider spend, **not cash, redeemable money or a customer USD balance**. A server-authoritative quote uses integer USD micro-units/decimal arithmetic, round up to a whole credit. For these **historical** fixed charges: $0.05 = 5 credits, $0.384 = 39; if provider price becomes $0.48 = 48. For variable charges quote the maximum supported reserve (including input tokens, end frames, duration, resolution and safety buffer where appropriate); block unverifiable/unbounded routes. Revalidate before dispatch; never automatically reroute into more expensive model or silently increase accepted quote. Text/image/LLM operations use the same meter when provider calls are billable, not free unmetered costs.
+
+Example: 188 credits can fund 30 Economy + 1 Premium only under old fractional total $1.884; with whole-credit meter that exact mix costs 189 credits and **does not fit**. Correct alternative is 29 Economy (145) + 1 Premium (39) = 184, or 37 Economy-only = 185. 326 credits can fund 49 Economy + 2 Premium = 323, not 50+2 (328). These small rounding shifts replace old fixed quota marketing examples for this design; never imply they are identical promises.
+
+| Candidate | EGP/month | Credits | Economy-only max | Premium-only max | Base margin | Stress margin |
+|---|---:|---:|---:|---:|---:|---:|
+| Entry | 149 | 60 | 12 | 1 | 49% | 37% |
+| Creator | 299 | 188 | 37 | 4 | 49% | 31% |
+| Pro | 499 | 326 | 65 | 8 | 53% | 34% |
+| Agency previous | 1,699 | 1,400 | 280 | 35 | 44% | 20% |
+| Agency A | 1,699 | 1,200 | 240 | 30 | 51% | 30% |
+| Agency B | 1,999 | 1,400 | 280 | 35 | 52% | 32% |
+
+Margins on full permitted cost, not assumed breakage: price minus media cap × FX, payment fee, non-media cost 35/35/35/115 EGP; effective FX base 56.2275, stress 65 × 1.05 × 1.25 including provider cost shock (conservative even if repriced credits reduce unit counts). Taxes, refunds, CAC, fixed costs, founder time beyond allowance excluded. Use the 40% base / 30% stress exploratory gates; previous Agency misses stress. Candidate A covers fewer than the old 12 ads scenario with 111 credits per ad (five Economy =25, two Premium =78, four images at speculative $0.02 =8; total **111** credits; floor(1200/111)=10), B covers about 12. Image price/routes and finished output/keeper rate remain unverified, so do not advertise ads/month. A and B are alternatives, not extra tiers. Retain A and B as competing hypotheses; use Heba's actual work to choose. Bespoke only for volume/support beyond a reasonable standard allowance; minimum price floor = (max provider USD × effective FX + support/other + fixed fee)/(1 − fee percentage − target margin), with local tax/refund costs added appropriately.
+
+### Bounded prepaid top-ups, no auto-charge
+| Pack | EGP one-time hypothetical | Credits | Economy-only maximum | Premium-only maximum | Base margin | Stress margin |
+|---|---:|---:|---:|---:|---:|---:|
+| Small | 199 | 100 | 20 | 2 | 65% | 50% |
+| Medium | 449 | 300 | 60 | 7 | 57% | 37% |
+| Large | 1,399 | 1,000 | 200 | 25 | 55% | 34% |
+
+Incremental non-media allowance 5/10/25 EGP per pack (hypothetical) and same payment fees/FX. Top-up amount per credit can be lower than some subscription tiers because a pack is an add-on to an active base plan and excludes its platform/support overhead; do not offer packs standalone without separate cost coverage. Compare whether subscription upgrade is cheaper for same needs; do not force upgrades mid-cycle. At launch no automatic replenishment, overage, annual discount, unlimited, or concurrent seat pooling; request top-up manually and show amount + current remaining allowance before checkout. Paid pack expiry/rollover, refunds and settlement currency must be reviewed against customer expectations, payment provider and applicable requirements before sales; no forfeiture assumption in margin. Monthly subscription credits expire at paid-cycle end (proposed; review), purchased-credit lots tracked separately, and spend earliest-expiring available lot first; no rollover of monthly allowance initially. A transparent FX/quote update policy and outstanding purchased-credit reserve is required; no silent devaluation of an accepted quote. Stop issuing new packs or routes if liabilities or provider prices fail stress floor; honor existing paid obligations via supported routes or applicable remedy.
+
+## Architecture: extend existing guard, do not replace it
+Read main implementation 31 Dec: [beta_budget.py](../../src/sceneforge/beta_budget.py) has a shared PostgreSQL USD ledger, UUID attempts, transactional advisory lock, pending holds surviving period boundaries and reconciliation/recovery; [pricing.py](../../src/sceneforge/pricing.py) uses verified rates and guarded reserve logic. Current table is global, not account-scoped; it uses floats in calculations and OpenRouter key balance as guard. The existing preview guard remains separate (lifetime $1, last confirmed $0.95 remaining, WaveSpeed QA receipt $0.05, PR #227 draft). No paid entitlements in current pilot. Design account-credit shadow ledger in test environment before real payments. Account and provider spend separate; a successfully purchased service credit is not a provider funding guarantee.
+
+Proposed records (names illustrative, migrations not included):
+- billing_account (payer/workspace, authenticated membership, state; one owner initially)
+- entitlement_lot (immutable ID, account ID, source purchase/period, issue credit count, grant/expiry, product price version, settlement/currency references; unique external payment event and purchase/period grant; maintain separately from global provider budget)
+- credit_event (append-only grant, hold, debit, release, expiration, refund/reversal; integer credits; account, lot, attempt, unique event identity, timestamps, reason)
+- generation_quote (account + selected route/version/provider/inputs, expected and max USD microunits, exact quoted credits, expiration, idempotency key; server-issued; never trust client price)
+- attempt and lot_allocation (account/project identity, quote, immutable receipt linkage, held units per lot, provider-specific reserved cost, delivered status)
+- provider_charge (unique provider and job ID, confirmed billed amount in micro-units or exact decimals, audit/reconciliation state). Independently track actual USD charged, including failures/rejects, against global provider and internal risk caps.
+
+Transaction semantics:
+1. Resolve authenticated payer and ownership on server; derive price from existing verified catalog (check settings/model revision and quote freshness). Client review shows credits, updated balances/remaining, cost and expected duration; request explicit confirmation. Server claims request UUID once.
+2. In one DB transaction lock account and sorted lots and corresponding global/provider cap records (canonical lock order, concurrency tests); check available credits and provider cash/commitments, no unverified reservations, all active entitlements, all caps. Reserve max credit units across eligible lots and actual USD against separate provider and operator ceilings; commit before outbound submission. No negative balances or cross-account reuse.
+3. Dispatch with idempotency provider support where available, capture verified provider job ID/route and ownership durably. If ambiguous acceptance, hold and reconcile; **never auto retry or auto settle as zero**. If explicit not accepted/zero billed, release. Existing beta global hold remains independent (no double spending); integrate/migrate guarded path before enabling paid account holds, not two independent check-then-submit transactions.
+4. On confirmed terminal result settle once, record USD actual (even billed failures) and customer debit per authorized quote policy, release unused hold. Proposed customer policy: successfully delivered attempt consumes agreed actual credits even if user rejects it; confirmed provider/platform failure restores the customer's held credits (provider-billed losses accrue to platform, measure refund/failure margin). If actual exceeds max quote, never unilaterally debit more than agreed; record cost variance, quarantine route, surface it to operator and resolve based on terms. A completed charge/output may arrive after timeout; never duplicate charge or lose media. Recovery reads scoped by account/project; verify provider receipt before credit settlement. Use reversals, not destructive mutation.
+5. At renewal or expiry release no outstanding holds just because period changed; tie held lots to original period and reconcile; expired unused release remains expired (communicate policy) unless required remedy. Each settled payment grants once after verified status and provider webhook signature; idempotent replays/out-of-order events, reversals/chargeback policy, no credit on pending checkout. No payment integration yet. Daily reconcile sum grant/hold/debit/release/expiry with available balances + confirmed provider charges and outstanding holds; threshold alarms, fail closed on mixed provider/ledger discrepancy. Admin adjustments auditable, not editable balances.
+
+### Phase gates (no production/billing work)
+A. **Offline** model scenario test here: run node docs/commercial-validation/credit-economics.cjs. Verify unit conversion, rounding, zero keeper, stress margins and count; not app integration tests.
+B. **Shadow accounting** in isolated preview with synthetic records/mocked providers, if approved: implement atomic holds, lot allocation, duplicate retries, refund/chargeback events, expiry/pending crossings, provider price shock, global and account concurrent cap, tenant isolation, failure recovery and reconciliation. Test fault injection at each IO boundary. No real payment or new generation spend.
+C. **Pricing validation** creator/pro and agency A/B price cards show exact attempts, model/date restrictions, credit buckets and no-purchase option; compare interest and real output utility, track independent price choice only with founder approval. No external payments/published claims until commercial terms, local payment/tax, rights, data protection and support verified.
+D. **Pilot** Heba uses existing guide/no added budget, account limits remain unchanged. Her agency pays a separately viable SaaS price in the model; measure real keepers, editing time, actual workload and willingness to replace competing spend. Do not merge experimental wrappers or release #227 solely because this commercial proposal passes.
+
+## Remaining unknowns
+No Egyptian competitor checkout verified, no identical-model live quote/quality or end-to-end operator result, no measured acquisition/support/retention, no actual independent tier conversion, no verified Egypt merchant fee/tax or payer eligibility. No need to build enterprise tooling, billing, an entire editor, or buy GPU capacity now. The cost-credit design may help explore both target segments on a shared foundation, but does not prove demand or profitable subscriptions.
