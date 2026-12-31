@@ -39,11 +39,14 @@ def run():
             if table:
                 row=db.execute('SELECT count(*),coalesce(sum(usd),0),count(*) FILTER (WHERE pending) FROM sf_media_budget').fetchone()
                 report['ledger_rows']=row[0]; report['ledger_total']=float(row[1]);report['ledger_pending']=row[2]
+            report['smoke']=[{'run':r[0],'stage':r[1],'evidence':r[2]} for r in db.execute("SELECT run,stage,evidence FROM sf_economy_smoke ORDER BY updated").fetchall()]
+            report['accepted_jobs']=db.execute("SELECT count(*) FROM sf_accepted_media WHERE profile=%s",('economy-qa-smoke-20261230-v2',)).fetchone()[0]
+            report['video_blob_records']=db.execute("SELECT count(*) FROM sf_files WHERE path LIKE %s AND blob IS NOT NULL",('economy-qa-smoke-20261230-v2/%.mp4',)).fetchone()[0]
     except Exception as exc: report['ledger_read_error']=type(exc).__name__
     print('AMESROOM_BUDGET_DIAGNOSTIC '+json.dumps(report,sort_keys=True),flush=True)
 
 
 def create_diagnostic_app():
     app=create_container_app()
-    threading.Thread(target=run,daemon=True).start()
+    run()
     return app
