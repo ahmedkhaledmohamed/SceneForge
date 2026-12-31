@@ -4,6 +4,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import AuthProvider from "./AuthProvider";
 import HarbourDemo from "./pages/HarbourDemo";
+import CreditLab from "./pages/CreditLab";
 import App from "./App";
 import "./styles.css";
 
@@ -49,6 +50,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <Routes>
+            <Route path="/credit-lab" element={<CreditLab />} />
             <Route path="/demo" element={<HarbourDemo />} />
             <Route path="/demo/:prof" element={<HarbourDemo />} />
             <Route path="/demo/:prof/p/:slug/*" element={<HarbourDemo />} />
