@@ -48,17 +48,18 @@ Use actual typical workload or estimate low/typical/high clearly as estimates. T
 - Of the exact candidate package allowances below, which would be sufficient? What would you actually choose, including none, and why? Your answer is a design-partner signal, not independent market WTP.
 
 ### Illustrative SaaS packages for discussion, not live billing
-Provider budget is USD hard cap, not finished outputs. Lower tier allowance examples use $0.05 economy and $0.384 premium; exact live quote may differ. No images included in those examples.
+These are whole-credit research hypotheses, superseding earlier fractional provider quota examples. The live pilot uses a separate shared USD cap. Credits refer to paid attempts, not usable output; no live billing or entitlement.
 
-| Tier | EGP/month hypothetical | USD provider cap | Illustrative all-Economy maximum at $0.05 | Equivalent mixed workload warning |
-|---|---:|---:|---:|---|
-| Entry | 149 | 0.60 | 12 | Paid attempts, not keepers |
-| Creator | 299 | 1.884 | 37 | Could instead allocate 30 Economy + 1 Premium |
-| Pro | 499 | 3.268 | 65 | Could instead allocate 50 Economy + 2 Premium |
-| Agency | 1,699 | 14 | 280 | ~12 short ads at prior unvalidated $1.098 mixed cost per ad |
-| Bespoke | Quote by measured volume/support | Per contract | Per cap | For higher need; top-ups may suffice instead |
+| Tier | EGP/month hypothetical | Credits | Economy-only attempts | Premium-only attempts |
+|---|---:|---:|---:|---:|
+| Entry | 149 | 60 | 12 | 1 |
+| Creator | 299 | 188 | 37 | 4 |
+| Pro | 499 | 326 | 65 | 8 |
+| Agency A | 1,699 | 1,200 | 240 | 30 |
+| Agency B (alternative, not additional tier) | 1,999 | 1,400 | 280 | 35 |
+| Bespoke | Request estimate | Workload-dependent | Unknown | Unknown |
 
-All-Economy numbers floor the hypothetical USD cap divided by $0.05; no guarantee of availability, quality or attempts under a future credit policy. These are alternative price-card examples, not plan commitments. Do not compare against incumbent credits as if equivalent.
+Historical quotes: Economy 5 credits, Premium 39 credits, Premium stress rate 48 credits. Creator can fund 29 economy + 1 premium = 184 credits, not 30 + 1 (189). Pro can fund 49 + 2 = 323, not 50 + 2 (328). A and B are alternative candidate offers; no commitment. At previously unvalidated 111 credits per finished-ad workload, A funds about 10 and B about 12. Actual output cost and keeper rate must be measured. The isolated [Credit Lab](https://sceneforge-studio-msehczncz-ahmed-khaled-mohameds-projects.vercel.app/credit-lab) is a mock preview, unrelated to the $1 actual isolated pilot cap. Test quotes, deductions and refunds there without spending money. See [current architecture](COMPETITIVE_VALUE_CREDIT_ARCHITECTURE.md) and [validation study](VALIDATION_STUDY.md).
 
 ## What Ahmed evaluates after test
 - Product: access / generation / cost ledger / playback / refresh / export, high-severity UX blockers. PR #227 remains draft until interactive flow and visual review pass; do not merge temporary preview wrappers.

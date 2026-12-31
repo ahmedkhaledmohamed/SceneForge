@@ -1,0 +1,1 @@
+participant_id,device,task_id,completion_unassisted_assisted_fail,seconds,expected_result,observed_result,confidence_1_to_5,access_blocker,anonymous_note
