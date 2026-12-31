@@ -15,9 +15,9 @@ from PIL import Image, ImageDraw
 from sceneforge.server import create_container_app
 from sceneforge.server.cloud import CloudStudio, Workspace
 
-RUN = 'economy-studio-20261230-v1'
+RUN = 'economy-studio-20261230-v2'
 MODEL = 'wan-2.2-5b-economy'
-EMAIL = 'economy-smoke@amesroom.invalid'
+EMAIL = 'economy-smoke-v2@amesroom.invalid'
 CAP = Decimal('0.05')
 # Hashes of the specifically approved preview resource identifiers, not credentials.
 EXPECTED_NEON = 'd24608f2da8ce4f2211025b27f35d26b6b88e37f5d685fd19e89bb9fac8c0f1e'
@@ -54,6 +54,16 @@ def run_once():
     try:
         with psycopg.connect(os.environ['DATABASE_URL_UNPOOLED'], connect_timeout=8) as db:
             db.execute('CREATE TABLE IF NOT EXISTS sf_economy_smoke (run text PRIMARY KEY, stage text NOT NULL, evidence jsonb NOT NULL, updated timestamptz NOT NULL DEFAULT now())')
+            prior = db.execute("SELECT stage,evidence FROM sf_economy_smoke WHERE run=%s", ('economy-studio-20261230-v1',)).fetchone()
+            if not prior or prior[0] != 'stopped' or prior[1].get('failed_step') != 'catalog' or prior[1].get('budget_before',{}).get('unavailable') is not True:
+                print('AMESROOM_SMOKE previous run state not safely retryable', flush=True)
+                return
+            if db.execute("SELECT to_regclass('sf_media_budget') IS NOT NULL").fetchone()[0] and db.execute("SELECT count(*) FROM sf_media_budget").fetchone()[0]:
+                print('AMESROOM_SMOKE preexisting budget reservation; no retry', flush=True)
+                return
+            if db.execute("SELECT count(*) FROM sf_accepted_media").fetchone()[0]:
+                print('AMESROOM_SMOKE preexisting accepted job; no retry', flush=True)
+                return
             if not db.execute('INSERT INTO sf_economy_smoke(run,stage,evidence) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING RETURNING run', (RUN, 'claimed', Jsonb({}))).fetchone():
                 return
         # The claim is now durable. No automatic retry, even on crash or ambiguous provider acceptance.
@@ -91,7 +101,7 @@ def run_once():
         assert req('GET','/api/auth/me').json()['user']['email'] == EMAIL
         evidence['signup_login']='passed'
         stage = 'profile'
-        profile = req('POST','/api/profiles',201,json={'name':'Economy QA Smoke 20261230'}).json()['slug']
+        profile = req('POST','/api/profiles',201,json={'name':'Economy QA Smoke 20261230 v2'}).json()['slug']
         evidence['profile']=profile
         root=f'/api/profiles/{profile}'
         stage = 'catalog'
