@@ -4,10 +4,7 @@
 
 ## Recommendation
 
-Treat the two directions as one learning system, not two businesses to scale independently:
-
-- **Agency first:** Heba uses Amesroom to deliver fictional or authorized product ad concepts, learns what a sellable output requires, and records the cost of every attempt and every minute of work.
-- **Affordable software second:** use that evidence to design limited-allowance plans for Egyptian freelancers and small businesses. Win on affordable experimentation, local price transparency and project-oriented review/export rather than model count or unlimited generation.
+Treat these as two independent businesses that share learning. Amesroom SaaS serves Egyptian creators, professionals and agencies; Heba's agency is a prospective paying customer/design partner with its own service revenue and cost structure. Develop the SaaS and test agency usage in parallel. See [SAAS_SEGMENTATION.md](SAAS_SEGMENTATION.md) for the revised tier economics, independent ledgers, customer mix hypotheses, and distribution research plan.
 
 Amesroom is not yet proven cheaper than Higgsfield at equivalent creative quality. It competes with the entire production workflow as well as other AI services. The objective is learning while containing spend and founder effort.
 
@@ -27,7 +24,9 @@ Provider prices are **USD**; local test pricing below is **EGP**. These public a
 
 ## Offline simulator
 
-Open [unit-economics.html](unit-economics.html) locally (download/save from GitHub) using a browser. It has two calculators, no network requests, accounts, dependencies, payment or model calls. The calculator is a planning tool; it is intentionally not exposed in Studio. Run the calculation tests with `node docs/commercial-validation/unit-economics.test.cjs` from the repository root.
+Open [unit-economics.html](unit-economics.html) locally (download/save from GitHub) using a browser. It has two calculators (subscription economics and raw provider workload estimates; the latter is NOT the agency's subscription-based business margin), no network requests, accounts, dependencies, payment or model calls. The calculator is a planning tool; it is intentionally not exposed in Studio. Run the calculation tests with `node docs/commercial-validation/unit-economics.test.cjs` from the repository root.
+
+The separate [tier-mix.html](tier-mix.html) models all five tiers and paid-customer mix, including the Agency and bespoke B2B scenarios.
 
 ### Software model and decision logic
 
@@ -45,7 +44,7 @@ Unverified defaults (editable): 5% FX/card buffer; 70% redemption; 40% video kee
 
 Base contribution margins at full usage exclude fixed costs of EGP 40 per subscriber at 25 paying subscribers. The 299 tier's full-usage contribution is about EGP 147, stress about EGP 92; at five paying subscribers, fixed allocation rises to EGP 200, making even typical contribution after fixed costs negative at that tier. This is why not to build recurring billing until actual retention and support costs are measured. The estimated US Higgsfield entry price at reference FX is roughly EGP 1,017 before any conversion spread; Amesroom's proposed entry tier is a much lower payment threshold, **not** an apples-to-apples capability/value comparison.
 
-**Recommendation:** test 149 and 299 EGP as hypotheses for low-volume creators. 499 is an optional higher tier, not a launch priority. The user should see project cost, expected attempt price, any premium surcharge, and remaining allowance. An EGP prepaid package is an alternative to subscription if demand is sporadic; minimum package size must absorb the fixed payment fee.
+**Recommendation:** test 149 and 299 EGP as hypotheses for low-volume creators. 499 is a Pro pricing hypothesis; 1,699 Agency and bespoke B2B are parallel hypotheses for higher usage, not commitments. The user should see project cost, expected attempt price, any premium surcharge, and remaining allowance. An EGP prepaid package is an alternative to subscription if demand is sporadic; minimum package size must absorb the fixed payment fee.
 
 **Before external paid use:** the current private shared durable $1 pilot ceiling is not a per-user commercial entitlement system. Implement independent per-account quota/holds, idempotent provider receipts, safe refunds/voids for confirmed failures, operator and global caps, reconciled credit debits, spend enforcement across providers, abuse prevention and tested account isolation. Add an explicit cost policy (FX update cadence, repricing/credits, support and refunds). Do not advertise paid plans, accept external payments, or assume local payment eligibility until the founder approves and appropriate requirements have been checked.
 
@@ -57,15 +56,7 @@ Base contribution margins at full usage exclude fixed costs of EGP 40 per subscr
 
 Use fictional products for the initial portfolio and authorized client material later. One aspect ratio (9:16), silent or user-authorized/cleared soundtrack supplied by the operator, 10–15s finished deliverable target. The current Economy route is 5s portrait; Premium 4s. A sequence may need editing externally today. Do not present raw 4–5s generations as finished ads. Avoid inaccurate product claims; verify label and product appearance, visual artifacts, ownership/permissions and any required disclosure before publishing. No public portfolio posting without approval.
 
-| Hypothetical service | Scope | Test price | Scenario contribution margin |
-|---|---|---:|---:|
-| Product visual | One 10–15s vertical ad, one revision, existing product assets | 1,250 EGP | 45.7% |
-| Creative variants | Three related edits/ad variations from one shared brief, one consolidated revision | 3,500 EGP | 48.5% |
-| Small monthly batch | Six related deliverables, agreed schedule, one revision each | 6,500 EGP | 47.9% |
-
-These offers are not customer-tested or like-for-like to filmed reels. Single-project model: 2 usable Economy and 1 usable Premium clips; 40% / 65% hypothetical keeper rates yield 5 + 2 estimated paid attempts; 4 paid input-image attempts at unverified $0.02; 2.5 total hours at EGP 200/hour; 80 EGP other cost, plus payment fee. At 1,250 EGP: 62 EGP generation, 500 labor, 80 other, 37 payment, 679 total, 571 contribution. At 4 hours and keeper rates 20%/40%, margin falls to about 18.8%; price for 45% would rise to about 1,877 EGP. Three-variant scenario assumes 6.5 total hours, 6/3 Economy/Premium usable clips, 12 image attempts, EGP 240 other; six-deliverable scenario assumes 12 hours, 12/6 usable clips, 24 images, EGP 480 other. Shared-production efficiency is hypothetical; if every brief requires bespoke work, price by actual hours.
-
-**Founder decision:** test the single-creative format first. Do not sell monthly batches until time and keeper rates are understood. If Heba needs much more time than 2.5h, adjust scope, price or workflow rather than cut her labor estimate.
+**Separate service economics:** Heba pays for Amesroom as a customer, not raw provider charges. At a hypothetical 1,699 EGP monthly agency subscription, 12 sold ads allocate ~142 EGP per ad; six allocate ~283 EGP. A 1,250 EGP service priced at 12 monthly outputs with 2.5h labor at 200 EGP/h, 80 other EGP and payment fees implies ~39% contribution, below the 45% target. At 1,500 EGP, contribution is ~49% at that same volume. Reassess with actual labor, keeper rates and deliverables. No pricing is validated. See [SAAS_SEGMENTATION.md](SAAS_SEGMENTATION.md) for the detailed SaaS-side cost caps and separate agency-side calculations. Raw provider estimates in the original offline simulator remain useful for sizing the SaaS allowance, not for quoting the agency's service.
 
 ### Standard workflow (one operator)
 
@@ -97,7 +88,7 @@ Gate A (directional, tiny sample): one usable Economy result in at least two of 
 
 #### 2. Pricing and package fit (run offline immediately)
 
-Use the simulator to vary redemption from 40–100%, FX 53.55–65 EGP, provider prices up 25%, keeper rate and editing hours. Ask Heba to rate and rank the offers from her operator perspective, with the exact quotas and example output visible; do not treat that as independent customer willingness to pay. Build three fictional concept portfolios from permitted assets only. Draft a price-card comparison, not a public landing page. Track the 149/299 EGP software offers and 1,250 EGP agency offer as hypotheses; if asked to contact independent potential customers later, first obtain separate founder approval. A real willingness-to-pay signal would be a qualified independent prospect choosing a clearly priced offer or paying for a trial; no such evidence exists yet.
+Use the simulator to vary redemption from 40–100%, FX 53.55–65 EGP, provider prices up 25%, keeper rate and editing hours. Ask Heba to rate and rank the offers from her operator perspective, with the exact quotas and example output visible; do not treat that as independent customer willingness to pay. Build three fictional concept portfolios from permitted assets only. Draft a price-card comparison, not a public landing page. Track Entry, Creator, Pro, Agency and bespoke B2B SaaS offers separately from Heba's agency service price; if asked to contact independent potential customers later, first obtain separate founder approval. A real willingness-to-pay signal would be a qualified independent prospect choosing a clearly priced offer or paying for a trial; no such evidence exists yet.
 
 Gate B (pre-commercial): full redemption contribution margin at least 40% at current costs and positive under stress; if the 299 tier drops below that threshold, adjust quota/price before accepting money. Agency modeled contribution at least 45% including labor/revision, then validate with at least three real complete operator runs under a separately approved budget. Recheck FX, support, current platform price and commercial-use permissions. Only then consider external validation with founder approval.
 
@@ -105,7 +96,7 @@ Gate B (pre-commercial): full redemption contribution margin at least 40% at cur
 
 - **Now:** Heba registers/logs in on the private pilot, tests actual model picker, media playback and cost display. Founder/assistant reviews her issue log. No new provider paid run by assistant.
 - **After pilot:** resolve blocking UX/auth/output issues; verify usable clip quality and commercial-rights basis; update simulator with actual receipts, time and keeper rates; decide whether PR #227 is ready. Do not merge experimental deployment wrappers.
-- **If pilot supports direction:** run bounded, founder-approved second experiment measuring complete ads and matched workflows. Prototype the account quotas and price cards offline. Seek explicit approval before external outreach or payment work.
+- **If pilot supports direction:** run bounded, founder-approved second experiment measuring complete ads and matched workflows. Prototype account quotas and price cards offline, and complete the public desk research for paid-tier distribution. Seek explicit approval before external outreach or payment work.
 - **Defer:** GPU self-hosting, multilingual full localization, subscriptions/payments, public ads, agency hiring, catalog expansion unless evidence identifies a missing model/job.
 
 No public release or production changes in this PR. Price points are exploration hypotheses, not commitments. This plan does not resolve business registration, tax, provider commercial-use terms or payment-processor eligibility; verify those separately before real commercial operations.
