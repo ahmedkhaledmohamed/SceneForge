@@ -438,6 +438,9 @@ PLATFORMS = {
     "reels": {"label": "Instagram Reels", "aspect": "9:16", "max_duration": 90, "width": 1080, "height": 1920, "codec": "libx264"},
     "shorts": {"label": "YouTube Shorts", "aspect": "9:16", "max_duration": 60, "width": 1080, "height": 1920, "codec": "libx264"},
     "pinterest": {"label": "Pinterest", "aspect": "2:3", "max_duration": 60, "width": 1000, "height": 1500, "codec": "libx264"},
+    # Generic feed presets; 60 seconds is a Studio delivery cap, not a platform policy.
+    "square": {"label": "Square social video", "aspect": "1:1", "max_duration": 60, "width": 1080, "height": 1080, "codec": "libx264"},
+    "portrait": {"label": "Portrait feed video", "aspect": "4:5", "max_duration": 60, "width": 1080, "height": 1350, "codec": "libx264"},
 }
 
 ASPECTS = {
