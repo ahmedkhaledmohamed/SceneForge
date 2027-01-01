@@ -14,7 +14,7 @@ Generate images and video clips with recurring subjects, compare takes and downl
 2. Describe a shot and choose an image model or import a frame. Save a recurring subject or style to **Visual memory** and pin the views you want each shot to use.
 3. Compare takes. Select a frame and choose **Animate** to set the movement, video model and length. Check which images and instructions will be sent.
 4. Review the estimate before confirming paid work. After an interruption, check **History** and the generation queue before submitting another request.
-5. Keep the clips you want and add them to **Sequence**. Download the numbered originals for CapCut or another editor, or render a single video with your edits.
+5. Keep the clips you want and add them to **Sequence**. Download the numbered sequence clips for CapCut or another editor, or render a single video with your edits. Imported footage is normalized into an editing copy; retain camera masters separately.
 
 A shot describes a moment. An angle changes how you frame it. Each image or clip is a take. Existing project files and API routes still use `scene` for a shot.
 
