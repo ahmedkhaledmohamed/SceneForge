@@ -15,6 +15,7 @@ import { timeAgo, formatUsd } from "../util";
 import { useDecision } from "../components/Controls";
 import Icon from "../components/Icon";
 import PublishedArchive from "../components/PublishedArchive";
+import BrandAssets from "../components/BrandAssets";
 
 function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc }) {
   const client = useQueryClient();
@@ -52,6 +53,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
     <div className="profile-brief">
       {decision.dialog}
       <h2>Creative direction</h2>
+      <p className="muted">Set shared audience, tone, visual style, brand colours, typography notes and creative constraints. These are prompt guidance, not enforced artwork.</p>
       <div className="row" style={{ justifyContent: "space-between" }}>
         {editingStyle ? (
           <div className="brief-editor">
@@ -88,6 +90,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
           </>
         )}
       </div>
+      <BrandAssets prof={prof} name={profile.name} />
       {!!memories.length && <>
         <h2>Visual memory</h2>
         <p className="muted">Available in every project here. Choose what to include in each shot.</p>
@@ -244,7 +247,7 @@ function ProfileProjects({ prof }: { prof: string }) {
       <nav aria-label="Profile sections" className="profile-tabs">
         <Link aria-current={!hash || hash === "#projects" ? "page" : undefined} to={`/${prof}`}>Projects</Link>
         {profile?.has_sources && <Link aria-current={hash === "#published" ? "page" : undefined} to="#published">Published work</Link>}
-        <Link aria-current={hash === "#characters" ? "page" : undefined} to="#characters">Direction & memory</Link>
+        <Link aria-current={hash === "#characters" ? "page" : undefined} to="#characters">Brand kit & memory</Link>
       </nav>
       {hash === "#characters" ? profile && <ProfileHeader prof={prof} profile={profile} /> :
       hash === "#published" && profile?.has_sources ? <PublishedArchive prof={prof} /> : <>
