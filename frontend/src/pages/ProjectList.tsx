@@ -198,6 +198,13 @@ function ProfileProjects({ prof }: { prof: string }) {
     enabled: showTemplates,
   });
 
+  const chosenTemplate = templates?.find(t => t.slug === selectedTemplate);
+  const templateGroups = [
+    { title: "Your templates", items: (templates ?? []).filter(t => !t.builtin) },
+    { title: "Advertising starters", items: (templates ?? []).filter(t => t.builtin && t.category === "advertising") },
+    { title: "Creative templates", items: (templates ?? []).filter(t => t.builtin && t.category !== "advertising") },
+  ];
+
   const invalidateAll = () => {
     client.invalidateQueries({ queryKey: ["projects", prof] });
     client.invalidateQueries({ queryKey: ["stats", prof] });
@@ -213,8 +220,8 @@ function ProfileProjects({ prof }: { prof: string }) {
   });
   const { hash } = useLocation();
   const createFromTemplate = useMutation({
-    mutationFn: ({ template, name }: { template: string; name: string }) =>
-      api.createFromTemplate(prof, template, name),
+    mutationFn: ({ template, name, concept }: { template: string; name: string; concept: string }) =>
+      api.createFromTemplate(prof, template, name, concept),
     onSuccess: (project: { slug: string }) => {
       invalidateAll();
       navigate(`/${prof}/p/${project.slug}`);
@@ -268,8 +275,9 @@ function ProfileProjects({ prof }: { prof: string }) {
         >
           <h2>New project</h2>
           <label>Project name<input autoFocus name="name" maxLength={100} required placeholder="Project title" /></label>
-          <label>Brief<textarea name="concept" rows={3} maxLength={4000} placeholder="Describe the story or the opening shot" /></label>
+          <label>Brief or script<textarea name="concept" rows={3} maxLength={4000} placeholder="Paste your script, describe the story, or start with one shot" /></label>
           <label><input type="checkbox" name="first_scene" defaultChecked /> Use this brief for the first shot</label>
+          <p className="muted">Uncheck to build your own shot list. Create or import opening and closing frames, animate with a compatible model, and compare takes in Studio.</p>
           <CreativeDetails scope="project" />
           <label>Visual style <span className="muted">Optional · applies to this project</span>
             <textarea name="anchor" rows={2} maxLength={1000} placeholder={profile?.style.anchor || "Describe the look"} />
@@ -288,43 +296,46 @@ function ProfileProjects({ prof }: { prof: string }) {
             <b>Start from template</b>
             <button className="ghost" onClick={() => { setShowTemplates(false); setSelectedTemplate(null); }}>cancel</button>
           </div>
-          <p className="muted" style={{ margin: "4px 0 10px" }}>Choose a template, then name your project. Shots start unlocked and follow the current profile. Media and generation history stay behind.</p>
-          <div className="grid-cards" style={{ marginBottom: 12 }}>
-            {templates?.map((t) => (
-              <button type="button" aria-pressed={selectedTemplate === t.slug}
-                key={t.slug}
-                className="card"
-                style={{
-                  cursor: "pointer",
-                  borderColor: selectedTemplate === t.slug ? "var(--gold)" : undefined,
-                  background: selectedTemplate === t.slug ? "var(--bg-raised, #2a2520)" : undefined,
-                }}
-                onClick={() => setSelectedTemplate(t.slug)}
-              >
-                <b>{t.name}</b>
-                <div className="row" style={{ marginTop: 6 }}>
-                  <span className="pill">{t.scenes} shots</span>
-                  <span className="pill">{t.shots} angles</span>
-                  {t.aspect && <span className="pill">{t.aspect}</span>}
-                  {t.builtin && <span className="pill muted">built-in</span>}
-                </div>
-                {selectedTemplate === t.slug && t.concept && <p style={{ overflowWrap: "anywhere" }}>{t.concept}</p>}
-              </button>
-            ))}
-          </div>
-          {selectedTemplate && (
-            <form
-              className="row"
-              onSubmit={(e) => {
+          <p className="muted" style={{ margin: "4px 0 10px" }}>Use a starter when it saves time, or create a blank project from your script. Every starter opens the same Studio with editable shots, image and video models, frames and take history. Nothing is generated automatically.</p>
+          {templateGroups.filter(group => group.items.length > 0).map(group => (
+            <section key={group.title} aria-label={group.title} style={{ marginBottom: 12 }}>
+              <h3>{group.title}</h3>
+              <div className="grid-cards">
+                {group.items.map(t => (
+                  <button type="button" aria-pressed={selectedTemplate === t.slug} key={t.slug}
+                    className="card" disabled={createFromTemplate.isPending}
+                    style={{
+                      cursor: "pointer",
+                      borderColor: selectedTemplate === t.slug ? "var(--gold)" : undefined,
+                      background: selectedTemplate === t.slug ? "var(--bg-raised, #2a2520)" : undefined,
+                    }}
+                    onClick={() => setSelectedTemplate(t.slug)}>
+                    <b>{t.name}</b>
+                    <div className="row" style={{ marginTop: 6 }}>
+                      <span className="pill">{t.scenes} shots</span>
+                      {!!t.shots && <span className="pill">{t.shots} angles</span>}
+                      {t.aspect && <span className="pill">{t.aspect}</span>}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
+          {chosenTemplate && (
+            <form key={chosenTemplate.slug}
+              className="new-project"
+              onSubmit={e => {
                 e.preventDefault();
-                const name = String(new FormData(e.currentTarget).get("name") ?? "").trim();
-                if (name && selectedTemplate) {
-                  createFromTemplate.mutate({ template: selectedTemplate, name });
-                }
-              }}
-            >
-              <input name="name" required placeholder="Project name" style={{ flex: 1 }} />
-              <button type="submit" disabled={createFromTemplate.isPending}>Create</button>
+                const data = new FormData(e.currentTarget);
+                const name = String(data.get("name") ?? "").trim();
+                const concept = String(data.get("concept") ?? "");
+                if (name) createFromTemplate.mutate({ template: chosenTemplate.slug, name, concept });
+              }}>
+              <label>Project name<input name="name" required maxLength={100} placeholder="Project name" /></label>
+              <label>Brief or script<textarea name="concept" rows={3} maxLength={4000}
+                defaultValue={chosenTemplate.concept} /></label>
+              <p className="muted">Shots start unlocked. No media, generation history or model requests are copied. Edit the brief and shots to fit your vision.</p>
+              <button type="submit" disabled={createFromTemplate.isPending}>Create editable project</button>
             </form>
           )}
         </div>
