@@ -1,13 +1,18 @@
 """Studio JSON API tests — fake backends, in-memory uploads, no network."""
 
+import io
 import time
+
+from PIL import Image
 
 from fastapi.testclient import TestClient
 
 from sceneforge.server import create_app
 
-TINY_PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
-TINY_JPG = (b"\xff\xd8\xff\xe0" + b"\x00" * 64)
+TINY_PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001649444154789c636460f8cfc0c0c0c4c0c0c0c0c000000b1f01039885977e0000000049454e44ae426082")
+_jpeg = io.BytesIO()
+Image.new("RGB", (2, 2), "blue").save(_jpeg, format="JPEG")
+TINY_JPG = _jpeg.getvalue()
 
 PROF = "test-brand"
 

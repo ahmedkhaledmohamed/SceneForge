@@ -213,3 +213,43 @@ def test_agency_footage_export_and_clean_repeat_campaign(studio, tmp_path):
     assert ok(agency, "GET", f"/api/profiles/{b}/cost-history").json()["total_usd"] == 0
     assert ok(agency, "GET", f"/api/profiles/{a}/cost-history").json()["total_usd"] == 0
     print("QA footage/exports/repeat API seconds:", round(time.monotonic() - t0, 2))
+
+
+def test_corrupt_image_rejected_before_persisting_and_retry(studio):
+    agency = account(studio, "agency")
+    prof = profile(agency, "QA Upload Validation")
+    assets = f"/api/profiles/{prof}/assets"
+    # Correct magic bytes alone are insufficient.
+    for filename, data, mime in (
+        ("bad.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "image/png"),
+        ("bad.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 64, "image/jpeg"),
+        ("bad.webp", b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 32, "image/webp"),
+    ):
+        ok(agency, "POST", assets, 400, files={"file": (filename, data, mime)})
+    assert ok(agency, "GET", assets).json() == []
+    valid = png("QA VALID RETRY", "#234060")
+    asset = ok(agency, "POST", assets, 201,
+               files={"file": ("bad.png", valid, "image/png")}).json()
+    assert asset["file"].endswith("/bad.png")  # no failed-upload collision
+    assert ok(agency, "GET", f"/api/profiles/{prof}/media/{asset['file']}").content == valid
+    assert len(ok(agency, "GET", assets).json()) == 1
+
+
+def test_image_pixel_limit_and_valid_formats(studio, monkeypatch):
+    from sceneforge.server import uploads
+
+    agency = account(studio, "agency")
+    prof = profile(agency, "QA Image Dimensions")
+    assets = f"/api/profiles/{prof}/assets"
+    monkeypatch.setattr(uploads, "IMAGE_MAX_PIXELS", 100)
+    data = io.BytesIO()
+    Image.new("RGB", (11, 10), "blue").save(data, format="PNG")
+    ok(agency, "POST", assets, 400, files={"file": ("oversized.png", data.getvalue(), "image/png")})
+    assert ok(agency, "GET", assets).json() == []
+    for fmt, suffix, mime in (("PNG", "png", "image/png"), ("JPEG", "jpg", "image/jpeg"),
+                              ("WEBP", "webp", "image/webp")):
+        data = io.BytesIO()
+        Image.new("RGB", (10, 10), "blue").save(data, format=fmt)
+        asset = ok(agency, "POST", assets, 201,
+                   files={"file": (f"valid.{suffix}", data.getvalue(), mime)}).json()
+        assert ok(agency, "GET", f"/api/profiles/{prof}/media/{asset['file']}").content == data.getvalue()

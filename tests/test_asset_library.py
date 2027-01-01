@@ -8,7 +8,7 @@ from sceneforge.server import create_app
 
 PROF = "test-brand"
 
-TINY_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+TINY_PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a730000001649444154789c636460f8cfc0c0c0c4c0c0c0c0c000000b1f01039885977e0000000049454e44ae426082")
 
 
 # --------------------------------------------------------- unit tests

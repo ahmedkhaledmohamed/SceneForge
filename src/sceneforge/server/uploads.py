@@ -1,4 +1,4 @@
-"""Multipart upload handling: validate by magic bytes, cap size,
+"""Multipart upload handling: validate media type, decode still images, cap size,
 sanitize names, avoid collisions. Destinations follow the same refs/
 conventions the CLI's _import_ref uses."""
 
@@ -12,6 +12,9 @@ from fastapi import HTTPException, UploadFile
 from ..util import slugify
 
 IMAGE_MAX_BYTES = 25 * 1024 * 1024
+# Bound decoded memory as well as compressed upload size; supports 8K stills.
+IMAGE_MAX_PIXELS = 40_000_000
+IMAGE_MAX_EDGE = 16_384
 VIDEO_MAX_BYTES = 200 * 1024 * 1024
 
 _IMAGE_MAGIC = {
@@ -43,6 +46,25 @@ def _sniff(head: bytes) -> tuple[str, bool] | tuple[None, bool]:
 
 def _invalid(message: str) -> HTTPException:
     return HTTPException(400, detail={"code": "invalid", "message": message})
+
+
+def _validate_image(source: Path) -> None:
+    """Check the actual still before publishing; do not re-encode valid images."""
+    from PIL import Image
+
+    image_format = {".png": "PNG", ".jpg": "JPEG", ".webp": "WEBP"}[source.suffix]
+    try:
+        with Image.open(source, formats=[image_format]) as image:
+            width, height = image.size
+            if (width * height > IMAGE_MAX_PIXELS
+                    or max(width, height) > IMAGE_MAX_EDGE):
+                raise _invalid("Image dimensions are too large. Resize to at most 40 megapixels and 16,384 pixels per edge.")
+            image.verify()
+        # verify() checks structure, but JPEG/WebP may only fail on decoding.
+        with Image.open(source, formats=[image_format]) as image:
+            image.load()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise _invalid("Could not read this image. Choose a valid PNG, JPEG or WebP.") from exc
 
 
 async def converted_frame_preview(file: UploadFile, saved: Path) -> dict | None:
@@ -112,6 +134,8 @@ async def save_upload(file: UploadFile, dest_dir: Path, *, root: Path,
             if not converted.is_file() or not 0 < converted.stat().st_size <= limit:
                 raise _invalid("Could not convert this image. Try PNG or JPEG.")
             source = converted
+        if kind == "image":
+            await asyncio.to_thread(_validate_image, source)
         # Publish only complete files. A concurrent upload cannot overwrite this one.
         n = 1
         while True:
