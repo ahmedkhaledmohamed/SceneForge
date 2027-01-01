@@ -18,6 +18,12 @@ Generate images and video clips with recurring subjects, compare takes and downl
 
 A shot describes a moment. An angle changes how you frame it. Each image or clip is a take. Existing project files and API routes still use `scene` for a shot.
 
+## Manual production or an optional starter
+
+Use **New project** in a client profile to bring your own brief or script and build shots individually (uncheck the first-shot option if you want a blank shot list). For a quicker outline, **From template → Advertising starters** offers three editable shot lists for product, local business and service ads. Replace the suggested brief with your script; no model call is triggered by creating a project. Both paths open the same Studio.
+
+For a first/last-frame workflow, generate or import opening and closing stills, select the opening frame and choose **Animate**. In Video, select an ending frame when the chosen model supports it; review the source previews, motion, model, duration and estimate. Compare or iterate takes, keep the clips you like and download the sequence clips for CapCut. Keep exact text, factual offer and final branding under your control, not in generated imagery. The selected model may not reproduce the frames exactly.
+
 ## Models and costs
 
 The private beta allows selected OpenRouter image and video models. Paid text generation is off. The active model picker shows supported inputs, availability and current estimates. Check the shared balance and any project or profile limits before generating. A request can remain reserved until the provider confirms the cost.

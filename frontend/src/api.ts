@@ -3,6 +3,7 @@ import type { VisualMemory, Asset, AudioTypeInfo, CaptionResult, ConsistencyResu
 type ProjectTemplate = {
   name: string; slug: string; scenes: number; shots: number; builtin: boolean;
   aspect: string | null; concept: string;
+  category?: "advertising" | "creative" | "saved";
 };
 
 export interface LibraryItem {
@@ -329,9 +330,9 @@ export const api = {
   saveAsTemplate: (prof: string, slug: string, name: string) =>
     request<{ slug: string; name: string; scenes: number }>(
       `${p(prof, slug)}/save-as-template`, json({ name })),
-  createFromTemplate: (prof: string, template: string, name: string) =>
+  createFromTemplate: (prof: string, template: string, name: string, concept?: string) =>
     request<Project>(`/profiles/${prof}/projects/from-template`,
-      json({ template, name })),
+      json({ template, name, concept })),
   deleteTemplate: (prof: string, name: string) =>
     request(`/profiles/${prof}/templates/${name}`, { method: "DELETE" }),
 

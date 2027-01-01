@@ -78,6 +78,41 @@ BUILTIN_TEMPLATES: dict[str, dict] = {
             {"description": "Environment shot — character placed in a themed setting", "pose": None, "character_id": None},
         ],
     },
+    # Optional starting points, not generation workflows: no model, asset or
+    # camera direction is locked. All shots use the existing Studio editor.
+    "studio-ad-product": {
+        "name": "Product ad",
+        "category": "advertising",
+        "concept": "Show a real product clearly, highlight a verified detail and finish on an approved product frame. Replace this brief with your own script.",
+        "aspect": "9:16",
+        "scenes": [
+            {"description": "Opening hook — hero view of the actual product, using an authorized reference"},
+            {"description": "Product detail — show one verified feature or use, with the product identity preserved"},
+            {"description": "Closing frame — approved product and composition with space for the final call to action"},
+        ],
+    },
+    "studio-ad-local-business": {
+        "name": "Local business promo",
+        "category": "advertising",
+        "concept": "Introduce the real business using authorized footage or photos, show its actual offering and finish with an approved message. Replace this brief with your own script.",
+        "aspect": "9:16",
+        "scenes": [
+            {"description": "Opening hook — real shop, premises or authorized establishing footage"},
+            {"description": "Experience — show an actual product, activity or offering with authorized source media"},
+            {"description": "Closing frame — recognizable approved brand image with space for factual offer or call to action"},
+        ],
+    },
+    "studio-ad-service": {
+        "name": "Service ad",
+        "category": "advertising",
+        "concept": "Explain a real service using authorized assets and factual claims; do not invent results or testimonials. Replace this brief with your own script.",
+        "aspect": "9:16",
+        "scenes": [
+            {"description": "Opening hook — visually establish the customer's situation without inventing a testimonial"},
+            {"description": "Service detail — illustrate an actual service activity with approved footage or references"},
+            {"description": "Closing frame — approved service imagery with space for the factual call to action"},
+        ],
+    },
 }
 
 
@@ -2314,7 +2349,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
             scenes = tpl.get("scenes", [])
             return {"name": tpl.get("name", key), "slug": key, "builtin": builtin,
                     "scenes": len(scenes), "shots": sum(len(sc.get("shots", [])) for sc in scenes),
-                    "aspect": tpl.get("aspect"), "concept": tpl.get("concept", "")}
+                    "aspect": tpl.get("aspect"), "concept": tpl.get("concept", ""),
+                    "category": tpl.get("category", "creative") if builtin else "saved"}
 
         out = [summary(key, tpl, True) for key, tpl in BUILTIN_TEMPLATES.items()]
         for path in sorted(_templates_dir(prof).glob("*.json")):
@@ -2387,11 +2423,14 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         try:
             tpl = BUILTIN_TEMPLATES.get(key) or json.loads(path.read_text())
+            concept = payload.get("concept", tpl.get("concept", ""))
+            if not isinstance(concept, str) or len(concept) > 4000:
+                raise _err(400, "invalid", "Enter a brief or script of up to 4,000 characters.")
             style = tpl.get("style", {})
             suffix = "" if prof.startswith("_personal-") else profile.style.suffix or None
             with TemporaryDirectory(dir=profile.root) as tmp:
                 project = ops.create_project(
-                    name.strip(), Path(tmp), concept=tpl.get("concept", ""),
+                    name.strip(), Path(tmp), concept=concept,
                     anchor=style.get("anchor", profile.style.anchor) if "direction" in tpl
                     else style.get("anchor") or profile.style.anchor,
                     suffix=style.get("suffix", suffix), clip_speed=1.0, crossfade=0.0,

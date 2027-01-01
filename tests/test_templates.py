@@ -37,16 +37,19 @@ def create_project(client, prof=PROF, name="Looks", concept="outfit posts"):
 
 
 def test_builtin_templates_listed(tmp_path):
-    """GET /templates returns all 3 built-in templates with builtin=True."""
+    """GET /templates returns creative and advertising built-ins."""
     client = make_client(tmp_path)
     prof = create_profile(client)
     resp = client.get(f"/api/profiles/{prof}/templates")
     assert resp.status_code == 200
     templates = resp.json()
     builtins = [t for t in templates if t["builtin"]]
-    assert len(builtins) == 3
+    assert len(builtins) == 6
     names = {t["slug"] for t in builtins}
-    assert names == {"product-lookbook", "day-in-the-life", "character-series"}
+    assert names == {"product-lookbook", "day-in-the-life", "character-series",
+                     "studio-ad-product", "studio-ad-local-business", "studio-ad-service"}
+    assert {t["slug"] for t in builtins if t["category"] == "advertising"} == {
+        "studio-ad-product", "studio-ad-local-business", "studio-ad-service"}
     for t in builtins:
         assert t["scenes"] > 0
 
@@ -215,3 +218,54 @@ def test_save_template_requires_name(tmp_path):
         json={"name": ""},
     )
     assert resp.status_code == 400
+
+
+def test_advertising_starters_remain_editable_and_zero_spend(tmp_path):
+    client = make_client(tmp_path)
+    prof = create_profile(client)
+    client.patch(f"/api/profiles/{prof}", json={
+        "anchor": "QA brand visual anchor", "image_model": "fake-image", "video_model": "fake-video",
+        "direction": {"text": "QA approved brand only", "details": {"audience": "QA audience"}},
+    }).raise_for_status()
+    for key in ("studio-ad-product", "studio-ad-local-business", "studio-ad-service"):
+        result = client.post(f"/api/profiles/{prof}/projects/from-template", json={
+            "template": key, "name": key, "concept": "My opening, movement and closing script",
+        })
+        assert result.status_code == 201, result.text
+        project = result.json()
+        assert project["concept"] == "My opening, movement and closing script"
+        assert project["style"]["anchor"] == "QA brand visual anchor"
+        assert project["profile_direction"]["text"] == "QA approved brand only"
+        assert project["settings"]["image_model"] == "fake-image"
+        assert project["settings"]["video_model"] == "fake-video"
+        assert project["settings"]["aspect"] == "9:16"
+        assert len(project["scenes"]) == 3
+        assert not project["clips"] and not project["sequence"] and project["job"] is None
+        assert project["spent_usd"] == 0
+        assert all(not scene["images"] and not scene["clips"] for scene in project["scenes"])
+        base = f"/api/profiles/{prof}/projects/{project['slug']}"
+        client.patch(base + "/scenes/" + project["scenes"][0]["id"],
+                     json={"description": "My independently directed opening frame"}).raise_for_status()
+        client.post(base + "/scenes", json={"description": "My independent extra shot"}).raise_for_status()
+        edited = client.get(base).json()
+        assert edited["scenes"][0]["description"] == "My independently directed opening frame"
+        assert len(edited["scenes"]) == 4
+        assert edited["spent_usd"] == 0
+
+    # Manual projects remain blank when the user chooses to build their own shots.
+    manual = client.post(f"/api/profiles/{prof}/projects", json={
+        "name": "Manual script", "concept": "My free-form script", "first_scene": False,
+    }).json()
+    assert manual["concept"] == "My free-form script" and not manual["scenes"]
+    assert client.get(f"/api/profiles/{prof}/cost-history").json()["total_usd"] == 0
+
+
+def test_template_brief_validation_does_not_create_project(tmp_path):
+    client = make_client(tmp_path)
+    prof = create_profile(client)
+    for invalid in ({"not": "a script"}, "x" * 4001):
+        result = client.post(f"/api/profiles/{prof}/projects/from-template", json={
+            "template": "studio-ad-product", "name": "Invalid brief", "concept": invalid,
+        })
+        assert result.status_code == 400
+    assert client.get(f"/api/profiles/{prof}/projects").json() == []
