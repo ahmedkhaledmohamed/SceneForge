@@ -17,12 +17,13 @@ type LibraryProps = { close: () => void } & (
       usePrompt: (prompt: string, mode: "image" | "video") => void;
       initialFile?: string;
     } }
-  | { project: Project; scene?: Scene; locked: boolean; refresh: () => Promise<void> }
+  | { project: Project; scene?: Scene; locked: boolean; refresh: () => Promise<void>; exportProject?: boolean }
 );
 
 export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
   const profile = "profile" in scope ? scope.profile : scope.project.profile;
   const workspace = "profile" in scope ? scope.workspace : undefined;
+  const exportSlug = "project" in scope && scope.exportProject ? scope.project.slug : null;
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, search] = useState("");
   const [favorite, favorites] = useState(false);
@@ -45,7 +46,9 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     el.showModal();
     return () => el.close();
   }, []);
-  const rows = library.data ?? [];
+  // Export mode is a project-scoped selection, even after clearing search filters.
+  const allRows = library.data ?? [];
+  const rows = exportSlug === null ? allRows : allRows.filter(row => row.project === exportSlug && row.kind === "clip");
   const current = focus === undefined && workspace?.initialFile
     ? rows.find(row => row.project === "_quick" && row.file === workspace.initialFile)
     : rows.find(row => row.id === focus);
@@ -61,7 +64,7 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     [row.title, row.scene, row.project_name, row.prompt, row.model, reviewName(row.model), row.character, row.style]
       .some(text => text?.toLowerCase().includes(query.trim().toLowerCase())));
   const url = (row: LibraryItem) => media(profile, row.project, row.file);
-  const images = new Map(rows.filter(r => r.kind === "image" && r.available)
+  const images = new Map(allRows.filter(r => r.kind === "image" && r.available)
     .map(r => [r.project + "/" + r.file, r]));
   function toggle(row: LibraryItem) {
     select(chosen.has(row.id) ? order.filter(r => r.id !== row.id) : [...order, row]);
@@ -133,22 +136,23 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
     (current.shot && current.shot === row.shot && current.kind === row.kind) ||
     (current.file && row.source === current.file) || (current.source && [row.file, row.source].includes(current.source))
   )) : [];
-  return <dialog open={workspace ? true : undefined} className={"generation-library" + (workspace ? " inline-library" : "")} aria-label="Generation library" ref={dialog}
+  return <dialog open={workspace ? true : undefined} className={"generation-library" + (workspace ? " inline-library" : "")} aria-label={exportSlug !== null ? "Export project clips" : "Generation library"} ref={dialog}
     onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
     <header>
-      <strong>{workspace ? "Profile gallery" : "Library"}</strong>
+      <strong>{exportSlug !== null ? "Export clips" : workspace ? "Profile gallery" : "Library"}</strong>
       {(review || current) && <button disabled={busy} onClick={() => { preview(""); show(false); fail(""); }}>Browse</button>}
       {!review && !!order.length && <button disabled={busy} onClick={() => {
         show(true); top(); library.refetch();
       }}>Review {order.length} clips</button>}
       <button disabled={busy} onClick={close}>{workspace ? "Recent takes" : "Close"}</button>
     </header>
+    {exportSlug !== null && !review && !current && <p>Choose takes from this project, then review their order. Download a ZIP, extract the numbered originals, and import them into CapCut or another editor. No generation or sequence changes.</p>}
     {library.isFetching && <p role="status">Checking files…</p>}
     {library.error && <p role="alert">Could not load the library. <button onClick={() => library.refetch()}>Retry</button></p>}
     {error && <p role="alert">{error}</p>}
     {review ? <>
       <h2>Download original clips</h2>
-      <p>Only the numbered video files go into the ZIP. Your sequence stays unchanged.</p>
+      <p>Only the numbered original video files go into the ZIP. Extract it before importing into CapCut or another editor. Your sequence stays unchanged; trims, transitions and audio edits are not included.</p>
       {order.map((row, i) => <div className="asset-order" key={row.id}>
         <div>{available.has(row.id) && <video preload="metadata" playsInline muted src={url(row) + "#t=0.001"} />}
           <strong>{filename(row,i)} · {row.title}</strong><small>{row.project_name}</small>
@@ -183,7 +187,7 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
             </button>
             {current.kind === "clip" && <button disabled={busy} onClick={() => toggle(current)}>
               {chosen.has(current.id) ? "Remove from download" : "Add to download"}</button>}
-            {"project" in scope && (current.kind === "clip"
+            {exportSlug === null && "project" in scope && (current.kind === "clip"
               ? current.project !== scope.project.slug && <button disabled={busy || scope.locked}
                   onClick={() => run(() => copy(current))}>Copy and append to {scope.project.name}</button>
               : scope.scene && <button disabled={busy || scope.locked}
@@ -200,7 +204,7 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
         <button disabled={library.isFetching || busy} onClick={() => library.refetch()}>Refresh</button>
       </div>
       <details><summary>Filters · {visible.length} results</summary>
-        <div className="asset-filters">{filters.map(key => {
+        <div className="asset-filters">{filters.filter(key => exportSlug === null || (key !== "project" && key !== "kind")).map(key => {
           const values = new Map(rows.map(row => [key === "project" ? row.project || "@profile" : row[key],
             key === "project" ? row.project ? row.project_name : "Profile references" : row[key]]));
           const name = key === "scene" ? "shot" : key;
@@ -212,7 +216,7 @@ export default function GenerationLibrary({ close, ...scope }: LibraryProps) {
         <input type="date" aria-label="Created on" value={day} onChange={e => date(e.target.value)}/>
         <button onClick={() => { change({}); date(""); favorites(false); search(""); }}>Clear filters</button></div>
       </details>
-      {!visible.length && !library.isFetching && <p>No matching assets.</p>}
+      {!visible.length && !library.isFetching && <p>{exportSlug !== null ? "No matching project clips." : "No matching assets."}</p>}
       <div className="asset-grid">{visible.slice(0, limit).map(tile)}</div>
       {visible.length > limit && <button className="asset-more" onClick={() => setLimit(n => n + 24)}>
         Show more · {visible.length - limit} remaining</button>}
