@@ -1685,10 +1685,18 @@ export default function ProjectBoard() {
         openDirection={setDirectionScene}
         editing={tab === "sequence"}>
         <div className="section-line sequence-tools"><h1>Sequence</h1>
-          <button className="ghost" disabled={busy} onClick={() => footageInput.current?.click()}>Import footage</button>
-          <input hidden ref={footageInput} type="file" accept="video/*" onChange={e => {
-            const file = e.target.files?.[0]; if (file) importFootage.mutate(file); e.target.value="";
-          }} />
+          <button className="ghost" disabled={busy}
+            title="Import an editing copy of an MP4 or MOV up to 200 MB; keep your camera master separately."
+            onClick={() => footageInput.current?.click()}>Import footage</button>
+          <input hidden aria-label="Import footage file" ref={footageInput} type="file"
+            accept="video/mp4,video/quicktime,.mp4,.mov" disabled={busy}
+            onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) return;
+              if (file.size > 200 * 1024 * 1024) return toastError("Choose a video up to 200 MB.");
+              importFootage.mutate(file);
+            }} />
           <Link to="?tab=clips">Clip library</Link>
         </div>
         <SequenceTab allowSuggestions={!!profileDoc?.has_keys && !!profileDoc.can_generate}
@@ -1885,7 +1893,7 @@ export default function ProjectBoard() {
             importFootage.mutate(file);
           }} />
         <button style={{ marginLeft: "auto" }} disabled={busy}
-          title="Append an MP4 or MOV to the sequence (up to 200 MB)"
+          title="Append an editing copy of an MP4 or MOV (up to 200 MB); keep your camera master separately."
           onClick={() => footageInput.current?.click()}>
           {importFootage.isPending ? "Processing footage…" : "+ Import footage"}
         </button>
@@ -3138,7 +3146,7 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
           </button>
           <button className="ghost" disabled={locked || missing || !history || !localSeq.length}
             onClick={() => downloadClips.mutate()}>
-            {downloadClips.isPending ? "Preparing clips…" : "Download original clips"}
+            {downloadClips.isPending ? "Preparing clips…" : "Download sequence clips"}
           </button>
           <Picker label="Export for platform" value="" disabled={locked || !(render || project.kept_revision)}
             options={[{ value: "", label: exporting ? "Exporting…" : "Export for…" },
@@ -3204,12 +3212,12 @@ function SequenceTab({ prof, slug, project, refresh, busy, allowSuggestions }: {
       )}
 
       {localSeq.length > 0 && <p className="muted">
-        Original clips are numbered in sequence order for CapCut or another editor.
+        Editing clips are numbered in sequence order for CapCut or another editor. Imported footage may be re-encoded; keep camera masters separately.
         Render the sequence to include trims, timing and volume changes.
       </p>}
       {localSeq.length === 0 && (
         <p className="muted">
-          Import an MP4 or MOV up to 200 MB, or add completed clips from below.
+          Import an editing copy of an MP4 or MOV up to 200 MB, or add completed clips from below. Keep original camera files separately.
         </p>
       )}
 
