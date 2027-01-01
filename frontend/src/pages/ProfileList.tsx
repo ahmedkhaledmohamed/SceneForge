@@ -248,7 +248,7 @@ export default function ProfileList() {
 
       <h2>Profiles</h2>
       <p className="muted">
-        Create a profile to reuse characters, direction and style across projects.
+        Create a profile for each client, brand or creative world. Reuse assets, characters, direction and style across its projects.
       </p>
       <div className="row" style={{ margin: "14px 0" }}>
         <button onClick={() => setCreating(true)} disabled={creating}>New profile</button>
@@ -276,7 +276,7 @@ export default function ProfileList() {
             <p>Members of this profile can browse the archive. It stays separate from generation prompts.</p>
             <button type="button" className="ghost" onClick={() => setSources(undefined)}>Leave out published work</button>
           </div>}
-          <label>Profile name<input name="name" required maxLength={100} placeholder="e.g. Documentary series"
+          <label>Profile name<input name="name" required maxLength={100} placeholder="e.g. Client brand or documentary series"
             value={starter.name} onChange={e => setStarter({...starter, name:e.target.value})} /></label>
           <CreativeDetails scope="profile" value={{audience: starter.audience, tone: starter.tone}} onChange={details => setStarter(current => ({...current, ...details}))} />
           <label>Visual style<textarea rows={3} maxLength={1000} value={starter.anchor}

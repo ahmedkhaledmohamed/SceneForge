@@ -1307,7 +1307,8 @@ export default function ShotWorkspace(props: Props) {
                       }}>
                         <input type="text" name="label" required maxLength={100} placeholder="Reference name" aria-label="Reference name" />
                         <select name="role" aria-label="Reference category">
-                          <option value="style">Style</option>
+                          <option value="style">Style or colour reference</option>
+                          <option value="logo">Logo</option>
                           <option value="background">Location</option>
                           <option value="prop">Product or object</option>
                           <option value="other">Other visual</option>
