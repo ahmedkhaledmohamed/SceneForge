@@ -16,6 +16,7 @@ import { useDecision } from "../components/Controls";
 import Icon from "../components/Icon";
 import PublishedArchive from "../components/PublishedArchive";
 import BrandAssets from "../components/BrandAssets";
+import ChatContextExport from "../components/ChatContextExport";
 
 function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc }) {
   const client = useQueryClient();
@@ -91,6 +92,7 @@ function ProfileHeader({ prof, profile }: { prof: string; profile: ProfileDoc })
         )}
       </div>
       <BrandAssets prof={prof} name={profile.name} />
+      {profile.owned === true && <ChatContextExport key={profile.slug} profile={profile} />}
       {!!memories.length && <>
         <h2>Visual memory</h2>
         <p className="muted">Available in every project here. Choose what to include in each shot.</p>
