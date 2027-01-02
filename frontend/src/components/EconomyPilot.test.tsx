@@ -41,7 +41,8 @@ test("pilot shows different native durations and changes model only on explicit 
   expect((screen.getByLabelText("video model") as HTMLSelectElement).value).toBe(premium);
   expect(change).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("video model"), { target: { value: economy } });
-  expect(change).toHaveBeenCalledExactlyOnceWith(economy);
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(change).toHaveBeenCalledWith(economy);
 });
 
 test("a preview-blocked Economy listing cannot be selected", async () => {
