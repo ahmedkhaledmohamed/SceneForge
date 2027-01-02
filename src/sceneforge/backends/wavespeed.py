@@ -1,4 +1,4 @@
-"""Seedance Mini via WaveSpeed. Team accounts can supply a separate billing credential."""
+"""Fixed-price Seedance Mini and opt-in portrait Wan via WaveSpeed."""
 
 import math
 import os
@@ -11,7 +11,7 @@ import httpx
 from PIL import Image
 
 from .. import beta_budget, pricing
-from ..config import WAVESPEED_MINI as MODEL
+from ..config import WAVESPEED_MINI as MODEL, WAVESPEED_WAN, WAVESPEED_WAN_KEY, economy_preview_enabled
 from .base import (
     ClipResult,
     GenerationStopped,
@@ -38,7 +38,7 @@ def _request(path, *, billing=False, **kwargs):
         key = os.getenv(BILLING) or key
     response = httpx.request("POST" if kwargs else "GET", API + path,
                              headers={"Authorization": f"Bearer {key}"},
-                             timeout=45 if path in (MODEL, "media/upload/binary") else 8, **kwargs)
+                             timeout=45 if path in (MODEL, WAVESPEED_WAN, "media/upload/binary") else 8, **kwargs)
     body = response.raise_for_status().json()
     if body.get("code") != 200 or not isinstance(body.get("data"), dict):
         raise ValueError("WaveSpeed could not verify the request.")
@@ -51,26 +51,42 @@ def _usd(amount):
     return amount
 
 
-def _inputs(resolution, image, prompt, aspect):
+def _inputs(resolution, image, prompt, aspect, *, model=MODEL):
+    if model == WAVESPEED_WAN:
+        if resolution != "720p" or aspect != "9:16":
+            raise ValueError("Economy supports portrait 720p starting images only.")
+        # Fixed provider-native five-second route; aspect follows source.
+        return {"image": image, "prompt": prompt, "seed": 12345}
+    if model != MODEL:
+        raise ValueError("Unsupported WaveSpeed model.")
     return {"image": image, "prompt": prompt, "aspect_ratio": aspect, "resolution": resolution,
             "duration": 4, "generate_audio": False}
 
 
-def _price(inputs):
-    data = _request("model/price", json={"model_id": MODEL, "input": inputs})
+def _price(inputs, *, model=MODEL):
+    if model not in (MODEL, WAVESPEED_WAN):
+        raise ValueError("Unsupported WaveSpeed model.")
+    data = _request("model/price", json={"model_id": model, "input": inputs})
     amount = _usd(data["discounted_price"])
-    if (data["model_id"] != MODEL or data["currency"] != "USD" or not 0 < amount <= _usd(data["price"])
-            or amount != round(amount, 6)):
-        raise ValueError("WaveSpeed price unavailable.")
+    listed = _usd(data["price"])
+    if (data["model_id"] != model or data["currency"] != "USD" or not 0 < amount <= listed
+            or amount != round(amount, 6) or (model == WAVESPEED_WAN and listed > 0.05)):
+        raise ValueError("WaveSpeed price unavailable or above the Economy pilot ceiling.")
     return amount
 
 
 def catalog_rate(model):
     resolution = model["resolutions"][0]
-    price = _price(_inputs(resolution, SAMPLE, "Slow camera movement", "16:9"))
+    model_id = model["id"]
+    economy = model_id == WAVESPEED_WAN
+    if economy and not economy_preview_enabled():
+        raise ValueError("Economy is not enabled in this preview.")
+    seconds = 5 if economy else 4
+    price = _price(_inputs(resolution, SAMPLE, "Slow camera movement",
+                           "9:16" if economy else "16:9", model=model_id), model=model_id)
     # Version the exact adapter settings. WaveSpeed does not publish a revision timestamp.
-    return {"price": price, "price_per_s": price / 4, "input_fee": 0, "priced_at": int(time.time()),
-            "route_revision": [MODEL + "/" + resolution, 1], "variable": False}
+    return {"price": price, "price_per_s": price / seconds, "input_fee": 0, "priced_at": int(time.time()),
+            "route_revision": [model_id + "/" + resolution, 1], "variable": False}
 
 
 def _billing_rows(job_id):
@@ -81,13 +97,13 @@ def _billing_rows(job_id):
     return page["items"]
 
 
-def _charge(job_id, status):
+def _charge(job_id, status, *, model=MODEL):
     try:
         charges = {}
         for row in _billing_rows(job_id):
             prediction = row["prediction"]
             kind = row["billing_type"]
-            if (prediction["uuid"] != job_id or prediction["model_uuid"] != MODEL
+            if (prediction["uuid"] != job_id or prediction["model_uuid"] != model
                     or kind in charges or kind not in ("deduct", "refund")):
                 return None
             charges[kind] = _usd(row["price"])
@@ -106,17 +122,38 @@ def _prediction_id(value):
     return value
 
 
-def prediction(job_id):
+def prediction(job_id, *, model=MODEL):
+    if model not in (MODEL, WAVESPEED_WAN):
+        raise ValueError("Unsupported WaveSpeed model.")
     _prediction_id(job_id)
     data = _request(f"predictions/{job_id}/result")
-    if data["id"] != job_id or data["model"] != MODEL:
+    if data["id"] != job_id or data["model"] != model:
         raise ValueError("WaveSpeed returned a different prediction.")
     raw = data["status"]
     status = "failed" if raw in ("deleted", "timeout") else normalize_status(raw)
     result = {"status": status, "outputs": data.get("outputs")}
     if status in ("completed", "failed"):
-        result["usage"] = {"cost": _charge(job_id, status)}
+        result["usage"] = {"cost": _charge(job_id, status, model=model)}
     return result
+
+
+def recovery_model(key):
+    """Match the immutable captured Studio model, including after feature disable."""
+    if key == WAVESPEED_WAN_KEY:
+        return WAVESPEED_WAN
+    if key in (None, "seedance-mini-480p", "seedance-mini-720p"):
+        return MODEL
+    raise ValueError("Unknown WaveSpeed receipt model.")
+
+
+def validate_economy_output(duration, meta):
+    try:
+        width, height = map(int, meta["output_size"].split("×"))
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Economy output dimensions could not be verified.") from None
+    if not (width > 0 and height > 0 and abs(width / height / (9 / 16) - 1) <= 0.02
+            and duration is not None and 4.9 <= duration <= 5.2):
+        raise ValueError("Economy returned an unexpected portrait format or duration.")
 
 
 class WaveSpeedVideoBackend(VideoBackend):
@@ -124,9 +161,21 @@ class WaveSpeedVideoBackend(VideoBackend):
                       end_image=None, generate_audio=None):
         from .retrieve import download_media, movie_duration
 
-        if (not configured() or self.model["id"] != MODEL or image is None or end_image is not None
-                or generate_audio is not None or seconds not in (None, 4)):
-            raise ValueError("Choose one starting image for a four-second silent Seedance Mini clip.")
+        model_id = self.model["id"]
+        economy = model_id == WAVESPEED_WAN
+        length = 5 if economy else 4
+        if (not configured() or model_id not in (MODEL, WAVESPEED_WAN) or image is None
+                or end_image is not None or generate_audio is not None or seconds not in (None, length)):
+            raise ValueError("Choose one starting image and the model’s supported silent clip duration.")
+        if economy and (not economy_preview_enabled() or self.model["key"] != WAVESPEED_WAN_KEY
+                        or width <= 0 or height <= 0 or abs(width / height / (9 / 16) - 1) > 0.02):
+            raise ValueError("Economy is preview-only and requires a portrait project.")
+        if economy:
+            from PIL import ImageOps
+            with Image.open(image, formats=["PNG", "JPEG", "WEBP"]) as source:
+                oriented = ImageOps.exif_transpose(source)
+                if abs(oriented.width / oriented.height / (9 / 16) - 1) > 0.02:
+                    raise ValueError("Economy needs a portrait starting image.")
         pricing.verify_media(self.model)
         amount = self.model["price"]
         if _usd(_request("balance")["balance"]) < amount:
@@ -137,7 +186,7 @@ class WaveSpeedVideoBackend(VideoBackend):
         if not settle_project:
             raise ValueError("WaveSpeed requires a tracked beta project.")
         try:
-            _, settle_shared = beta_budget.reserve(self.model, 4, attempt=settle_project.attempt)
+            _, settle_shared = beta_budget.reserve(self.model, length, attempt=settle_project.attempt)
         except Exception:
             settle_project(None)
             raise
@@ -154,8 +203,9 @@ class WaveSpeedVideoBackend(VideoBackend):
             url = upload["download_url"]
             if not isinstance(url, str) or not url.startswith("https://"):
                 raise ValueError("Invalid WaveSpeed upload.")
-            inputs = _inputs(self.model["resolutions"][0], url, prompt, "9:16" if height > width else "16:9")
-            if _price(inputs) != amount:
+            inputs = _inputs(self.model["resolutions"][0], url, prompt,
+                             "9:16" if height > width else "16:9", model=model_id)
+            if _price(inputs, model=model_id) != amount:
                 raise ValueError("WaveSpeed price changed. Refresh the quote before generating.")
             check_generation()
         except (Exception, GenerationStopped):
@@ -163,11 +213,11 @@ class WaveSpeedVideoBackend(VideoBackend):
             raise
 
         # One POST. Even an interrupted acknowledgement may have created a billable job.
-        job_id = _prediction_id(_request(MODEL, json=inputs)["id"])
+        job_id = _prediction_id(_request(model_id, json=inputs)["id"])
         submitted("WaveSpeed", job_id, self.model)
         deadline = time.monotonic() + timeout_s
         while True:
-            result = prediction(job_id)
+            result = prediction(job_id, model=model_id)
             if result["status"] in ("completed", "failed"):
                 break
             if time.monotonic() >= deadline:
@@ -188,6 +238,8 @@ class WaveSpeedVideoBackend(VideoBackend):
             duration = movie_duration(pending, metadata=meta)
             if not duration:
                 raise ValueError("Invalid WaveSpeed video.")
+            if economy:
+                validate_economy_output(duration, meta)
             pending.replace(out_path)
         return ClipResult(meta=meta, path=out_path, prompt=prompt, model=self.model["key"],
                           job_id=job_id, duration_s=duration)

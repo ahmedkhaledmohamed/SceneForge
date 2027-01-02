@@ -288,6 +288,28 @@ for _name, _rate, _limit in [
 
 # Only register operator-selected WaveSpeed routes in the hosted beta.
 WAVESPEED_MINI = "bytedance/seedance-2.0-mini/image-to-video"
+WAVESPEED_WAN = "wavespeed-ai/wan-2.2/i2v-5b-720p"
+WAVESPEED_WAN_KEY = "wan-2.2-5b-economy"
+
+
+def economy_preview_enabled():
+    """Explicit operator opt-in; never enable the experimental route in production."""
+    return (os.getenv("SCENEFORGE_PRIVATE_BETA") == "1"
+            and os.getenv("VERCEL_ENV") == "preview"
+            and os.getenv("SCENEFORGE_WAN_ECONOMY") == "1"
+            and f"{WAVESPEED_WAN_KEY}@{WAVESPEED_WAN}/720p#1"
+            in os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split())
+
+
+if economy_preview_enabled():
+    MODELS[WAVESPEED_WAN_KEY] = {
+        **_video(WAVESPEED_WAN, 0, 5, 5, resolution="720p",
+                 note="Economy · portrait only · 5s silent · one starting image · subtle motion"),
+        "backend": "wavespeed",
+        "aspect_ratios": ["9:16"],
+        "experimental": True,
+        "params": [],
+    }
 if os.getenv("SCENEFORGE_PRIVATE_BETA") == "1":
     for _size in ("480p", "720p"):
         _key = "seedance-mini-" + _size
@@ -421,7 +443,7 @@ def recommend_model(shot_type: str = "", budget_remaining: float | None = None,
     if budget_remaining is not None:
         prices = {}
         for key, model in MODELS.items():
-            if model["kind"] != "video" or model["backend"] in ("fake", "local") or model.get("retired"):
+            if model["kind"] != "video" or model["backend"] in ("fake", "local") or model.get("retired") or model.get("experimental"):
                 continue
             try:
                 prices[key] = media_quote(key, "video")["unit_usd"]

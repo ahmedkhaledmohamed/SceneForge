@@ -578,6 +578,9 @@ def beta_access(
     from .server.auth import AuthDB
 
     if os.environ.get("SCENEFORGE_CLOUD") == "1" and directory is None:
+        from .preview_storage import configure_economy_preview_storage
+
+        configure_economy_preview_storage()
         from .server.cloud import Workspace
 
         with Workspace().transaction() as workspace:

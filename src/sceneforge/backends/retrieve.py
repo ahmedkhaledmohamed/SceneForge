@@ -73,7 +73,12 @@ def retrieve(profile, submission: dict, path: Path, *, metadata=None) -> tuple[s
             image.verify()
             return {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}[image.format], None
 
-    return "mp4", movie_duration(path, metadata=metadata if provider == "WaveSpeed" else None)
+    facts = metadata if metadata is not None else {}
+    duration = movie_duration(path, metadata=facts if provider == "WaveSpeed" else None)
+    if provider == "WaveSpeed" and submission.get("model") == config.WAVESPEED_WAN_KEY:
+        from .wavespeed import validate_economy_output
+        validate_economy_output(duration, facts)
+    return "mp4", duration
 
 
 def movie_duration(path, *, metadata=None):

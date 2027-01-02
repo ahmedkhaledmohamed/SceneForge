@@ -692,7 +692,7 @@ function QuickComposer({ prof, initial, reload }: { prof: string; initial: Saved
                 })}
             </div>}
           {(entry?.backend === "wavespeed" || models?.[second]?.backend === "wavespeed") &&
-            <small>WaveSpeed receives your starting image and prompt for a silent four-second clip.</small>}
+            <small>WaveSpeed receives your starting image and prompt for a silent clip at the selected duration.</small>}
           {mode === "video" && entry?.backend === "openrouter" &&
             <ClipModes model={entry} seconds={seconds} change={setDuration} quote={clipQuote} disabled={generating} />}
           {problem ? <p className="quick-note" role="status">{problem}</p> :

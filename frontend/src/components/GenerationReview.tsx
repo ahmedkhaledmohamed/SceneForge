@@ -89,9 +89,9 @@ export function useBatchBalance(project: Project, quote?: ReviewBalances) {
 export function BetaMediaNotice({ models }: { models: string[] }) {
   const { data: catalog } = useModels();
   // A review can open before the catalog loads. The private beta routes
-  // Seedance Mini through WaveSpeed and other paid media through OpenRouter.
+  // Seedance Mini and preview Wan through WaveSpeed; other paid media through OpenRouter.
   const providers = models.filter(key => key !== "fake-image" && key !== "fake-video").map(key =>
-    catalog?.[key]?.backend ?? (key === "seedance-mini-480p" || key === "seedance-mini-720p" ? "wavespeed" : "openrouter"));
+    catalog?.[key]?.backend ?? (key === "seedance-mini-480p" || key === "seedance-mini-720p" || key === "wan-2.2-5b-economy" ? "wavespeed" : "openrouter"));
   const wave = providers.includes("wavespeed");
   const router = providers.includes("openrouter");
   const seed = models.includes("seedream-5-flash");
@@ -103,7 +103,7 @@ export function BetaMediaNotice({ models }: { models: string[] }) {
       Get permission from anyone pictured.{" "}
       <a href="https://openrouter.ai/provider/black-forest-labs" target="_blank" rel="noreferrer">OpenRouter</a> lists
       up to 30 days of prompt retention for Black Forest Labs.</p>}
-    {wave && <p>WaveSpeed receives your prompt and starting image for Seedance Mini.</p>}
+    {wave && <p>WaveSpeed receives your prompt and starting image for the selected video model.</p>}
     {router && <p>OpenRouter sends your prompt and included files to the model provider.
       We request OpenRouter routes that exclude training on media requests. Providers may still retain data.</p>}
     <p>Use only material you have permission to share.</p>
