@@ -292,8 +292,8 @@ def refresh_media(models):
 
 def media_rate(key):
     if key == "wan-2.2-5b-economy":
-        from .config import economy_preview_enabled
-        if not economy_preview_enabled():
+        from .config import economy_route_enabled
+        if not economy_route_enabled():
             return {"price_unavailable": True}
     if os.getenv("SCENEFORGE_PRIVATE_BETA") != "1":
         return _media_rate(key)

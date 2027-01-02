@@ -8,6 +8,7 @@ project.json so they travel with the project.
 import math
 import os
 import threading
+from contextvars import ContextVar
 
 from dotenv import find_dotenv, load_dotenv
 
@@ -301,7 +302,37 @@ def economy_preview_enabled():
             in os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split())
 
 
-if economy_preview_enabled():
+# Production activation is separate from isolated preview activation, and
+# permission belongs to the authenticated account, never to a shared profile.
+economy_actor: ContextVar[str | None] = ContextVar("economy_actor", default=None)
+
+
+def economy_pilot_accounts():
+    return frozenset(os.getenv("SCENEFORGE_WAN_PILOT_USER_IDS", "").split())
+
+
+def economy_production_enabled():
+    return (os.getenv("SCENEFORGE_PRIVATE_BETA") == "1"
+            and os.getenv("SCENEFORGE_CLOUD") == "1"
+            and os.getenv("VERCEL_ENV") == "production"
+            and os.getenv("SCENEFORGE_WAN_PRODUCTION_PILOT") == "1"
+            and bool(economy_pilot_accounts())
+            and f"{WAVESPEED_WAN_KEY}@{WAVESPEED_WAN}/720p#1"
+            in os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split())
+
+
+def economy_route_enabled():
+    return economy_preview_enabled() or economy_production_enabled()
+
+
+def economy_actor_allowed():
+    if economy_preview_enabled():
+        return True
+    actor = economy_actor.get()
+    return bool(economy_production_enabled() and actor and actor in economy_pilot_accounts())
+
+
+if economy_route_enabled():
     MODELS[WAVESPEED_WAN_KEY] = {
         **_video(WAVESPEED_WAN, 0, 5, 5, resolution="720p",
                  note="Economy · portrait only · 5s silent · one starting image · subtle motion"),
@@ -432,12 +463,14 @@ SHOT_TYPES = {
 def recommend_model(shot_type: str = "", budget_remaining: float | None = None,
                     fallback: str = DEFAULT_VIDEO_MODEL) -> str:
     """Pick the best video model for a shot type and budget."""
+    if fallback == WAVESPEED_WAN_KEY:
+        fallback = DEFAULT_VIDEO_MODEL if DEFAULT_VIDEO_MODEL != WAVESPEED_WAN_KEY else "wan-3.0"
     if shot_type and shot_type in SHOT_TYPES:
         recommended = SHOT_TYPES[shot_type]["recommended_video"]
     else:
         recommended = fallback
 
-    if recommended not in MODELS:
+    if recommended not in MODELS or recommended == WAVESPEED_WAN_KEY:
         recommended = fallback
 
     if budget_remaining is not None:
@@ -673,6 +706,8 @@ def media_quote(key: str, kind: str, seconds: int | None = None, *, end_frame=Fa
     candidates = []
     prices = []
     while key not in candidates:
+        if key == WAVESPEED_WAN_KEY and not economy_actor_allowed():
+            raise ValueError("This account is not enabled for the Economy pilot.")
         model = resolve_model(key, kind)
         if not preview and model.get("preview_reason"):
             raise ValueError(model["preview_reason"])

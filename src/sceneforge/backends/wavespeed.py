@@ -11,7 +11,7 @@ import httpx
 from PIL import Image
 
 from .. import beta_budget, pricing
-from ..config import WAVESPEED_MINI as MODEL, WAVESPEED_WAN, WAVESPEED_WAN_KEY, economy_preview_enabled
+from ..config import WAVESPEED_MINI as MODEL, WAVESPEED_WAN, WAVESPEED_WAN_KEY, economy_route_enabled, economy_actor_allowed
 from .base import (
     ClipResult,
     GenerationStopped,
@@ -79,8 +79,8 @@ def catalog_rate(model):
     resolution = model["resolutions"][0]
     model_id = model["id"]
     economy = model_id == WAVESPEED_WAN
-    if economy and not economy_preview_enabled():
-        raise ValueError("Economy is not enabled in this preview.")
+    if economy and not economy_route_enabled():
+        raise ValueError("Economy is not enabled for this deployment.")
     seconds = 5 if economy else 4
     price = _price(_inputs(resolution, SAMPLE, "Slow camera movement",
                            "9:16" if economy else "16:9", model=model_id), model=model_id)
@@ -167,9 +167,9 @@ class WaveSpeedVideoBackend(VideoBackend):
         if (not configured() or model_id not in (MODEL, WAVESPEED_WAN) or image is None
                 or end_image is not None or generate_audio is not None or seconds not in (None, length)):
             raise ValueError("Choose one starting image and the model’s supported silent clip duration.")
-        if economy and (not economy_preview_enabled() or self.model["key"] != WAVESPEED_WAN_KEY
+        if economy and (not economy_actor_allowed() or self.model["key"] != WAVESPEED_WAN_KEY
                         or width <= 0 or height <= 0 or abs(width / height / (9 / 16) - 1) > 0.02):
-            raise ValueError("Economy is preview-only and requires a portrait project.")
+            raise ValueError("Economy requires an enabled account and a portrait project.")
         if economy:
             from PIL import ImageOps
             with Image.open(image, formats=["PNG", "JPEG", "WEBP"]) as source:
@@ -208,6 +208,8 @@ class WaveSpeedVideoBackend(VideoBackend):
             if _price(inputs, model=model_id) != amount:
                 raise ValueError("WaveSpeed price changed. Refresh the quote before generating.")
             check_generation()
+            if economy and not economy_actor_allowed():
+                raise ValueError("Economy access is no longer enabled.")
         except (Exception, GenerationStopped):
             settle(None)  # Generation has not been submitted.
             raise
