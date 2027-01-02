@@ -525,10 +525,12 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
                     token = stop_requested.set(should_stop)
                 config.set_active_profile(profile)
+                economy_token = config.economy_actor.set(actor)
                 try:
                     check_generation()
                     return fn(log, job)
                 finally:
+                    config.economy_actor.reset(economy_token)
                     if token is not None:
                         stop_requested.reset(token)
                     config.set_active_profile(None)
@@ -618,7 +620,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
                             for key, model in config.MODELS.items() if model.get("retired")]}
 
     @router.get("/models")
-    def models(refresh: bool = False):
+    def models(response: Response, refresh: bool = False):
+        response.headers["Cache-Control"] = "private, no-store"
         if refresh:
             from ..pricing import refresh_media
             refresh_media(config.MODELS)
@@ -629,6 +632,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
 
         result = {}
         for key in keys:
+            if key == config.WAVESPEED_WAN_KEY and not config.economy_actor_allowed():
+                continue
             model = config.MODELS.get(key)
             if not model or model.get("retired"):
                 continue
@@ -2912,6 +2917,8 @@ def make_router(home: Path, *, invite_only: bool = False, foreground_jobs: bool 
         catalog = model_catalog(quote["models"]) if invite_only else {}
         stamps = []
         for key in quote["models"]:
+            if invite_only and key not in catalog:
+                raise _err(403, "forbidden", "This model is not available for your account.")
             if invite_only and catalog[key].get("preview_reason"):
                 raise _err(400, "invalid", catalog[key]["preview_reason"])
             rate = media_rate(key)
