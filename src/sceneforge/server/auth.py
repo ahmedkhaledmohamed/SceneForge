@@ -59,6 +59,12 @@ CREATE TABLE IF NOT EXISTS oauth_states (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS operator_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id TEXT NOT NULL, action TEXT NOT NULL, target_email TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS user_preferences (
     user_id TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -111,19 +117,37 @@ class AuthDB:
         )
         self.conn.commit()
 
-    def invite(self, email: str) -> str:
+    def invite(self, email: str, *, operator_id: str | None = None, replace: bool = True) -> str:
         token = secrets.token_urlsafe(32)
         digest = hashlib.sha256(token.encode()).hexdigest()
         with self._lock, self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             if self.conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
                 raise ValueError("An account already exists for that address.")
+            if not replace and self.conn.execute("SELECT 1 FROM beta_invites WHERE email=?", (email,)).fetchone():
+                raise ValueError("An invitation exists; explicitly confirm reissue.")
             self.conn.execute(
                 "INSERT INTO beta_invites(email, digest, expires_at) "
                 "VALUES (?, ?, datetime('now', '+48 hours')) "
                 "ON CONFLICT(email) DO UPDATE SET digest=excluded.digest, expires_at=excluded.expires_at", (email, digest)
             )
+            if operator_id:
+                self.conn.execute("INSERT INTO operator_audit(actor_id,action,target_email) VALUES (?,?,?)",
+                                  (operator_id, "invite", email))
         return token
+
+    def list_beta_accounts(self):
+        """Operator-only metadata; never select passwords, tokens or digests."""
+        with self._lock:
+            rows = self.conn.execute("""SELECT i.email, i.user_id, u.name, i.expires_at,
+                CASE WHEN i.user_id IS NOT NULL THEN 'active'
+                     WHEN i.digest IS NOT NULL AND i.expires_at > datetime('now') THEN 'pending'
+                     ELSE 'expired' END AS status
+                FROM beta_invites i LEFT JOIN users u ON u.id=i.user_id
+                UNION ALL SELECT u.email, u.id, u.name, NULL, 'revoked' FROM users u
+                WHERE NOT EXISTS (SELECT 1 FROM beta_invites i WHERE i.user_id=u.id)
+                ORDER BY email""").fetchall()
+            return [dict(row) for row in rows]
 
     def reserve_profile_owner(self, email: str) -> str:
         """Operator-only. Bind a new profile to an active or pending invitation."""
@@ -210,12 +234,16 @@ class AuthDB:
                 )
             return dict(self.conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone())
 
-    def revoke_invite(self, email: str) -> bool:
+    def revoke_invite(self, email: str, *, operator_id: str | None = None) -> bool:
         with self._lock, self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
             self.conn.execute("DELETE FROM sessions WHERE user_id IN "
                               "(SELECT user_id FROM beta_invites WHERE email = ?)", (email,))
-            return self.conn.execute("DELETE FROM beta_invites WHERE email = ?", (email,)).rowcount == 1
+            changed = self.conn.execute("DELETE FROM beta_invites WHERE email = ?", (email,)).rowcount == 1
+            if changed and operator_id:
+                self.conn.execute("INSERT INTO operator_audit(actor_id,action,target_email) VALUES (?,?,?)",
+                                  (operator_id, "revoke", email))
+            return changed
 
     def create_user(self, email: str, name: str, password: str = "",
                     provider: str = "email", provider_id: str = "",

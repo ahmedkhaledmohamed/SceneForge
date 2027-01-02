@@ -6,6 +6,7 @@ import { api } from "./api";
 import { useAuth } from "./AuthProvider";
 import { Toaster } from "./components/toast";
 import Analytics from "./pages/Analytics";
+import Operator from "./pages/Operator";
 import HistoryView from "./pages/HistoryView";
 import Login from "./pages/Login";
 import ProfileList from "./pages/ProfileList";
@@ -142,6 +143,7 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/" element={<AuthRoute><ProfileList /></AuthRoute>} />
       <Route path="/app" element={<AuthRoute><ProfileList /></AuthRoute>} />
+      <Route path="/operator" element={<AuthRoute><Operator /></AuthRoute>} />
       <Route path="/:prof" element={<AuthRoute profileOnly><ProjectList /></AuthRoute>} />
       <Route path="/:prof/generate" element={<AuthRoute profileOnly><QuickGenerate /></AuthRoute>} />
       <Route path="/:prof/settings" element={<AuthRoute><Settings /></AuthRoute>} />

@@ -193,6 +193,8 @@ def create_app(home: Path, *, foreground_jobs: bool = False) -> FastAPI:
 
     router = make_router(home.resolve(), invite_only=invite_only, foreground_jobs=foreground_jobs)
     app.include_router(router, prefix="/api")
+    from .operator import make_operator_router
+    app.include_router(make_operator_router(auth_db, base_url), prefix="/api/operator")
 
     # -------------------------------------------------------- auth routes
 

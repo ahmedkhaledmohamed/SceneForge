@@ -41,3 +41,31 @@ jobs:
           url="http://$(docker port "$container" 8000/tcp)"
           curl --retry 10 --retry-all-errors --retry-delay 2 --max-time 5 --fail "$url/api/ready"
           curl --fail "$url/app" | grep -q '/assets/.*[.]js'
+
+  managed-wan-ledger:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: managed_wan_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d managed_wan_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated ledger test dependencies
+        run: pip install pytest python-dotenv httpx "psycopg[binary]>=3.2,<4"
+      - name: Verify real database reservation and settlement
+        env:
+          PYTHONPATH: src
+          AMESROOM_TEST_WAN_DB: postgresql://postgres:local-test-only@127.0.0.1:5432/managed_wan_ci
+        run: pytest --noconftest -q tests/test_managed_wan_postgres.py
