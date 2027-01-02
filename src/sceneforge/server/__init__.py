@@ -64,7 +64,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 def create_container_app():
     """Require durable cloud storage or a separate data mount."""
     from ..profile import deployment_key, home_dir
+    from ..preview_storage import configure_economy_preview_storage
 
+    configure_economy_preview_storage()
     if os.environ.get("SCENEFORGE_CLOUD") == "1":
         from .cloud import CloudStudio
 

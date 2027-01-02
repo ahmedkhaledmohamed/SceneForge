@@ -31,10 +31,29 @@ def _provider_remaining(key, cap):
     data = response.raise_for_status().json()["data"]
     maximum, remaining = data["limit"], data["limit_remaining"]
     reset = "monthly" if _monthly() else None
+    provider_cap = cap
+    exact = _monthly()
+    # Preview-only: the provider's monthly ceiling and the application's lifetime
+    # ledger are independent. The durable ledger remains the authoritative lower
+    # limit across all providers, including outstanding reservations.
+    split = os.getenv("SCENEFORGE_ECONOMY_PROVIDER_MONTHLY_USD")
+    if split is not None:
+        from .config import economy_preview_enabled
+        if (not economy_preview_enabled() or os.getenv("SCENEFORGE_CLOUD") != "1"
+                or _monthly() or not 0 < cap <= 1
+                or not os.getenv("AMESROOM_ECONOMY_DATABASE_URL_UNPOOLED")
+                or os.getenv("DATABASE_URL_UNPOOLED") != os.getenv("AMESROOM_ECONOMY_DATABASE_URL_UNPOOLED")
+                or not os.getenv("AMESROOM_WAN_BLOB_READ_WRITE_TOKEN")
+                or os.getenv("BLOB_READ_WRITE_TOKEN") != os.getenv("AMESROOM_WAN_BLOB_READ_WRITE_TOKEN")):
+            raise ValueError("Split provider limits require the isolated Economy preview.")
+        provider_cap = float(split)
+        if not math.isfinite(provider_cap) or not cap <= provider_cap <= 10:
+            raise ValueError("Invalid isolated provider ceiling.")
+        reset, exact = "monthly", True
     if (data["limit_reset"] != reset or data.get("is_management_key", data.get("is_provisioning_key")) is not False
             or data.get("is_provisioning_key", False) is not False
             or type(maximum) not in (int, float) or type(remaining) not in (int, float)
-            or not 0 <= remaining <= maximum <= cap or (_monthly() and maximum != cap)):
+            or not 0 <= remaining <= maximum <= provider_cap or (exact and maximum != provider_cap)):
         raise ValueError("The media key must match the configured budget and reset period.")
     return remaining
 
