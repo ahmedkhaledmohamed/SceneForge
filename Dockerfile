@@ -22,4 +22,4 @@ RUN wheel=$(echo /wheels/*.whl) && python -m pip install --no-cache-dir "${wheel
 ENV SCENEFORGE_HOME=/data \
     PORT=8000
 EXPOSE 8000
-CMD ["sh", "-c", "exec python -m uvicorn sceneforge.server:create_container_app --factory --host 0.0.0.0 --port \"$PORT\""]
+CMD ["sh","-c","test \"${VERCEL_ENV:-}\" = preview && test -n \"${VERCEL_URL:-}\" || { echo \"Economy pilot requires an isolated Vercel preview\"; exit 1; }; export SCENEFORGE_PRIVATE_BETA=1 SCENEFORGE_CLOUD=1 SCENEFORGE_WAN_ECONOMY=1 SCENEFORGE_BETA_USD=1 SCENEFORGE_ECONOMY_PROVIDER_MONTHLY_USD=10; unset SCENEFORGE_BETA_MONTHLY_USD; export SCENEFORGE_BASE_URL=\"https://${VERCEL_URL}\" SCENEFORGE_BETA_MEDIA_ROUTES=\"wan-2.2-5b-economy@wavespeed-ai/wan-2.2/i2v-5b-720p/720p#1 seedance-mini-720p@bytedance/seedance-2.0-mini/image-to-video/720p#1\"; exec python -m uvicorn sceneforge.economy_validation_preview:create_validation_app --factory --host 0.0.0.0 --port \"$PORT\""]
