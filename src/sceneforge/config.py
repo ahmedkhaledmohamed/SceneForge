@@ -312,11 +312,13 @@ def economy_pilot_accounts():
 
 
 def economy_production_enabled():
+    from .managed_wan import configured as managed
+    accounts_enabled = managed() if os.getenv("SCENEFORGE_WAN_MANAGED_PILOT") == "1" else bool(economy_pilot_accounts())
     return (os.getenv("SCENEFORGE_PRIVATE_BETA") == "1"
             and os.getenv("SCENEFORGE_CLOUD") == "1"
             and os.getenv("VERCEL_ENV") == "production"
             and os.getenv("SCENEFORGE_WAN_PRODUCTION_PILOT") == "1"
-            and bool(economy_pilot_accounts())
+            and accounts_enabled
             and f"{WAVESPEED_WAN_KEY}@{WAVESPEED_WAN}/720p#1"
             in os.getenv("SCENEFORGE_BETA_MEDIA_ROUTES", "").split())
 
@@ -329,7 +331,12 @@ def economy_actor_allowed():
     if economy_preview_enabled():
         return True
     actor = economy_actor.get()
-    return bool(economy_production_enabled() and actor and actor in economy_pilot_accounts())
+    if not economy_production_enabled() or not actor:
+        return False
+    if os.getenv("SCENEFORGE_WAN_MANAGED_PILOT") == "1":
+        from .managed_wan import allowed
+        return allowed(actor)
+    return actor in economy_pilot_accounts()
 
 
 if economy_route_enabled():

@@ -58,7 +58,13 @@ def _provider_remaining(key, cap):
     return remaining
 
 
-def _ledger(cap, *, reservation=None, amount=0, settle=False, available=None):
+def ensure_ledger(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS sf_media_budget
+               (id uuid PRIMARY KEY, usd numeric NOT NULL CHECK (usd >= 0),
+                pending boolean NOT NULL, created timestamptz DEFAULT now())""")
+
+
+def _ledger(cap, *, reservation=None, amount=0, settle=False, available=None, wan_actor=None, managed=False):
     # Commit independently of the workspace. A killed container must never
     # restore credit for a request that may already have reached the provider.
     import psycopg
@@ -66,9 +72,7 @@ def _ledger(cap, *, reservation=None, amount=0, settle=False, available=None):
     with psycopg.connect(os.environ["DATABASE_URL_UNPOOLED"], connect_timeout=5) as db:
         db.execute("SET LOCAL lock_timeout = '5s'")
         db.execute("SELECT pg_advisory_xact_lock(713250)")
-        db.execute("""CREATE TABLE IF NOT EXISTS sf_media_budget
-                   (id uuid PRIMARY KEY, usd numeric NOT NULL CHECK (usd >= 0),
-                    pending boolean NOT NULL, created timestamptz DEFAULT now())""")
+        ensure_ledger(db)
         # Count unresolved requests across month boundaries. Charge settled
         # requests in the month of settlement, even if reserved last month.
         if settle:
@@ -88,8 +92,13 @@ def _ledger(cap, *, reservation=None, amount=0, settle=False, available=None):
         if reservation:
             if amount > remaining:
                 raise ValueError("This request exceeds the remaining beta budget.")
+            if managed:
+                from .managed_wan import check_hold, record_hold
+                check_hold(db, wan_actor, amount, _monthly())
             db.execute("INSERT INTO sf_media_budget (id,usd,pending) VALUES (%s,%s,true)",
                        (reservation, amount))
+            if managed:
+                record_hold(db, reservation, wan_actor)
         return {"limit": cap, "remaining": remaining, "pending": float(pending)}
 
 
@@ -124,10 +133,14 @@ def reserve(model, seconds=None, *, attempt=None):
         from .config import video_charge
         amount = video_charge(rate, seconds, end_frame=model.get("end_frame") is True,
                               generate_audio=model.get("generate_audio"))
+    from .config import WAVESPEED_WAN_KEY, economy_actor
+    if (model["key"] == WAVESPEED_WAN_KEY and os.getenv("VERCEL_ENV") == "production"
+            and os.getenv("SCENEFORGE_WAN_MANAGED_PILOT") == "1"):
+        return reserve_amount(amount, attempt=attempt, managed=True, wan_actor=economy_actor.get())
     return reserve_amount(amount, attempt=attempt)
 
 
-def reserve_amount(amount, *, attempt=None):
+def reserve_amount(amount, *, attempt=None, managed=False, wan_actor=None):
     cap = limit()
     if not cap:
         raise MissingCredential("Paid requests are disabled for this beta.")
@@ -138,7 +151,12 @@ def reserve_amount(amount, *, attempt=None):
     reservation = UUID(attempt) if attempt else uuid4()
     try:
         key = os.environ["SCENEFORGE_BETA_OPENROUTER_KEY"]
-        _ledger(cap, reservation=reservation, amount=amount, available=_provider_remaining(key, cap))
+        available = _provider_remaining(key, cap)
+        if managed:
+            _ledger(cap, reservation=reservation, amount=amount, available=available,
+                    managed=True, wan_actor=wan_actor)
+        else:
+            _ledger(cap, reservation=reservation, amount=amount, available=available)
     except Exception:  # noqa: BLE001 - fail closed on a missing cap, key or storage failure
         raise MissingCredential("Check the beta budget and provider credit before generating.") from None
 

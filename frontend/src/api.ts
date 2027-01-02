@@ -173,7 +173,21 @@ function mediaAction(path: string, body: object) {
 }
 export type MediaAction = ReturnType<typeof mediaAction>;
 
+export interface OperatorAccount {
+  email: string; user_id: string | null; name: string | null; expires_at: string | null;
+  status: "active" | "pending" | "expired" | "revoked"; operator: boolean; wan_enabled: boolean;
+  wan: { cap_cents: number; confirmed_usd: number; reserved_usd: number } | null;
+}
+export interface OperatorAccounts {
+  accounts: OperatorAccount[]; managed_wan: boolean; wan_route_enabled: boolean;
+  shared_budget: { limit: number; remaining: number; pending?: number; monthly?: boolean; unavailable?: boolean } | null;
+}
 export const api = {
+  operatorStatus: () => request<{ user_id: string; allowed: boolean }>("/operator/status", { cache: "no-store" }),
+  operatorAccounts: () => request<OperatorAccounts>("/operator/accounts", { cache: "no-store" }),
+  operatorInvite: (email: string, replace: boolean) => request<{email:string; invite_url:string}>("/operator/invite", json({email,replace})),
+  operatorRevoke: (email:string) => request<{ok:boolean}>("/operator/revoke", json({email,confirm:email})),
+  operatorWan: (user_id:string, cap_cents:number) => request<{ok:boolean}>("/operator/wan", json({user_id,cap_cents,confirm:user_id})),
   assistant: (prof: string, slug: string, body: object) =>
     request<AssistantReply>(p(prof, slug) + "/assistant", json(body)),
   betaBudget: () => request<{ limit: number; remaining: number; pending: number; monthly?: boolean; unavailable?: boolean }>("/beta-budget"),
