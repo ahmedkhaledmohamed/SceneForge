@@ -58,7 +58,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 status_code=401,
             )
         request.state.user = user
-        return await call_next(request)
+        from ..config import economy_actor
+        actor_token = economy_actor.set(user["id"])
+        try:
+            return await call_next(request)
+        finally:
+            economy_actor.reset(actor_token)
 
 
 def create_container_app():
