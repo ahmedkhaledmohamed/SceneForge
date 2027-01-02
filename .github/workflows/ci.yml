@@ -68,4 +68,4 @@ jobs:
         env:
           PYTHONPATH: src
           AMESROOM_TEST_WAN_DB: postgresql://postgres:local-test-only@127.0.0.1:5432/managed_wan_ci
-        run: pytest -q tests/test_managed_wan_postgres.py
+        run: pytest --noconftest -q tests/test_managed_wan_postgres.py
